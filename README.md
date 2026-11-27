@@ -191,8 +191,8 @@ Boru hattı: `... → Desugar (Kernel) → Bytecode.comp → Vm.run_code`.
 - Çok parametreli fonksiyonlar: iç içe `fun a -> fun b -> ...` (en çok 4) tek koda toplanır. Tüm argümanlarla yapılan çağrı
   (`ICallN`, işlev basit bir operandsa) ara kapanış üretmez; kısmi uygulama, fazla argüman ve arity uyuşmazlığı sarmalayıcı
   kodlar (`IPap`, `IEnterDirect`) ve yavaş yol (`apply_slow`) ile doğru çalışır.
-- Başarım (OCaml 4.14, sandbox): fib 32 ≈ 0,29 sn, 100M yinelemeli kuyruk döngüsü ≈ 3,1 sn (yorumlayıcı 4,5 sn),
-  desen ağırlıklı yapay yük yorumlayıcıyla başa baş. `main.ml` GC'yi büyük küçük-yığına ayarlar (VM yığın yazımlarının GC maliyetini düşürür).
+- Başarım (OCaml 5.5, Apple silikon, `--vm`): fib 32 ≈ 0,19 sn, 100M yinelemeli kuyruk döngüsü ≈ 1,9 sn (yorumlayıcı 3,0 sn); `--emit-c` + `gcc -O2` ile aynı döngü ≈ 0,21 sn.
+  `main.ml` GC'yi büyük küçük-yığına ayarlar (VM yığın yazımlarının GC maliyetini düşürür).
 
 ## Bootstrap (derleyiciyi Atac ile yazma)
 `bootstrap/` altında derleyicinin ön yüzü Atac ile yazılıyor; her adım OCaml sürümüyle **birebir aynı çıktıyı** vermek zorunda:
