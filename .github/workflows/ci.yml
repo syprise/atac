@@ -1,0 +1,12 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  # OCaml'sız: tohum C'den yerel atac kurulur, testler/yerel kod/prims/tohum denetlenir
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: NO_OCAML=1 sh bootstrap/check_all.sh
