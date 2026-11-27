@@ -40,7 +40,7 @@ let starts_expr st =
   starts_atom st
   ||
   match peek st with
-  | LET | FUN | FUNCTION | MATCH | TRY | IF | WHILE | FOR -> true
+  | LET | FUN | FUNCTION | MATCH | TRY | IF | WHILE | FOR | ASSERT | LAZY -> true
   | OP ("-" | "-." | "!") -> true
   | _ -> false
 
@@ -613,6 +613,18 @@ and parse_unary st =
     | _ ->
       let f = if s = "-" then "~-" else "~-." in
       mk (App (mk (Var (sym f)) ps, e)) ps)
+  | ASSERT ->
+    (* assert e  ==>  if e then () else raise (Assert_failure "(satır L, sütun C)") *)
+    ignore (bump st);
+    let e = parse_app st in
+    let msg = Printf.sprintf "(satır %d, sütun %d)" ps.line ps.col in
+    mk (If (e, mk Unit ps,
+            mk (App (mk (Var (sym "raise")) ps, mk (App (mk (Con (sym "Assert_failure")) ps, mk (Str msg) ps)) ps)) ps)) ps
+  | LAZY ->
+    (* lazy e  ==>  Lazy.from_fun (fun _ -> e) *)
+    ignore (bump st);
+    let e = parse_app st in
+    mk (App (mk (Var (sym "Lazy.from_fun")) ps, mk (Fun (PWild, e)) ps)) ps
   | _ -> parse_app st
 
 and parse_app st =

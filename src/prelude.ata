@@ -9,6 +9,7 @@ exception Match_failure of string
 exception Not_found
 exception Division_by_zero
 exception End_of_file
+exception Assert_failure of string
 
 let invalid_arg s = raise (Invalid_argument s)
 
@@ -347,6 +348,7 @@ let value r d =
 end
 
 module Char = struct
+type t = char
 let lowercase_ascii c = if c >= 'A' && c <= 'Z' then Char.chr (Char.code c + 32) else c
 let uppercase_ascii c = if c >= 'a' && c <= 'z' then Char.chr (Char.code c - 32) else c
 let equal a b = a = b
@@ -366,6 +368,7 @@ let escaped c =
 end
 
 module String = struct
+type t = string
 let is_empty s = String.length s = 0
 let equal a b = a = b
 let compare a b = if a < b then 0 - 1 else if a > b then 1 else 0
@@ -449,6 +452,7 @@ let round x = if x < 0.0 then ceil (x -. 0.5) else floor (x +. 0.5)
 end
 
 module Int = struct
+type t = int
 let to_string n = string_of_int n
 let of_string s = int_of_string s
 let abs n = if n < 0 then 0 - n else n
@@ -641,4 +645,291 @@ let clear b =
 let reset b = clear b
 let add_buffer b o = add_string b (contents o)
 let sub b pos len = String.sub (contents b) pos len
+end
+
+module Lazy = struct
+type 'a state = Pending of (unit -> 'a) | Forced of 'a
+type 'a t = { mutable st : 'a state }
+
+let from_fun f = { st = Pending f }
+let from_val v = { st = Forced v }
+
+let force l =
+  match l.st with
+  | Forced v -> v
+  | Pending f ->
+    let v = f () in
+    l.st <- Forced v;
+    v
+
+let is_val l =
+  match l.st with
+  | Forced _ -> true
+  | Pending _ -> false
+
+let map f l = from_fun (fun () -> f (force l))
+end
+
+type 'a lazy_t = 'a Lazy.t
+
+module type OrderedType = sig
+  type t
+  val compare : t -> t -> int
+end
+
+(* Map.Make / Set.Make: AVL ağacı (OCaml'ınkiyle aynı arayüzün çoğu) *)
+module Map = struct
+module Make (Ord : OrderedType) = struct
+  type key = Ord.t
+  type 'a t = Empty | Node of 'a t * key * 'a * 'a t * int
+
+  let height = function
+    | Empty -> 0
+    | Node (_, _, _, _, h) -> h
+
+  let create l x d r =
+    let hl = height l in
+    let hr = height r in
+    Node (l, x, d, r, (if hl >= hr then hl + 1 else hr + 1))
+
+  let bal l x d r =
+    let hl = height l in
+    let hr = height r in
+    if hl > hr + 2 then
+      (match l with
+       | Empty -> invalid_arg "Map.bal"
+       | Node (ll, lv, ld, lr, _) ->
+         if height ll >= height lr then create ll lv ld (create lr x d r)
+         else
+           (match lr with
+            | Empty -> invalid_arg "Map.bal"
+            | Node (lrl, lrv, lrd, lrr, _) -> create (create ll lv ld lrl) lrv lrd (create lrr x d r)))
+    else if hr > hl + 2 then
+      (match r with
+       | Empty -> invalid_arg "Map.bal"
+       | Node (rl, rv, rd, rr, _) ->
+         if height rr >= height rl then create (create l x d rl) rv rd rr
+         else
+           (match rl with
+            | Empty -> invalid_arg "Map.bal"
+            | Node (rll, rlv, rld, rlr, _) -> create (create l x d rll) rlv rld (create rlr rv rd rr)))
+    else Node (l, x, d, r, (if hl >= hr then hl + 1 else hr + 1))
+
+  let empty = Empty
+
+  let is_empty = function
+    | Empty -> true
+    | Node _ -> false
+
+  let singleton x d = Node (Empty, x, d, Empty, 1)
+
+  let rec add x data = function
+    | Empty -> Node (Empty, x, data, Empty, 1)
+    | Node (l, v, d, r, h) ->
+      let c = Ord.compare x v in
+      if c = 0 then Node (l, x, data, r, h)
+      else if c < 0 then bal (add x data l) v d r
+      else bal l v d (add x data r)
+
+  let rec find_opt x = function
+    | Empty -> None
+    | Node (l, v, d, r, _) ->
+      let c = Ord.compare x v in
+      if c = 0 then Some d else find_opt x (if c < 0 then l else r)
+
+  let find x m =
+    match find_opt x m with
+    | Some d -> d
+    | None -> raise Not_found
+
+  let mem x m = find_opt x m <> None
+
+  let rec min_binding = function
+    | Empty -> raise Not_found
+    | Node (Empty, x, d, _, _) -> (x, d)
+    | Node (l, _, _, _, _) -> min_binding l
+
+  let rec max_binding = function
+    | Empty -> raise Not_found
+    | Node (_, x, d, Empty, _) -> (x, d)
+    | Node (_, _, _, r, _) -> max_binding r
+
+  let min_binding_opt m = if is_empty m then None else Some (min_binding m)
+  let max_binding_opt m = if is_empty m then None else Some (max_binding m)
+
+  let rec remove_min_binding = function
+    | Empty -> invalid_arg "Map.remove_min_binding"
+    | Node (Empty, _, _, r, _) -> r
+    | Node (l, x, d, r, _) -> bal (remove_min_binding l) x d r
+
+  let merge t1 t2 =
+    match t1, t2 with
+    | Empty, t -> t
+    | t, Empty -> t
+    | _ ->
+      let (x, d) = min_binding t2 in
+      bal t1 x d (remove_min_binding t2)
+
+  let rec remove x = function
+    | Empty -> Empty
+    | Node (l, v, d, r, _) ->
+      let c = Ord.compare x v in
+      if c = 0 then merge l r
+      else if c < 0 then bal (remove x l) v d r
+      else bal l v d (remove x r)
+
+  let update x f m =
+    match f (find_opt x m) with
+    | None -> remove x m
+    | Some v -> add x v m
+
+  let rec iter f = function
+    | Empty -> ()
+    | Node (l, v, d, r, _) -> iter f l; f v d; iter f r
+
+  let rec map f = function
+    | Empty -> Empty
+    | Node (l, v, d, r, h) ->
+      let l2 = map f l in
+      let d2 = f d in
+      let r2 = map f r in
+      Node (l2, v, d2, r2, h)
+
+  let rec mapi f = function
+    | Empty -> Empty
+    | Node (l, v, d, r, h) ->
+      let l2 = mapi f l in
+      let d2 = f v d in
+      let r2 = mapi f r in
+      Node (l2, v, d2, r2, h)
+
+  let rec fold f m accu =
+    match m with
+    | Empty -> accu
+    | Node (l, v, d, r, _) -> fold f r (f v d (fold f l accu))
+
+  let rec cardinal = function
+    | Empty -> 0
+    | Node (l, _, _, r, _) -> cardinal l + 1 + cardinal r
+
+  let bindings m = List.rev (fold (fun k v acc -> (k, v) :: acc) m [])
+  let filter p m = fold (fun k v acc -> if p k v then add k v acc else acc) m Empty
+  let exists p m = fold (fun k v acc -> acc || p k v) m false
+  let for_all p m = fold (fun k v acc -> acc && p k v) m true
+end
+end
+
+module Set = struct
+module Make (Ord : OrderedType) = struct
+  type elt = Ord.t
+  type t = Empty | Node of t * elt * t * int
+
+  let height = function
+    | Empty -> 0
+    | Node (_, _, _, h) -> h
+
+  let create l x r =
+    let hl = height l in
+    let hr = height r in
+    Node (l, x, r, (if hl >= hr then hl + 1 else hr + 1))
+
+  let bal l x r =
+    let hl = height l in
+    let hr = height r in
+    if hl > hr + 2 then
+      (match l with
+       | Empty -> invalid_arg "Set.bal"
+       | Node (ll, lv, lr, _) ->
+         if height ll >= height lr then create ll lv (create lr x r)
+         else
+           (match lr with
+            | Empty -> invalid_arg "Set.bal"
+            | Node (lrl, lrv, lrr, _) -> create (create ll lv lrl) lrv (create lrr x r)))
+    else if hr > hl + 2 then
+      (match r with
+       | Empty -> invalid_arg "Set.bal"
+       | Node (rl, rv, rr, _) ->
+         if height rr >= height rl then create (create l x rl) rv rr
+         else
+           (match rl with
+            | Empty -> invalid_arg "Set.bal"
+            | Node (rll, rlv, rlr, _) -> create (create l x rll) rlv (create rlr rv rr)))
+    else Node (l, x, r, (if hl >= hr then hl + 1 else hr + 1))
+
+  let empty = Empty
+
+  let is_empty = function
+    | Empty -> true
+    | Node _ -> false
+
+  let singleton x = Node (Empty, x, Empty, 1)
+
+  let rec add x = function
+    | Empty -> Node (Empty, x, Empty, 1)
+    | Node (l, v, r, h) as t ->
+      let c = Ord.compare x v in
+      if c = 0 then t
+      else if c < 0 then bal (add x l) v r
+      else bal l v (add x r)
+
+  let rec mem x = function
+    | Empty -> false
+    | Node (l, v, r, _) ->
+      let c = Ord.compare x v in
+      c = 0 || mem x (if c < 0 then l else r)
+
+  let rec min_elt = function
+    | Empty -> raise Not_found
+    | Node (Empty, x, _, _) -> x
+    | Node (l, _, _, _) -> min_elt l
+
+  let rec max_elt = function
+    | Empty -> raise Not_found
+    | Node (_, x, Empty, _) -> x
+    | Node (_, _, r, _) -> max_elt r
+
+  let rec remove_min_elt = function
+    | Empty -> invalid_arg "Set.remove_min_elt"
+    | Node (Empty, _, r, _) -> r
+    | Node (l, x, r, _) -> bal (remove_min_elt l) x r
+
+  let merge t1 t2 =
+    match t1, t2 with
+    | Empty, t -> t
+    | t, Empty -> t
+    | _ -> bal t1 (min_elt t2) (remove_min_elt t2)
+
+  let rec remove x = function
+    | Empty -> Empty
+    | Node (l, v, r, _) ->
+      let c = Ord.compare x v in
+      if c = 0 then merge l r
+      else if c < 0 then bal (remove x l) v r
+      else bal l v (remove x r)
+
+  let rec iter f = function
+    | Empty -> ()
+    | Node (l, v, r, _) -> iter f l; f v; iter f r
+
+  let rec fold f s accu =
+    match s with
+    | Empty -> accu
+    | Node (l, v, r, _) -> fold f r (f v (fold f l accu))
+
+  let rec cardinal = function
+    | Empty -> 0
+    | Node (l, _, r, _) -> cardinal l + 1 + cardinal r
+
+  let elements s = fold (fun x acc -> x :: acc) s [] |> List.rev
+  let filter p s = fold (fun x acc -> if p x then add x acc else acc) s Empty
+  let for_all p s = fold (fun x acc -> acc && p x) s true
+  let exists p s = fold (fun x acc -> acc || p x) s false
+  let union a b = fold add a b
+  let inter a b = filter (fun x -> mem x b) a
+  let diff a b = filter (fun x -> not (mem x b)) a
+  let subset a b = for_all (fun x -> mem x b) a
+  let equal a b = cardinal a = cardinal b && subset a b
+  let min_elt_opt s = if is_empty s then None else Some (min_elt s)
+  let max_elt_opt s = if is_empty s then None else Some (max_elt s)
+end
 end

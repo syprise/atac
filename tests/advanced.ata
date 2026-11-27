@@ -1,0 +1,53 @@
+(* assert, lazy, Map.Make, Set.Make *)
+let () =
+  assert (1 + 1 = 2);
+  print_endline "assert ok";
+  (try assert (1 = 2) with Assert_failure m -> print_endline ("assert_failure " ++ m));
+  let calls = ref 0 in
+  let l = lazy (incr calls; 40 + 2) in
+  print_int (Lazy.force l + Lazy.force l); print_int !calls; print_newline ();
+  print_endline (string_of_bool (Lazy.is_val l));
+  let l2 : int lazy_t = lazy (print_endline "hesaplanıyor"; 7) in
+  print_endline "önce";
+  print_int (Lazy.force (Lazy.map (fun x -> x * 2) l2)); print_newline ()
+
+module IM = Map.Make(Int)
+module SM = Map.Make(String)
+module SS = Set.Make(String)
+module PM = Map.Make(struct type t = int * int let compare = compare end)
+
+let () =
+  let m = List.fold_left (fun m i -> IM.add (i * 7 mod 20) (i * i) m) IM.empty [1; 2; 3; 4; 5; 6; 7; 8; 9; 10] in
+  print_int (IM.cardinal m); print_newline ();
+  print_endline (String.concat "," (List.map (fun (k, v) -> string_of_int k ++ ":" ++ string_of_int v) (IM.bindings m)));
+  let m2 = IM.remove 14 (IM.remove 7 m) in
+  print_endline (string_of_bool (IM.mem 7 m2) ++ string_of_bool (IM.mem 3 m2) ++ string_of_int (IM.find 1 m2) ++ string_of_int (IM.cardinal m2));
+  print_endline (match IM.find_opt 99 m with None -> "none" | Some _ -> "some");
+  (try ignore (IM.find 99 m) with Not_found -> print_endline "nf");
+  print_int (IM.fold (fun _ v a -> a + v) m2 0); print_newline ();
+  let m3 = IM.update 1 (function None -> Some 0 | Some v -> Some (v + 100)) (IM.update 50 (fun _ -> Some 5) m2) in
+  print_int (IM.find 1 m3 + IM.find 50 m3); print_newline ();
+  print_endline (string_of_int (fst (IM.min_binding m3)) ++ "," ++ string_of_int (fst (IM.max_binding m3)));
+  print_endline (String.concat "," (List.map (fun (k, v) -> string_of_int k ++ "=" ++ string_of_int v) (IM.bindings (IM.map (fun v -> v * 2) (IM.filter (fun k _ -> k < 4) m3)))));
+  IM.iter (fun k _ -> if k > 14 then print_int k) m; print_newline ();
+  (* büyük ağaç: dengeli kalır, 20000 ekleme + silme *)
+  let big = ref IM.empty in
+  for i = 1 to 20000 do big := IM.add (i * 7919 mod 20011) i !big done;
+  for i = 1 to 10000 do big := IM.remove (i * 7919 mod 20011) !big done;
+  print_int (IM.cardinal !big); print_newline ();
+  let words = SM.add "pear" 1 (SM.add "apple" 2 (SM.add "fig" 3 SM.empty)) in
+  print_endline (String.concat " " (List.map fst (SM.bindings words)));
+  let pm = PM.add (1, 2) "a" (PM.add (0, 5) "b" (PM.add (1, 1) "c" PM.empty)) in
+  print_endline (String.concat "" (List.map snd (PM.bindings pm)))
+
+let () =
+  let s = List.fold_left (fun s w -> SS.add w s) SS.empty ["pear"; "apple"; "fig"; "apple"; "kiwi"] in
+  print_endline (String.concat " " (SS.elements s) ++ " " ++ string_of_int (SS.cardinal s));
+  let t = List.fold_left (fun s w -> SS.add w s) SS.empty ["kiwi"; "plum"; "fig"] in
+  print_endline (String.concat " " (SS.elements (SS.union s t)));
+  print_endline (String.concat " " (SS.elements (SS.inter s t)));
+  print_endline (String.concat " " (SS.elements (SS.diff s t)));
+  print_endline (string_of_bool (SS.mem "fig" s) ++ string_of_bool (SS.mem "plum" s) ++ string_of_bool (SS.subset (SS.inter s t) s) ++ string_of_bool (SS.equal s t));
+  print_endline (SS.min_elt s ++ SS.max_elt s);
+  print_endline (String.concat " " (SS.elements (SS.remove "pear" (SS.remove "nope" s))));
+  print_endline (string_of_bool (SS.is_empty SS.empty) ++ string_of_bool (SS.exists (fun x -> String.length x = 3) s) ++ string_of_bool (SS.for_all (fun x -> String.length x > 3) s))

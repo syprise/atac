@@ -128,6 +128,8 @@ Bilinen sınırlar:
   Çalışma zamanında dizi, yerinde değiştirilebilen bir demet nesnesidir (C'de `K_TUPLE`; boş dizi tek bir statik nesne), karşılaştırma önce uzunluğa bakar; REPL/`-v` dizileri demet gibi gösterir.
   `Hashtbl` (`create add replace find find_opt find_all mem remove length iter fold clear reset copy`; `Hashtbl.hash` yerleşik yapısal özet, en çok 64 düğüm) kova dizisiyle prelude'da yazılmıştır, yineleme sırası belirsizdir.
   `Buffer` (`create add_string add_char contents length clear reset add_buffer sub`) ters dizgi listesidir. Bootstrap'taki Atac VM'i dizileri `VArr of vv array` ile tutar.
+- `assert e` (`Assert_failure "(satır L, sütun C)"` fırlatır), `lazy e` / `Lazy.force` (`Lazy.from_fun from_val is_val map`, `'a lazy_t`; ayrıştırıcıda `Lazy.from_fun (fun _ -> e)`e açılır),
+  `Map.Make(Ord)` ve `Set.Make(Ord)` (AVL ağacı; `module type OrderedType`; `Int`/`String`/`Char` modüllerinde `type t` ve `compare` vardır). Modül içinde tanımlı functor'lar (`Map.Make`) mutlak adla da kaydedilir.
 - Dizgi birleştirme `++` (`"a" ++ "b"`, `(++)`; sağa birleşir, `@` ile aynı öncelik). OCaml'daki `^` yoktur.
 
 ## GADT'ler

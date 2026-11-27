@@ -121,6 +121,7 @@ let empty_env = { ev = []; ec = []; et = []; ef = []; em = []; emt = []; efn = [
 
 (* modül tipi bildirimlerine verilen sıra numarası *)
 let mt_ctr = ref 0
+let glob_fn : (string * functor_def) list ref = ref []
 
 let root_env : env ref = ref empty_env
 let root_mi : minfo = new_minfo ()
@@ -1218,6 +1219,7 @@ and elab_module env prefix mi md =
   in
   if md.mparams <> [] then
     (let fd = { fd_params = md.mparams; fbody = body; fenv = env } in
+     (if prefix <> "" then glob_fn := (abs, fd) :: remove_assoc abs (!glob_fn) else ());
      ({ env with efn = (md.mname, fd) :: env.efn }, []))
   else
     (let self_abs = (match md.msig with Some _ -> abs ++ "%impl" | None -> abs) in
@@ -1287,7 +1289,18 @@ and elab_modexpr env abs me pos =
     let fd =
       (match assoc_opt fname env.efn with
        | Some f -> f
-       | None -> merr ("`" ++ fname ++ "` adlı functor tanımlı değil") mepos)
+       | None ->
+         let abs =
+           (match String.index_opt fname '.' with
+            | Some i ->
+              let first = String.sub fname 0 i in
+              let rest = String.sub fname i (String.length fname - i) in
+              (match assoc_opt first env.em with Some a -> a ++ rest | None -> fname)
+            | None -> fname)
+         in
+         (match assoc_opt abs (!glob_fn) with
+          | Some f -> f
+          | None -> merr ("`" ++ fname ++ "` adlı functor tanımlı değil") mepos))
     in
     if List.length args <> List.length fd.fd_params then
       merr

@@ -1,0 +1,28 @@
+assert ok
+assert_failure (satır 5, sütun 8)
+841
+true
+önce
+hesaplanıyor
+14
+10
+1:9,2:36,3:81,7:1,8:16,9:49,10:100,14:4,15:25,16:64
+falsetrue98
+none
+nf
+380
+114
+1,50
+1=218,2=72,3=162
+1516
+10000
+apple fig pear
+bca
+apple fig kiwi pear 4
+apple fig kiwi pear plum
+fig kiwi
+apple pear
+truefalsetruefalse
+applepear
+apple fig kiwi
+truetruefalse

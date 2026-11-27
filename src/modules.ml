@@ -65,6 +65,9 @@ let empty_env =
 (* modül tipi bildirimlerine verilen sıra numarası: aynı adlı farklı bildirimleri ayırır *)
 let mt_ctr = ref 0
 
+(* Modül içinde tanımlanan functor'lar (`Map.Make`) mutlak adla burada da tutulur; `Map.Make(Int)` böyle çözülür *)
+let glob_fn : (string, functor_def) Hashtbl.t = Hashtbl.create 8
+
 let root_env = ref empty_env
 let root_mi = new_minfo ()
 
@@ -1197,6 +1200,7 @@ and elab_module env prefix mi (md : module_decl) : env * item list =
   in
   if md.mparams <> [] then begin
     let fd = { params = md.mparams; fbody = body; fenv = env } in
+    if prefix <> "" then Hashtbl.replace glob_fn abs fd;
     ({ env with fn = SM.add md.mname fd env.fn }, [])
   end
   else begin
@@ -1275,7 +1279,18 @@ and elab_modexpr env abs (me : modexpr) pos : minfo * string * item list =
     let fd =
       match SM.find_opt fname env.fn with
       | Some f -> f
-      | None -> merr (Printf.sprintf "`%s` adlı functor tanımlı değil" fname) me.mepos
+      | None -> (
+        (* niteli ad: ilk bileşen modül takma adı olabilir *)
+        let abs =
+          match String.index_opt fname '.' with
+          | Some i -> (
+            let first = String.sub fname 0 i and rest = String.sub fname i (String.length fname - i) in
+            match SM.find_opt first env.m with Some a -> a ^ rest | None -> fname)
+          | None -> fname
+        in
+        match Hashtbl.find_opt glob_fn abs with
+        | Some f -> f
+        | None -> merr (Printf.sprintf "`%s` adlı functor tanımlı değil" fname) me.mepos)
     in
     if List.length args <> List.length fd.params then
       merr

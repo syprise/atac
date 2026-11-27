@@ -55,7 +55,7 @@ let token_text t =
   | VAL -> "`val`" | INCLUDE -> "`include`" | AS -> "`as`"
   | OF -> "`of`" | AND -> "`and`" | TRUE -> "`true`" | FALSE -> "`false`"
   | WHEN -> "`when`" | BEGIN -> "`begin`" | END -> "`end`"
-  | WHILE -> "`while`" | FOR -> "`for`" | TO -> "`to`" | DOWNTO -> "`downto`" | DO -> "`do`" | DONE -> "`done`"
+  | WHILE -> "`while`" | FOR -> "`for`" | TO -> "`to`" | DOWNTO -> "`downto`" | DO -> "`do`" | DONE -> "`done`" | ASSERT -> "`assert`" | LAZY -> "`lazy`"
   | LPAREN -> "`(`" | RPAREN -> "`)`" | LBRACKET -> "`[`" | RBRACKET -> "`]`"
   | COMMA -> "`,`" | SEMI -> "`;`" | SEMISEMI -> "`;;`" | COLONCOLON -> "`::`"
   | COLON -> "`:`" | ARROW -> "`->`" | BAR -> "`|`" | EQ -> "`=`"
@@ -75,7 +75,7 @@ let starts_atom ts =
 let starts_expr ts =
   starts_atom ts
   || (match tk ts with
-      | LET | FUN | FUNCTION | MATCH | TRY | IF | WHILE | FOR -> true
+      | LET | FUN | FUNCTION | MATCH | TRY | IF | WHILE | FOR | ASSERT | LAZY -> true
       | OP "-" | OP "-." | OP "!" -> true
       | _ -> false)
 
@@ -619,6 +619,15 @@ and parse_unary ts =
      | _ ->
        let f = if s = "-" then "~-" else "~-." in
        (mk (App (mk (Var f) ps, e)) ps, ts1))
+  | ASSERT ->
+    let (e, ts1) = parse_app (adv ts) in
+    let (l, c) = ps in
+    let msg = "(satır " ++ string_of_int l ++ ", sütun " ++ string_of_int c ++ ")" in
+    (mk (If (e, mk Unit ps,
+             mk (App (mk (Var "raise") ps, mk (App (mk (Con "Assert_failure") ps, mk (Str msg) ps)) ps)) ps)) ps, ts1)
+  | LAZY ->
+    let (e, ts1) = parse_app (adv ts) in
+    (mk (App (mk (Var "Lazy.from_fun") ps, mk (Fun (PWild, e)) ps)) ps, ts1)
   | _ -> parse_app ts
 
 and parse_app ts =
