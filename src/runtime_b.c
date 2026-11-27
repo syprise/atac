@@ -187,12 +187,13 @@ static void show_v(SB *b, Val v, int atomic) {
       break;
     }
     case K_TUPLE: {
-      sb_str(b, "(");
+      int arr = HAUX(OBJ(v)->h) == 1;
+      sb_str(b, arr ? "[|" : "(");
       for (size_t i = 0; i < HSIZE(OBJ(v)->h); i++) {
-        if (i) sb_str(b, ", ");
+        if (i) sb_str(b, arr ? "; " : ", ");
         show_v(b, TUP(v, i), 0);
       }
-      sb_str(b, ")");
+      sb_str(b, arr ? "|]" : ")");
       break;
     }
     case K_CON: {

@@ -1,0 +1,3 @@
+Modül hatası (satır 1, sütun 25): Printf: desteklenmeyen dönüşüm `%q`
+  let () = print_endline (Printf.sprintf "%q" 1)
+                          ^

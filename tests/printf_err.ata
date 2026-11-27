@@ -1,0 +1,2 @@
+(* Printf yalnızca sabit biçim dizgisiyle; desteklenmeyen dönüşüm hatası *)
+let () = print_endline (Printf.sprintf (String.make 1 'x') 1)

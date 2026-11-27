@@ -1,0 +1,19 @@
+1 + 2 = 3
+[   42][42   ][00042][+42][ 42]
+[ff][FF][10][0xff][0000beef]
+[7fffffffffffffff][7]
+[ab][      cd][ef      ]|
+[x][  y][true][ false][true  ]
+[3.141590][3.14][   3.142][2.5     ][1.234568e+04][0.0001][1E+20]
+50%, done
+literal only
+7 <8>
+list has 3 items (12.5%)
+no args
+a   |   b|
+n=1
+n=2
+3/45/6
+01,10,05
+open-1
+ok

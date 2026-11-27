@@ -1,0 +1,15 @@
+(* nan: =, <>, <, ... IEEE; compare toplam sıra. Dizi gösterimi. *)
+let () =
+  let n = nan in
+  print_endline (string_of_bool (n = n) ++ string_of_bool (n <> n) ++ string_of_bool (n < 1.0) ++ string_of_bool (n > 1.0)
+                 ++ string_of_bool (n <= n) ++ string_of_bool (n >= n) ++ string_of_bool (1.0 = 1.0) ++ string_of_bool (1.0 < 2.0));
+  print_endline (string_of_bool ((n, 1) = (n, 1)) ++ string_of_bool ((1, n) <> (1, n)) ++ string_of_bool ((1, 2.0) = (1, 2.0)));
+  print_endline (string_of_bool (compare n n = 0) ++ string_of_bool (compare n 1.0 < 0) ++ string_of_bool (compare 1.0 n > 0));
+  print_endline (string_of_bool ([| n |] = [| n |]) ++ string_of_bool ([n] = [n]) ++ string_of_bool (Some n <> Some n));
+  print_endline (string_of_bool (infinity > 1e300) ++ string_of_bool (neg_infinity < 0.0) ++ string_of_bool (0.0 = (-0.0)))
+exception Boom of int array * (int * string)
+let () =
+  (try raise (Boom ([| 1; 2; 3 |], (4, "x"))) with e -> ());
+  let r = ref [| "a"; "b" |] in
+  print_int (Array.length !r); print_newline ()
+let () = raise (Boom ([| 1; 2 |], (3, "y")))

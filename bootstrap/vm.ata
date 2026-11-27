@@ -172,12 +172,18 @@ let vm_bool v = match v with VBool b -> b | _ -> vm_bad "bool bekleniyordu"
 
 (* ---------------------------------------------------------------- karsilastirma *)
 
+let vm_ieee = ref false
+let vm_unord = ref false
+
 let vm_cmp_err () = raise (VmRuntime "fonksiyon değerleri karşılaştırılamaz")
 
 let rec vm_compare a b =
   match a with
   | VInt x -> (match b with VInt y -> compare x y | _ -> vm_cmp_err ())
-  | VFloat x -> (match b with VFloat y -> compare x y | _ -> vm_cmp_err ())
+  | VFloat x ->
+    (match b with
+     | VFloat y -> if !vm_ieee && (not (x = x) || not (y = y)) then (vm_unord := true; 0) else compare x y
+     | _ -> vm_cmp_err ())
   | VBool x -> (match b with VBool y -> compare x y | _ -> vm_cmp_err ())
   | VStr x -> (match b with VStr y -> compare x y | _ -> vm_cmp_err ())
   | VChar x -> (match b with VChar y -> compare x y | _ -> vm_cmp_err ())
@@ -210,7 +216,7 @@ and vm_compare_list xs ys =
   | [] -> 0
   | x :: xr ->
     (match ys with
-     | y :: yr -> let c = vm_compare x y in if c <> 0 then c else vm_compare_list xr yr
+     | y :: yr -> let c = vm_compare x y in if c <> 0 || !vm_unord then c else vm_compare_list xr yr
      | [] -> 0)
 
 (* ---------------------------------------------------------------- gosterim *)

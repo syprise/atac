@@ -9,7 +9,13 @@ let vm_mk3 n f = { vp_name = n; vp_arity = 3; vp_f1 = (fun _ -> VUnit); vp_f2 = 
 
 let vm_int2 n f = vm_mk2 n (fun a b -> VInt (f (vm_int a) (vm_int b)))
 let vm_flt2 n f = vm_mk2 n (fun a b -> VFloat (f (vm_flt a) (vm_flt b)))
-let vm_cmp2 n p = vm_mk2 n (fun a b -> VBool (p (vm_compare a b)))
+let vm_cmp2 n p un =
+  vm_mk2 n (fun a b ->
+    vm_ieee := true;
+    vm_unord := false;
+    let c = (try vm_compare a b with e -> (vm_ieee := false; raise e)) in
+    vm_ieee := false;
+    VBool (if !vm_unord then un else p c))
 
 let vm_div a b =
   let d = vm_int b in
@@ -43,12 +49,12 @@ let vm_prim_table = [
   vm_mk1 "~-." (fun a -> VFloat ((-1.0) *. vm_flt a));
   vm_mk1 "sqrt" (fun a -> VFloat (sqrt (vm_flt a)));
   vm_mk2 "++" (fun a b -> VStr (vm_str a ++ vm_str b));
-  vm_cmp2 "=" (fun c -> c = 0);
-  vm_cmp2 "<>" (fun c -> c <> 0);
-  vm_cmp2 "<" (fun c -> c < 0);
-  vm_cmp2 ">" (fun c -> c > 0);
-  vm_cmp2 "<=" (fun c -> c <= 0);
-  vm_cmp2 ">=" (fun c -> c >= 0);
+  vm_cmp2 "=" (fun c -> c = 0) false;
+  vm_cmp2 "<>" (fun c -> c <> 0) true;
+  vm_cmp2 "<" (fun c -> c < 0) false;
+  vm_cmp2 ">" (fun c -> c > 0) false;
+  vm_cmp2 "<=" (fun c -> c <= 0) false;
+  vm_cmp2 ">=" (fun c -> c >= 0) false;
   vm_mk2 "compare" (fun a b -> let c = vm_compare a b in VInt (if c < 0 then (-1) else if c > 0 then 1 else 0));
   vm_mk1 "not" (fun a -> VBool (not (vm_bool a)));
   vm_mk1 "print_string" (fun a -> print_string (vm_str a); VUnit);
@@ -105,7 +111,9 @@ let vm_prim_table = [
   vm_mk1 "Array.length" (fun a -> match a with VArr x -> VInt (Array.length x) | _ -> vm_bad "dizi bekleniyordu");
   vm_mk2 "Array.get" (fun a b -> match a with VArr x -> (let i = vm_int b in if i < 0 || i >= Array.length x then raise (VmRuntime "Invalid_argument: index out of bounds") else Array.get x i) | _ -> vm_bad "dizi bekleniyordu");
   vm_mk3 "Array.set" (fun a b c -> match a with VArr x -> (let i = vm_int b in if i < 0 || i >= Array.length x then raise (VmRuntime "Invalid_argument: index out of bounds") else (Array.set x i c; VUnit)) | _ -> vm_bad "dizi bekleniyordu");
-  vm_mk1 "Hashtbl.hash" (fun a -> VInt (vm_hash a))
+  vm_mk1 "Hashtbl.hash" (fun a -> VInt (vm_hash a));
+  vm_mk2 "Printf.format_int" (fun a b -> VStr (Printf.format_int (vm_str a) (vm_int b)));
+  vm_mk2 "Printf.format_float" (fun a b -> VStr (Printf.format_float (vm_str a) (vm_flt b)))
 ]
 
 let rec vm_prim_find name l =

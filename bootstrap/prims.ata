@@ -79,4 +79,6 @@ let prims = [
   ; ("Array.get", "'a array -> int -> 'a", 2)
   ; ("Array.set", "'a array -> int -> 'a -> unit", 3)
   ; ("Hashtbl.hash", "'a -> int", 1)
+  ; ("Printf.format_int", "string -> int -> string", 2)
+  ; ("Printf.format_float", "string -> float -> string", 2)
 ]

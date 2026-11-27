@@ -1,0 +1,25 @@
+(* Printf.sprintf / printf: sabit biçim dizgisi, tip denetimi argümanlardan *)
+let () =
+  print_endline (Printf.sprintf "%d + %d = %d" 1 2 (1 + 2));
+  print_endline (Printf.sprintf "[%5d][%-5d][%05d][%+d][% d]" 42 42 42 42 42);
+  print_endline (Printf.sprintf "[%x][%X][%o][%#x][%08x]" 255 255 8 255 48879);
+  print_endline (Printf.sprintf "[%x][%u]" (-1) 7);
+  print_endline (Printf.sprintf "[%s][%8s][%-8s]|" "ab" "cd" "ef");
+  print_endline (Printf.sprintf "[%c][%3c][%b][%6b][%-6b]" 'x' 'y' true false true);
+  print_endline (Printf.sprintf "[%f][%.2f][%8.3f][%-8.1f][%e][%g][%G]" 3.14159 3.14159 3.14159 2.5 12345.678 0.0001 1e20);
+  print_endline (Printf.sprintf "%d%%, %s%!" 50 "done");
+  print_endline (Printf.sprintf "literal only");
+  print_endline (Printf.sprintf "%i %s" 7 (Printf.sprintf "<%d>" 8))
+
+let () =
+  Printf.printf "%s has %d items (%.1f%%)\n" "list" 3 12.5;
+  Printf.printf "no args\n";
+  let line = Printf.sprintf "%-4s|%4s|" in
+  print_endline (line "a" "b");
+  List.iter (Printf.printf "n=%d\n") [1; 2];
+  let f = Printf.sprintf "%d/%d" in
+  print_endline (f 3 4 ++ f 5 6);
+  print_endline (String.concat "," (List.map (Printf.sprintf "%02d") [1; 10; 5]))
+
+open Printf
+let () = printf "%s-%d\n" "open" 1; print_endline (sprintf "%c%c" 'o' 'k')

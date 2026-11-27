@@ -125,11 +125,17 @@ Bilinen sınırlar:
   (her gerçeklemede aynı); `input_line_raw` (`read_line`ın dayanağı). `Printf` yoktur (biçim dizgileri tip denetimi gerektirir).
 - **Dizi, Hashtbl, Buffer:** `'a array` yerleşik tiptir; sözdizimi `a.(i)`, `a.(i) <- v`, `[| e1; e2 |]`, `[||]` (ayrıştırıcıda `Array.get`/`Array.set`/`Array.of_list`e açılır). Yerleşikler `Array.make/length/get/set`
   (sınır dışı: `Invalid_argument "index out of bounds"`); gerisi (`init make_matrix of_list to_list sub copy append concat fill blit iter iteri map mapi fold_left fold_right exists for_all mem sort stable_sort`) prelude'dadır.
-  Çalışma zamanında dizi, yerinde değiştirilebilen bir demet nesnesidir (C'de `K_TUPLE`; boş dizi tek bir statik nesne), karşılaştırma önce uzunluğa bakar; REPL/`-v` dizileri demet gibi gösterir.
+  Çalışma zamanında dizi, yerinde değiştirilebilen bir nesnedir (C'de `K_TUPLE` aux = 1; boş dizi tek bir statik nesne), karşılaştırma önce uzunluğa bakar.
   `Hashtbl` (`create add replace find find_opt find_all mem remove length iter fold clear reset copy`; `Hashtbl.hash` yerleşik yapısal özet, en çok 64 düğüm) kova dizisiyle prelude'da yazılmıştır, yineleme sırası belirsizdir.
   `Buffer` (`create add_string add_char contents length clear reset add_buffer sub`) ters dizgi listesidir. Bootstrap'taki Atac VM'i dizileri `VArr of vv array` ile tutar.
 - `assert e` (`Assert_failure "(satır L, sütun C)"` fırlatır), `lazy e` / `Lazy.force` (`Lazy.from_fun from_val is_val map`, `'a lazy_t`; ayrıştırıcıda `Lazy.from_fun (fun _ -> e)`e açılır),
   `Map.Make(Ord)` ve `Set.Make(Ord)` (AVL ağacı; `module type OrderedType`; `Int`/`String`/`Char` modüllerinde `type t` ve `compare` vardır). Modül içinde tanımlı functor'lar (`Map.Make`) mutlak adla da kaydedilir.
+- **`Printf`:** `Printf.sprintf`/`Printf.printf` (ve `open Printf` ile `sprintf`/`printf`) yalnızca *sabit* biçim dizgisiyle uygulanabilir; modül elaborasyonunda tip denetiminden önce
+  `fun %pf1 %pf2 -> ...` lambdasına açılır, argüman tiplerini Hindley-Milner çıkarır (`Printf.sprintf "%d %s" 1 "a"`, kısmi uygulama ve `List.iter (Printf.printf "%d\n")` çalışır).
+  Desteklenen dönüşümler: `%d %i %u %x %X %o` (bayrak/genişlik/duyarlık: `%-5d %05d %+d %#x`), `%f %e %E %g %G` (`%8.3f`), `%s %c %b` (genişlik ve `-`), `%%`, `%!` (etkisiz); `%x`/`%o`/`%u` negatiflerde 63 bitlik desen basar (OCaml gibi).
+  Sayı biçimleme `Printf.format_int`/`format_float` yerleşiklerine (C `snprintf`) iner. Sabit olmayan biçim dizgisi, `%S %a %t %*d` ve `Printf.fprintf/bprintf/eprintf` yoktur.
+- **`nan`:** `=`, `<>`, `<`, `>`, `<=`, `>=` IEEE anlamlıdır (`nan = nan` yanlış, `nan <> nan` doğru; yapısal karşılaştırmada da ilk sırasız çiftte durur); `compare` toplam sıradır (`compare nan nan = 0`).
+- **Dizi gösterimi:** diziler çalışma zamanında ayrı bir değerdir (OCaml `VArray`, C'de `K_TUPLE` aux = 1, Atac VM `VArr`); `-v`/yakalanmamış istisna iletilerinde `[|1; 2|]` diye yazılır.
 - Dizgi birleştirme `++` (`"a" ++ "b"`, `(++)`; sağa birleşir, `@` ile aynı öncelik). OCaml'daki `^` yoktur.
 
 ## GADT'ler

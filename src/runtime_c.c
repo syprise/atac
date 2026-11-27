@@ -1,8 +1,11 @@
 
 /* ---------------------------------------------------------------- karşılaştırma */
 static int cmp_failed;
+/* =, <>, <, >, <=, >= IEEE anlamlıdır (nan hiçbir şeye eşit/küçük/büyük değil, yapısal olarak da); `compare` toplam sıradır */
+static int cmp_ieee, cmp_unord;
 
 static int fcmp(double x, double y) {
+  if (cmp_ieee && (isnan(x) || isnan(y))) { cmp_unord = 1; return 0; }
   if (x < y) return -1;
   if (x > y) return 1;
   if (x == y) return 0;
@@ -42,7 +45,7 @@ static int compare_values(Val a, Val b) {
         if (n == 0) return 0;
         for (size_t i = 0; i + 1 < n; i++) {
           int c = compare_values(TUP(a, i), TUP(b, i));
-          if (c || cmp_failed) return c;
+          if (c || cmp_failed || cmp_unord) return c;
         }
         a = TUP(a, n - 1);
         b = TUP(b, n - 1);
@@ -52,7 +55,7 @@ static int compare_values(Val a, Val b) {
         size_t n = HSIZE(OBJ(a)->h) - 1;
         for (size_t i = 0; i + 1 < n; i++) {
           int c = compare_values(REC_F(a, i), REC_F(b, i));
-          if (c || cmp_failed) return c;
+          if (c || cmp_failed || cmp_unord) return c;
         }
         a = REC_F(a, n - 1);
         b = REC_F(b, n - 1);
@@ -109,22 +112,26 @@ static int quick_cmp(Val x, Val y, int *r) {
   }
   return 0;
 }
-#define DEFCMP(id, cond) \
+#define DEFCMP(id, cond, unord) \
   static Val p_##id(Val *a) { \
     int c; \
     if (!quick_cmp(a[0], a[1], &c)) { \
       cmp_failed = 0; \
+      cmp_ieee = 1; \
+      cmp_unord = 0; \
       c = compare_values(a[0], a[1]); \
+      cmp_ieee = 0; \
       if (cmp_failed) return 0; \
+      if (cmp_unord) return BOOL(unord); \
     } \
     return BOOL(cond); \
   }
-DEFCMP(eq, c == 0)
-DEFCMP(ne, c != 0)
-DEFCMP(lt, c < 0)
-DEFCMP(gt, c > 0)
-DEFCMP(le, c <= 0)
-DEFCMP(ge, c >= 0)
+DEFCMP(eq, c == 0, 0)
+DEFCMP(ne, c != 0, 1)
+DEFCMP(lt, c < 0, 0)
+DEFCMP(gt, c > 0, 0)
+DEFCMP(le, c <= 0, 0)
+DEFCMP(ge, c >= 0, 0)
 static Val p_compare(Val *a) {
   int c;
   if (!quick_cmp(a[0], a[1], &c)) {
@@ -418,13 +425,13 @@ static Val p_input_line(Val *a) {
 
 /* Dizi = K_TUPLE nesnesi; Array.set yerinde yazar. Boş dizi tek bir statik nesnedir (GC'nin ileri işaretçisi için
    yük sözcüğü olmayan öbek ayrılamaz; statik nesneler taşınmaz). */
-static struct { uint64_t h; Val pad; } empty_arr = { MKH(K_TUPLE, 0, 0) | H_STATIC, 0 };
+static struct { uint64_t h; Val pad; } empty_arr = { MKH(K_TUPLE, 1, 0) | H_STATIC, 0 };
 static Val p_arr_make(Val *a) {
   int64_t n = TO_INT(a[0]);
   if (n < 0) return rt_fail("Invalid_argument: Array.make");
   if (n == 0) return (Val)&empty_arr;
   Obj *o = alloc_words((size_t)n + 1);
-  o->h = MKH(K_TUPLE, 0, (size_t)n);
+  o->h = MKH(K_TUPLE, 1, (size_t)n); /* aux = 1: dizi (gösterimde [|...|]) */
   for (int64_t i = 0; i < n; i++) o->w[i] = a[1];
   return (Val)o;
 }
@@ -481,6 +488,47 @@ static int64_t hash_val(Val v, int64_t h, int *budget) {
 static Val p_hash(Val *a) {
   int budget = 64;
   return INT(hash_val(a[0], 0, &budget) & 0x3FFFFFFF);
+}
+
+/* Printf.format_int/format_float: spec ayrıştırıcıdan gelir; yine de yalnızca güvenli karakterlere izin verilir (%n vb. yok) */
+static int fmt_spec_ok(const char *s, size_t n, const char *convs) {
+  if (n < 2 || n > 40 || s[0] != '%') return 0;
+  for (size_t i = 1; i + 1 < n; i++) if (!strchr("-+ #0123456789.", s[i])) return 0;
+  return strchr(convs, s[n - 1]) != NULL && s[n - 1] != 0;
+}
+static Val p_fmt_int(Val *a) {
+  const char *spec = STR_PTR(a[0]);
+  size_t sl = STR_LEN(a[0]);
+  char f[64];
+  if (!fmt_spec_ok(spec, sl, "duxXo")) return rt_fail("Invalid_argument: Printf.format_int");
+  memcpy(f, spec, sl - 1);
+  f[sl - 1] = 'l'; f[sl] = 'l'; f[sl + 1] = spec[sl - 1]; f[sl + 2] = 0;
+  int64_t v = TO_INT(a[1]);
+  char *buf;
+  int n;
+  if (spec[sl - 1] == 'd') n = snprintf(NULL, 0, f, (long long)v);
+  else { v &= 0x7FFFFFFFFFFFFFFFLL; n = snprintf(NULL, 0, f, (unsigned long long)v); }
+  buf = malloc((size_t)n + 1);
+  if (spec[sl - 1] == 'd') snprintf(buf, (size_t)n + 1, f, (long long)v);
+  else snprintf(buf, (size_t)n + 1, f, (unsigned long long)v);
+  Val r = mk_str(buf, (size_t)n);
+  free(buf);
+  return r;
+}
+static Val p_fmt_float(Val *a) {
+  const char *spec = STR_PTR(a[0]);
+  size_t sl = STR_LEN(a[0]);
+  char f[64];
+  if (!fmt_spec_ok(spec, sl, "feEgG")) return rt_fail("Invalid_argument: Printf.format_float");
+  memcpy(f, spec, sl);
+  f[sl] = 0;
+  double d = FLT(a[1]);
+  int n = snprintf(NULL, 0, f, d);
+  char *buf = malloc((size_t)n + 1);
+  snprintf(buf, (size_t)n + 1, f, d);
+  Val r = mk_str(buf, (size_t)n);
+  free(buf);
+  return r;
 }
 
 static const struct { const char *name; int arity; Val (*fn)(Val *); } PRIMTAB[] = {

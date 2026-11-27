@@ -935,4 +935,20 @@ let prelude_src = String.concat "" [
   "  let max_elt_opt s = if is_empty s then None else Some (max_elt s)\n";
   "end\n";
   "end\n";
+  "\n";
+  "module Printf = struct\n";
+  "(* `Printf.sprintf`/`printf` sabit biçim dizgisiyle uygulandığında modül elaborasyonunda açılır (bkz. README);\n";
+  "   buradakiler yalnızca adın çözümlenmesi ve açılan kodun yardımcıları içindir. *)\n";
+  "let pad left width s =\n";
+  "  let n = String.length s in\n";
+  "  if n >= width then s\n";
+  "  else if left then s ++ String.make (width - n) ' '\n";
+  "  else String.make (width - n) ' ' ++ s\n";
+  "\n";
+  "let fmt_s left width s = pad left width s\n";
+  "let fmt_c left width c = pad left width (Char.to_string c)\n";
+  "let fmt_b left width b = pad left width (if b then \"true\" else \"false\")\n";
+  "let sprintf (_ : string) : string = \"\"\n";
+  "let printf (_ : string) : unit = ()\n";
+  "end\n";
   ]

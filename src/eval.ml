@@ -65,22 +65,26 @@ let utf8_sub s start len =
   let b1 = byte_of (start + len) in
   String.sub s b0 (b1 - b0)
 
+(* ieee: =, <>, <, ... için nan sırasızdır (yapısal olarak da, ilk sırasız çiftte durur); `compare` toplam sıradır *)
+let ieee = ref false
+let unord = ref false
+
 let rec compare_values a b : int =
   match (a, b) with
   | VInt x, VInt y -> compare x y
-  | VFloat x, VFloat y -> compare x y
+  | VFloat x, VFloat y -> if !ieee && (x <> x || y <> y) then begin unord := true; 0 end else compare x y
   | VBool x, VBool y -> compare x y
   | VStr x, VStr y -> compare x y
   | VChar x, VChar y -> compare x y
   | VUnit, VUnit -> 0
-  | VTuple x, VTuple y when Array.length x <> Array.length y -> compare (Array.length x) (Array.length y)
-  | VTuple x, VTuple y ->
+  | (VTuple x, VTuple y | VArray x, VArray y) when Array.length x <> Array.length y -> compare (Array.length x) (Array.length y)
+  | (VTuple x, VTuple y | VArray x, VArray y) ->
     let n = Array.length x in
     let rec go i =
       if i >= n then 0
       else begin
         let c = compare_values x.(i) y.(i) in
-        if c <> 0 then c else go (i + 1)
+        if c <> 0 || !unord then c else go (i + 1)
       end
     in
     go 0
@@ -113,7 +117,7 @@ let hash_value (v : value) : int =
         String.iter (fun c -> r := mix !r (Char.code c)) s;
         !r
       | VFloat f -> if f = 0.0 then mix h 0 else if f <> f then mix h 1 else mix h (Int64.to_int (Int64.bits_of_float f))
-      | VTuple a -> Array.fold_left go (mix h (Array.length a)) a
+      | VTuple a | VArray a -> Array.fold_left go (mix h (Array.length a)) a
       | VCon (_, t, None) -> mix h t
       | VCon (_, t, Some x) -> go (mix h t) x
       | VRecord (_, a) -> Array.fold_left go h a
@@ -174,6 +178,7 @@ let rec show_v atomic v =
   | VUnit -> "()"
   | VTuple vs ->
     "(" ^ String.concat ", " (List.map (show_v false) (Array.to_list vs)) ^ ")"
+  | VArray vs -> "[|" ^ String.concat "; " (List.map (show_v false) (Array.to_list vs)) ^ "|]"
   | VCon (c, _, arg) -> (
     let nm = base_name (name c) in
     if nm = "[]" || nm = "::" then
@@ -199,7 +204,14 @@ let show_value v = show_v false v
 let prim_defs : (string * string * int * (value array -> value)) list =
   let int2 f = fun a -> VInt (f (vint a.(0)) (vint a.(1))) in
   let flt2 f = fun a -> VFloat (f (vflt a.(0)) (vflt a.(1))) in
-  let cmp p = fun a -> VBool (p (compare_values a.(0) a.(1))) in
+  let cmp ?(un = false) p =
+    fun a ->
+      ieee := true;
+      unord := false;
+      let c = (try compare_values a.(0) a.(1) with e -> ieee := false; raise e) in
+      ieee := false;
+      VBool (if !unord then un else p c)
+  in
   [
     ("+", "int -> int -> int", 2, int2 ( + ));
     ("-", "int -> int -> int", 2, int2 ( - ));
@@ -221,7 +233,7 @@ let prim_defs : (string * string * int * (value array -> value)) list =
     ("sqrt", "float -> float", 1, fun a -> VFloat (sqrt (vflt a.(0))));
     ("++", "string -> string -> string", 2, fun a -> VStr (vstr a.(0) ^ vstr a.(1)));
     ("=", "'a -> 'a -> bool", 2, cmp (fun c -> c = 0));
-    ("<>", "'a -> 'a -> bool", 2, cmp (fun c -> c <> 0));
+    ("<>", "'a -> 'a -> bool", 2, cmp ~un:true (fun c -> c <> 0));
     ("<", "'a -> 'a -> bool", 2, cmp (fun c -> c < 0));
     (">", "'a -> 'a -> bool", 2, cmp (fun c -> c > 0));
     ("<=", "'a -> 'a -> bool", 2, cmp (fun c -> c <= 0));
@@ -361,25 +373,36 @@ let prim_defs : (string * string * int * (value array -> value)) list =
     ( "Array.make", "int -> 'a -> 'a array", 2,
       fun a ->
         let n = vint a.(0) in
-        if n < 0 then rt "Invalid_argument: Array.make" else VTuple (Array.make n a.(1)) );
+        if n < 0 then rt "Invalid_argument: Array.make" else VArray (Array.make n a.(1)) );
     ( "Array.length", "'a array -> int", 1,
-      fun a -> match a.(0) with VTuple x -> VInt (Array.length x) | _ -> rt "iç hata: dizi bekleniyordu" );
+      fun a -> match a.(0) with VArray x -> VInt (Array.length x) | _ -> rt "iç hata: dizi bekleniyordu" );
     ( "Array.get", "'a array -> int -> 'a", 2,
       fun a ->
         match a.(0) with
-        | VTuple x ->
+        | VArray x ->
           let i = vint a.(1) in
           if i < 0 || i >= Array.length x then rt "Invalid_argument: index out of bounds" else x.(i)
         | _ -> rt "iç hata: dizi bekleniyordu" );
     ( "Array.set", "'a array -> int -> 'a -> unit", 3,
       fun a ->
         match a.(0) with
-        | VTuple x ->
+        | VArray x ->
           let i = vint a.(1) in
           if i < 0 || i >= Array.length x then rt "Invalid_argument: index out of bounds"
           else begin x.(i) <- a.(2); VUnit end
         | _ -> rt "iç hata: dizi bekleniyordu" );
     ("Hashtbl.hash", "'a -> int", 1, fun a -> VInt (hash_value a.(0)));
+    (* Printf biçim belirtimleri (ayrıştırıcıdan gelir: %[bayraklar][genişlik][.duyarlık]d|u|x|X|o ve f|e|E|g|G) *)
+    ( "Printf.format_int", "string -> int -> string", 2,
+      fun a ->
+        let spec = vstr a.(0) in
+        (try VStr (Printf.sprintf (Scanf.format_from_string spec "%d") (vint a.(1)))
+         with _ -> rt "Invalid_argument: Printf.format_int") );
+    ( "Printf.format_float", "string -> float -> string", 2,
+      fun a ->
+        let spec = vstr a.(0) in
+        (try VStr (Printf.sprintf (Scanf.format_from_string spec "%f") (vflt a.(1)))
+         with _ -> rt "Invalid_argument: Printf.format_float") );
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)

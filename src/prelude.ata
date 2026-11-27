@@ -933,3 +933,19 @@ module Make (Ord : OrderedType) = struct
   let max_elt_opt s = if is_empty s then None else Some (max_elt s)
 end
 end
+
+module Printf = struct
+(* `Printf.sprintf`/`printf` sabit biçim dizgisiyle uygulandığında modül elaborasyonunda açılır (bkz. README);
+   buradakiler yalnızca adın çözümlenmesi ve açılan kodun yardımcıları içindir. *)
+let pad left width s =
+  let n = String.length s in
+  if n >= width then s
+  else if left then s ++ String.make (width - n) ' '
+  else String.make (width - n) ' ' ++ s
+
+let fmt_s left width s = pad left width s
+let fmt_c left width c = pad left width (Char.to_string c)
+let fmt_b left width b = pad left width (if b then "true" else "false")
+let sprintf (_ : string) : string = ""
+let printf (_ : string) : unit = ()
+end

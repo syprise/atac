@@ -21,6 +21,7 @@ type value =
   | VChar of int (* Unicode kod noktası *)
   | VUnit
   | VTuple of value array
+  | VArray of value array (* Array.make/get/set; gösterimde [|...|] *)
   | VCon of sym * int * value option (* yapıcı, bildirim sırası, argüman *)
   | VClosure of closure
   | VConFn of sym * int

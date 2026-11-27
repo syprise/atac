@@ -364,6 +364,119 @@ let pkg_sig_of env lo (e : expr) (sg : pksig option) pos : pksig =
 
 let bind_names lo names = List.fold_left (fun s x -> SS.add x s) lo names
 
+(* ---------------------------------------------------------------- Printf
+   `Printf.sprintf "%d-%s" a b` (sabit biçim dizgisi) tip denetiminden önce
+   `fun %pf1 %pf2 -> Printf.format_int "%d" %pf1 ++ "-" ++ Printf.fmt_s false 0 %pf2` biçiminde bir lambdaya açılır;
+   argüman tiplerini Hindley-Milner kendiliğinden çıkarır. `Printf.printf` aynı, sonucu `print_string`e verir. *)
+type fpiece =
+  | FLit of string
+  | FInt of string
+  | FFloat of string
+  | FStr of bool * int
+  | FChr of bool * int
+  | FBool of bool * int
+
+let printf_names = [ "Printf.sprintf"; "Printf.printf" ]
+
+let parse_format fmt pos : fpiece list =
+  let n = String.length fmt in
+  let pieces = ref [] in
+  let lit = Buffer.create 16 in
+  let flush () =
+    if Buffer.length lit > 0 then begin
+      pieces := FLit (Buffer.contents lit) :: !pieces;
+      Buffer.clear lit
+    end
+  in
+  let digits i =
+    let j = ref i in
+    while !j < n && fmt.[!j] >= '0' && fmt.[!j] <= '9' do incr j done;
+    !j
+  in
+  let i = ref 0 in
+  while !i < n do
+    let c = fmt.[!i] in
+    if c <> '%' then begin
+      Buffer.add_char lit c;
+      incr i
+    end
+    else begin
+      incr i;
+      let st = !i in
+      while !i < n && String.contains "-+ #0" fmt.[!i] do incr i done;
+      let flags = String.sub fmt st (!i - st) in
+      let ws = !i in
+      i := digits !i;
+      let width = String.sub fmt ws (!i - ws) in
+      let prec =
+        if !i < n && fmt.[!i] = '.' then begin
+          let ps = !i + 1 in
+          i := digits ps;
+          "." ^ String.sub fmt ps (!i - ps)
+        end
+        else ""
+      in
+      if !i >= n then merr "Printf: biçim dizgisi yarım kalmış bir `%` ile bitiyor" pos;
+      let cv = fmt.[!i] in
+      incr i;
+      let spec conv = "%" ^ flags ^ width ^ prec ^ conv in
+      let w = if width = "" then 0 else int_of_string width in
+      let left = String.contains flags '-' in
+      let plain what =
+        if prec <> "" then merr (Printf.sprintf "Printf: `%%%c` için duyarlık (`.`) desteklenmez" what) pos
+      in
+      (match cv with
+       | '%' -> Buffer.add_char lit '%'
+       | '!' -> ()
+       | 'd' | 'i' -> flush (); pieces := FInt (spec "d") :: !pieces
+       | 'u' | 'x' | 'X' | 'o' -> flush (); pieces := FInt (spec (String.make 1 cv)) :: !pieces
+       | 'f' | 'e' | 'E' | 'g' | 'G' -> flush (); pieces := FFloat (spec (String.make 1 cv)) :: !pieces
+       | 's' -> plain 's'; flush (); pieces := FStr (left, w) :: !pieces
+       | 'c' -> plain 'c'; flush (); pieces := FChr (left, w) :: !pieces
+       | 'b' -> plain 'b'; flush (); pieces := FBool (left, w) :: !pieces
+       | _ -> merr (Printf.sprintf "Printf: desteklenmeyen dönüşüm `%%%c`" cv) pos)
+    end
+  done;
+  flush ();
+  List.rev !pieces
+
+let printf_expand ~is_sprintf fmt pos : expr =
+  let pieces = parse_format fmt pos in
+  let k = ref 0 in
+  let params = ref [] in
+  let v nm = mk (Var (sym nm)) pos in
+  let str s = mk (Str s) pos in
+  let app f a = mk (App (f, a)) pos in
+  let fresh () =
+    incr k;
+    let nm = "%pf" ^ string_of_int !k in
+    params := nm :: !params;
+    v nm
+  in
+  let parts = ref [] in
+  List.iter
+    (fun p ->
+      let part =
+        match p with
+        | FLit s -> str s
+        | FInt spec -> let a = fresh () in app (app (v "Printf.format_int") (str spec)) a
+        | FFloat spec -> let a = fresh () in app (app (v "Printf.format_float") (str spec)) a
+        | FStr (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_s") (mk (Bool l) pos)) (mk (Int w) pos)) a
+        | FChr (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_c") (mk (Bool l) pos)) (mk (Int w) pos)) a
+        | FBool (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_b") (mk (Bool l) pos)) (mk (Int w) pos)) a
+      in
+      parts := part :: !parts)
+    pieces;
+  let rec cat = function
+    | [] -> str ""
+    | [ x ] -> x
+    | x :: rest -> app (app (v "++") x) (cat rest)
+  in
+  let s = cat (List.rev !parts) in
+  let body = if is_sprintf then s else app (v "print_string") s in
+  List.fold_left (fun acc nm -> mk (Fun (PVar (sym nm), acc)) pos) body !params
+
+
 let rec rn_expr env (lo : SS.t) (e : expr) : expr =
   let r = rn_expr env lo in
   let d =
@@ -371,7 +484,13 @@ let rec rn_expr env (lo : SS.t) (e : expr) : expr =
     | (Int _ | Float _ | Str _ | Char _ | Bool _ | Unit) as x -> x
     | Var x ->
       let s = name x in
-      if SS.mem s lo then Var x else Var (sym (res_v env s e.pos))
+      if SS.mem s lo then Var x
+      else begin
+        let t = res_v env s e.pos in
+        if List.mem t printf_names then
+          merr (Printf.sprintf "`%s` yalnızca sabit bir biçim dizgisiyle uygulanabilir (örn. %s \"%%d\" n)" t t) e.pos;
+        Var (sym t)
+      end
     | Con c -> (
       let n = res_c env (name c) e.pos in
       match List.assoc_opt n !pexn_tbl with
@@ -379,7 +498,12 @@ let rec rn_expr env (lo : SS.t) (e : expr) : expr =
       | Some false -> Var (sym (n ^ "%mk0"))
       | None -> Con (sym n))
     | Tuple es -> Tuple (List.map r es)
-    | App (a, b) -> App (r a, r b)
+    | App (a, b) -> (
+      match (a.e, b.e) with
+      | Var x, Str fmt
+        when (not (SS.mem (name x) lo)) && List.mem (res_v env (name x) a.pos) printf_names ->
+        (printf_expand ~is_sprintf:(res_v env (name x) a.pos = "Printf.sprintf") fmt e.pos).e
+      | _ -> App (r a, r b))
     | Fun (p, b) when has_pkg_pat env p ->
       (* çürütülebilir paket istisnası deseni: `fun %fa -> match %fa with p -> b` *)
       let arms = rn_arm env lo { pat = p; guard = None; body = b } in
