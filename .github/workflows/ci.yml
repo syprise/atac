@@ -8,5 +8,15 @@ jobs:
   native:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: NO_OCAML=1 sh bootstrap/check_all.sh
+  # OCaml'lı: OCaml gerçeklemesi ile Atac bootstrap çıktılarının bayt bayt karşılaştırması (14 adım)
+  full:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.2
+      - run: opam install . --deps-only -y
+      - run: opam exec -- sh bootstrap/check_all.sh
