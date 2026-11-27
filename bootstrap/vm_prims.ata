@@ -114,7 +114,10 @@ let vm_prim_table = [
   vm_mk1 "Hashtbl.hash" (fun a -> VInt (vm_hash a));
   vm_mk2 "Printf.format_int" (fun a b -> VStr (Printf.format_int (vm_str a) (vm_int b)));
   vm_mk2 "Printf.format_float" (fun a b -> VStr (Printf.format_float (vm_str a) (vm_flt b)));
-  vm_mk1 "String.byte_length" (fun a -> VInt (String.byte_length (vm_str a)))
+  vm_mk1 "String.byte_length" (fun a -> VInt (String.byte_length (vm_str a)));
+  vm_mk1 "prerr_string" (fun a -> prerr_string (vm_str a); VUnit);
+  vm_mk1 "Sys.time" (fun _ -> VFloat (Sys.time ()));
+  vm_mk1 "Sys.getenv_list" (fun a -> vm_list_of_host (vm_map (fun s -> VStr s) (Sys.getenv_list (vm_str a))))
 ]
 
 let rec vm_prim_find name l =

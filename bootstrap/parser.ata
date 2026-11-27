@@ -775,16 +775,13 @@ and parse_let_header ts =
   let ts2 = if rec_ then adv ts1 else ts1 in
   let (p0, e0, ts3) = parse_binding ts2 rec_ in
   let b0 = (p0, e0, ts3) in
-  if rec_ then
-    (let rec more ts acc =
-       if tk ts = AND then
-         (let (p, e, ts2) = parse_binding (adv ts) true in more ts2 ((p, e, ts2) :: acc))
-       else (List.rev acc, ts)
-     in
-     let (binds, ts4) = more ts3 [b0] in
-     (true, binds, ts4))
-  else if tk ts3 = AND then err ts3 "`let ... and ...` yalnızca `let rec` ile desteklenir"
-  else (false, [b0], ts3)
+  let rec more ts acc =
+    if tk ts = AND then
+      (let (p, e, ts2) = parse_binding (adv ts) rec_ in more ts2 ((p, e, ts2) :: acc))
+    else (List.rev acc, ts)
+  in
+  let (binds, ts4) = more ts3 [b0] in
+  (rec_, binds, ts4)
 
 (* (desen, gövde, kalan) *)
 and parse_binding ts rec_ =
@@ -857,11 +854,33 @@ and build_let ts rec_ binds body ps =
   if rec_ then mk (LetRec (rec_binds ts binds, body)) ps
   else
     (match binds with
-     | (p, e, _) :: _ ->
-       (match pkg_marker_of p with
-        | Some (m, sg, _) -> mk (LetModVal (m, e, Some sg, body)) ps
-        | None -> mk (Let (p, e, body)) ps)
+     | [(p, e, _)] -> build_let1 p e body ps
+     | _ :: _ :: _ ->
+       let tmps = List.mapi (fun i (_, e, _) -> ("%and" ++ string_of_int (i + 1), e)) binds in
+       let rec wrap ts_ bs =
+         (match (ts_, bs) with
+          | ((t, _) :: tr, (p, _, _) :: br) -> build_let1 p (mk (Var t) ps) (wrap tr br) ps
+          | _ -> body)
+       in
+       let inner = wrap tmps binds in
+       List.fold_right
+         (fun (t, e) acc -> mk (Let (PVar t, e, acc)) ps)
+         tmps inner
      | [] -> err ts "iç hata")
+
+and build_let1 p e body ps =
+  (match pkg_marker_of p with
+   | Some (m, sg, _) -> mk (LetModVal (m, e, Some sg, body)) ps
+   | None -> mk (Let (p, e, body)) ps)
+
+(* üst düzey `let p1 = e1 and p2 = e2` bildirimleri *)
+and let_items ts ps binds =
+  (match binds with
+   | [(p, e, _)] -> [ILet (p, e)]
+   | _ ->
+     let tmps = List.mapi (fun i (_, e, _) -> ("%and" ++ string_of_int (i + 1), e)) binds in
+     List.map (fun (t, e) -> ILet (PVar t, e)) tmps
+     @ List.map2 (fun (t, _) (p, _, _) -> ILet (p, mk (Var t) ps)) tmps binds)
 
 (* `(val e : S)` ya da `(val e)` *)
 and parse_val_modexpr ts =
@@ -973,7 +992,17 @@ let parse_type_decls ts =
 let rec parse_item ts =
   match tk ts with
   | TYPE -> parse_type_decls ts
+  | LET when peek_at ts 1 <> OPEN && peek_at ts 1 <> MODULE -> parse_let_item ts
   | _ -> let (it, ts1) = parse_item1 ts in ([it], ts1)
+
+and parse_let_item ts =
+  let ps = pos_of ts in
+  let (rec_, binds, ts1) = parse_let_header ts in
+  if tk ts1 = IN then
+    (let (body, ts2) = parse_expr (adv ts1) in
+     ([IExpr (build_let ts2 rec_ binds body ps)], ts2))
+  else if rec_ then ([ILetRec (rec_binds ts1 binds)], ts1)
+  else (let_items ts1 ps binds, ts1)
 
 and parse_item1 ts =
   match tk ts with

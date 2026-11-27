@@ -376,7 +376,7 @@ type fpiece =
   | FChr of bool * int
   | FBool of bool * int
 
-let printf_names = [ "Printf.sprintf"; "Printf.printf" ]
+let printf_names = [ "Printf.sprintf"; "Printf.printf"; "Printf.eprintf" ]
 
 let parse_format fmt pos : fpiece list =
   let n = String.length fmt in
@@ -440,7 +440,7 @@ let parse_format fmt pos : fpiece list =
   flush ();
   List.rev !pieces
 
-let printf_expand ~is_sprintf fmt pos : expr =
+let printf_expand ~target fmt pos : expr =
   let pieces = parse_format fmt pos in
   let k = ref 0 in
   let params = ref [] in
@@ -473,7 +473,7 @@ let printf_expand ~is_sprintf fmt pos : expr =
     | x :: rest -> app (app (v "++") x) (cat rest)
   in
   let s = cat (List.rev !parts) in
-  let body = if is_sprintf then s else app (v "print_string") s in
+  let body = if target = "Printf.sprintf" then s else app (v (if target = "Printf.eprintf" then "prerr_string" else "print_string")) s in
   List.fold_left (fun acc nm -> mk (Fun (PVar (sym nm), acc)) pos) body !params
 
 
@@ -502,7 +502,7 @@ let rec rn_expr env (lo : SS.t) (e : expr) : expr =
       match (a.e, b.e) with
       | Var x, Str fmt
         when (not (SS.mem (name x) lo)) && List.mem (res_v env (name x) a.pos) printf_names ->
-        (printf_expand ~is_sprintf:(res_v env (name x) a.pos = "Printf.sprintf") fmt e.pos).e
+        (printf_expand ~target:(res_v env (name x) a.pos) fmt e.pos).e
       | _ -> App (r a, r b))
     | Fun (p, b) when has_pkg_pat env p ->
       (* çürütülebilir paket istisnası deseni: `fun %fa -> match %fa with p -> b` *)

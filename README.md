@@ -114,7 +114,7 @@ Bilinen sınırlar:
 - `char` (Unicode kod noktası): `'a'`, `'\n'`, `'ğ'`, desenlerde de; `Char.code`, `Char.chr`, `Char.to_string`, `String.get`, `String.make`, `print_char`
 - `char` aralık desenleri: `'a'..'z'`
 - Float üstel gösterim: `1e3`, `2.5E-4`
-- `let rec ... and ...`, closure'lar, currying, `ref`, `;` dizilimi, `|>`, `@`
+- `let rec ... and ...` ve düz `let a = e1 and b = e2` (paralel: sağ yanlar önce hesaplanır), closure'lar, currying, `ref`, `;` dizilimi, `|>`, `@`
 - Döngüler: `while c do e done`, `for i = a to b do e done` (`downto` da); ayrıştırıcıda kuyruk özyinelemeli `let rec %loop`a açılır (yığın büyümez, yeni AST düğümü yok). `incr`/`decr`. Önek `!` uygulamadan ve `.`dan sıkı bağlanır (`f !x`, `!r.a` = `(!r).a`).
 - Standart kütüphane (prelude, Atac ile yazılmış; `String`/`Char` yerleşik modüllerinin üzerine eklenir, bkz. `prim_mods`): 
   `List` (`rev_append rev_map find find_opt find_map assoc_opt mem_assoc remove_assoc combine split partition iteri map2 iter2 fold_left2 concat_map flatten nth_opt filteri sort_uniq stable_sort`),
@@ -122,7 +122,7 @@ Bilinen sınırlar:
   `starts_with`/`ends_with` OCaml'ın etiketli argümanları yerine konumsal: önek/sonek önce), `Char` (`lowercase_ascii uppercase_ascii escaped equal compare`), `Float`, `Int`;
   üst düzey `string_of_bool bool_of_string int_of_string_opt float_of_string_opt float truncate abs_float infinity nan lnot max_int min_int read_line` (`End_of_file` istisnası).
 - Yeni yerleşikler: `floor ceil sin cos tan atan atan2 exp log **` (float, `**` sağa birleşir ve `*`dan sıkıdır), `land lor lxor` (`*` düzeyi), `lsl lsr asr` (`**` düzeyi); kayma sayısı 0..62 dışındaysa `lsl`/`lsr` 0, `asr` işaret verir
-  (her gerçeklemede aynı); `input_line_raw` (`read_line`ın dayanağı). `Printf` yoktur (biçim dizgileri tip denetimi gerektirir).
+  (her gerçeklemede aynı); `input_line_raw` (`read_line`ın dayanağı).
 - **Dizi, Hashtbl, Buffer:** `'a array` yerleşik tiptir; sözdizimi `a.(i)`, `a.(i) <- v`, `[| e1; e2 |]`, `[||]` (ayrıştırıcıda `Array.get`/`Array.set`/`Array.of_list`e açılır). Yerleşikler `Array.make/length/get/set`
   (sınır dışı: `Invalid_argument "index out of bounds"`); gerisi (`init make_matrix of_list to_list sub copy append concat fill blit iter iteri map mapi fold_left fold_right exists for_all mem sort stable_sort`) prelude'dadır.
   Çalışma zamanında dizi, yerinde değiştirilebilen bir nesnedir (C'de `K_TUPLE` aux = 1; boş dizi tek bir statik nesne), karşılaştırma önce uzunluğa bakar.
@@ -133,7 +133,8 @@ Bilinen sınırlar:
 - **`Printf`:** `Printf.sprintf`/`Printf.printf` (ve `open Printf` ile `sprintf`/`printf`) yalnızca *sabit* biçim dizgisiyle uygulanabilir; modül elaborasyonunda tip denetiminden önce
   `fun %pf1 %pf2 -> ...` lambdasına açılır, argüman tiplerini Hindley-Milner çıkarır (`Printf.sprintf "%d %s" 1 "a"`, kısmi uygulama ve `List.iter (Printf.printf "%d\n")` çalışır).
   Desteklenen dönüşümler: `%d %i %u %x %X %o` (bayrak/genişlik/duyarlık: `%-5d %05d %+d %#x`), `%f %e %E %g %G` (`%8.3f`), `%s %c %b` (genişlik ve `-`), `%%`, `%!` (etkisiz); `%x`/`%o`/`%u` negatiflerde 63 bitlik desen basar (OCaml gibi).
-  Sayı biçimleme `Printf.format_int`/`format_float` yerleşiklerine (C `snprintf`) iner. Sabit olmayan biçim dizgisi, `%S %a %t %*d` ve `Printf.fprintf/bprintf/eprintf` yoktur.
+  Sayı biçimleme `Printf.format_int`/`format_float` yerleşiklerine (C `snprintf`) iner. Sabit olmayan biçim dizgisi, `%S %a %t %*d` ve `Printf.fprintf/bprintf` yoktur; `Printf.eprintf` stderr'e yazar.
+- **Sayı sabitleri:** `0xFF`, `0b1010`, `0o17`, `1_000_000`. **Sistem:** `prerr_string`/`prerr_endline` (stderr), `Sys.time`, `Sys.getenv`/`Sys.getenv_opt`, `Random.init/self_init/int/float/bool` (belirleyici doğrusal eşlenik üreteç; OCaml'ın dizisiyle aynı değildir).
 - **Uzunluk:** `String.length` karakter (Unicode kod noktası) sayar ve `Printf` genişlikleri de karakterle hizalanır (OCaml bayt sayar, bu bilinçli fark); UTF-8 bayt sayısı için `String.byte_length`.
 - **`nan`:** `=`, `<>`, `<`, `>`, `<=`, `>=` IEEE anlamlıdır (`nan = nan` yanlış, `nan <> nan` doğru; yapısal karşılaştırmada da ilk sırasız çiftte durur); `compare` toplam sıradır (`compare nan nan = 0`).
 - **Dizi gösterimi:** diziler çalışma zamanında ayrı bir değerdir (OCaml `VArray`, C'de `K_TUPLE` aux = 1, Atac VM `VArr`); `-v`/yakalanmamış istisna iletilerinde `[|1; 2|]` diye yazılır.

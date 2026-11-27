@@ -24,6 +24,33 @@ type token =
 exception Lex_error of string * int * int
 
 let is_digit c = c >= '0' && c <= '9'
+
+(* sayı tabanına göre basamak değeri, geçersizse -1 *)
+let digit_val radix c =
+  let v =
+    if c >= '0' && c <= '9' then Char.code c - 48
+    else if c >= 'a' && c <= 'f' then Char.code c - 87
+    else if c >= 'A' && c <= 'F' then Char.code c - 55
+    else -1
+  in
+  if v >= 0 && v < radix then v else -1
+
+let radix_of c =
+  (match c with
+   | 'x' | 'X' -> 16
+   | 'b' | 'B' -> 2
+   | 'o' | 'O' -> 8
+   | _ -> 0)
+
+(* tabanlı sabit: (değer, taştı mı, kalan, sütun) *)
+let rec radix_digits radix cs col v big =
+  (match cs with
+   | '_' :: r -> radix_digits radix r (col + 1) v big
+   | d :: r when digit_val radix d >= 0 ->
+     let dv = digit_val radix d in
+     if v > (max_int - dv) / radix then radix_digits radix r (col + 1) v true
+     else radix_digits radix r (col + 1) (v * radix + dv) big
+   | _ -> (v, big, cs, col))
 let is_lower c = (c >= 'a' && c <= 'z') || c = '_' || Char.code c >= 128
 let is_upper c = c >= 'A' && c <= 'Z'
 let is_alpha c = (is_lower c && c <> '_') || is_upper c
@@ -183,6 +210,10 @@ let rec lex_loop cs line col acc =
   | '(' :: '*' :: r ->
     let (r2, l2, c2) = skip_comment r line (col + 2) 1 line col in
     lex_loop r2 l2 c2 acc
+  | '0' :: x :: d :: r when radix_of x > 0 && digit_val (radix_of x) d >= 0 ->
+    let (v, big, r2, c2) = radix_digits (radix_of x) (d :: r) (col + 2) 0 false in
+    if big then raise (Lex_error ("tamsayı çok büyük", line, col))
+    else lex_loop r2 line c2 ((INT v, line, col) :: acc)
   | c :: _ when is_digit c ->
     let (tok, r2, c2) = lex_number cs line col in
     lex_loop r2 line c2 ((tok, line, col) :: acc)

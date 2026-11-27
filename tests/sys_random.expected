@@ -1,0 +1,11 @@
+stderr 1
+stderr 2
+stderr 3 x
+stdout
+time ok
+none
+some
+Not_found
+same seed same value
+range ok
+Random.int

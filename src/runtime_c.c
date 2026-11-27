@@ -532,6 +532,16 @@ static Val p_fmt_float(Val *a) {
 }
 
 static Val p_str_byte_length(Val *a) { return INT((int64_t)STR_LEN(a[0])); }
+static Val p_prerr_string(Val *a) { fflush(stdout); fwrite(STR_PTR(a[0]), 1, STR_LEN(a[0]), stderr); fflush(stderr); return V_UNIT; }
+static Val p_sys_time(Val *a) { (void)a; return mk_float((double)clock() / (double)CLOCKS_PER_SEC); }
+static Val p_sys_getenv_list(Val *a) {
+  char *k = malloc(STR_LEN(a[0]) + 1);
+  memcpy(k, STR_PTR(a[0]), STR_LEN(a[0])); k[STR_LEN(a[0])] = 0;
+  const char *v = getenv(k);
+  free(k);
+  Val nil = NULLCON(CI_NIL);
+  return v ? mk_cons(mk_str(v, strlen(v)), nil) : nil;
+}
 
 static const struct { const char *name; int arity; Val (*fn)(Val *); } PRIMTAB[] = {
 #define X(id, n, ar) { n, ar, p_##id },

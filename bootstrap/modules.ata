@@ -380,7 +380,7 @@ type fpiece =
   | FChr of bool * int
   | FBool of bool * int
 
-let printf_names = ["Printf.sprintf"; "Printf.printf"]
+let printf_names = ["Printf.sprintf"; "Printf.printf"; "Printf.eprintf"]
 
 let rec fp_take_while p cs acc =
   match cs with
@@ -436,7 +436,7 @@ let parse_format fmt pos =
   flush ();
   List.rev (!pieces)
 
-let printf_expand is_sprintf fmt pos =
+let printf_expand target fmt pos =
   let pieces = parse_format fmt pos in
   let k = ref 0 in
   let params = ref [] in
@@ -470,7 +470,7 @@ let printf_expand is_sprintf fmt pos =
     | x :: rest -> app (app (v "++") x) (cat rest)
   in
   let s = cat (List.rev (!parts)) in
-  let body = if is_sprintf then s else app (v "print_string") s in
+  let body = if target = "Printf.sprintf" then s else app (v (if target = "Printf.eprintf" then "prerr_string" else "print_string")) s in
   List.fold_left (fun acc nm -> mk (Fun (PVar nm, acc)) pos) body (!params)
 
 
@@ -526,7 +526,7 @@ let rec rn_expr env lo e =
     | App (a, b) ->
       (match (a.e, b.e) with
        | (Var x, Str fmt) when (not (mem_str x lo)) && List.mem (res_v env x (a.l, a.c)) printf_names ->
-         (printf_expand (res_v env x (a.l, a.c) = "Printf.sprintf") fmt pos).e
+         (printf_expand (res_v env x (a.l, a.c)) fmt pos).e
        | _ -> let b2 = r b in let a2 = r a in App (a2, b2))
     | Fun (p, b) when has_pkg_pat env p ->
       let arms2 = rn_arm env lo { pat = p; guard = None; body = b } in

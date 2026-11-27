@@ -1,0 +1,19 @@
+let () =
+  print_int 0xFF; print_newline ();
+  print_int 0b1010_1010; print_newline ();
+  print_int 0o17; print_newline ();
+  print_int (0xff + 1_000_000); print_newline ();
+  print_int 0x3FFFFFFF; print_newline ();
+  print_int (0 + 0); print_newline ()
+
+let a = 1 and b = 2
+let c = 10
+let c = c + 1 and d = c
+let () = print_int (a + b + c + d); print_newline ()
+let () =
+  let x = 1 and y = 2 in
+  let x = y and y = x in
+  print_int (x * 10 + y); print_newline ()
+let () =
+  let f x = x + 1 and g = fun y -> y * 2 in
+  print_int (f 3 + g 4); print_newline ()

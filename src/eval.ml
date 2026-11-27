@@ -404,6 +404,10 @@ let prim_defs : (string * string * int * (value array -> value)) list =
         (try VStr (Printf.sprintf (Scanf.format_from_string spec "%f") (vflt a.(1)))
          with _ -> rt "Invalid_argument: Printf.format_float") );
     ("String.byte_length", "string -> int", 1, fun a -> VInt (String.length (vstr a.(0))));
+    ("prerr_string", "string -> unit", 1, fun a -> flush stdout; prerr_string (vstr a.(0)); flush stderr; VUnit);
+    ("Sys.time", "unit -> float", 1, fun _ -> VFloat (Sys.time ()));
+    ( "Sys.getenv_list", "string -> string list", 1,
+      fun a -> vec_to_list (match Sys.getenv_opt (vstr a.(0)) with Some v -> [ VStr v ] | None -> []) );
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)

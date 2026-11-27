@@ -49,6 +49,8 @@ let read_line () =
   else if String.get s (n - 1) = '\n' then String.sub s 0 (n - 1)
   else s
 
+let prerr_endline s = prerr_string (s ++ "\n")
+
 let rec (@) xs ys =
   match xs with
   | [] -> ys
@@ -948,4 +950,36 @@ let fmt_c left width c = pad left width (Char.to_string c)
 let fmt_b left width b = pad left width (if b then "true" else "false")
 let sprintf (_ : string) : string = ""
 let printf (_ : string) : unit = ()
+let eprintf (_ : string) : unit = ()
+end
+
+module Sys = struct
+let getenv_opt name =
+  match Sys.getenv_list name with
+  | [] -> None
+  | v :: _ -> Some v
+
+let getenv name =
+  match Sys.getenv_list name with
+  | [] -> raise Not_found
+  | v :: _ -> v
+end
+
+module Random = struct
+(* 31 bitlik doğrusal eşlenik üreteç (belirleyici; `init` ile tohumlanır). Üst bitler kullanılır. *)
+let state = ref 305419896
+
+let init seed = state := (seed * 2654435761 + 12345) land 2147483647
+let self_init () = init (int_of_float (Sys.time () *. 1000000.0) + 7)
+
+let bits () =
+  state := (!state * 1103515245 + 12345) land 2147483647;
+  !state lsr 1
+
+let int bound =
+  if bound <= 0 || bound > 1073741823 then invalid_arg "Random.int"
+  else bits () mod bound
+
+let float x = float_of_int (bits ()) /. 1073741824.0 *. x
+let bool () = bits () land 1024 = 1024
 end

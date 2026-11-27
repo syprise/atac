@@ -778,13 +778,9 @@ and parse_let_header st =
   (* let *)
   let rec_ = eat st REC in
   let binds = ref [ parse_binding st rec_ ] in
-  if rec_ then begin
-    while eat st AND do
-      binds := parse_binding st true :: !binds
-    done
-  end
-  else if peek st = AND then
-    err st "`let ... and ...` yalnızca `let rec` ile desteklenir";
+  while eat st AND do
+    binds := parse_binding st rec_ :: !binds
+  done;
   (rec_, List.rev !binds)
 
 and parse_binding st rec_ =
@@ -861,12 +857,36 @@ and build_let st rec_ binds body ps =
   if rec_ then mk (LetRec (rec_binds st binds, body)) ps
   else begin
     match binds with
-    | (p, e) :: _ -> (
-      match pkg_marker_of p with
-      | Some (m, sg, _) -> mk (LetModVal (m, e, Some sg, body)) ps
-      | None -> mk (Let (p, e, body)) ps)
+    | [ (p, e) ] -> build_let1 p e body ps
+    | _ :: _ :: _ ->
+      (* `let p1 = e1 and p2 = e2 in b`: sağ yanlar önce, sonra desenler *)
+      let tmps = List.mapi (fun i (_, e) -> ("%and" ^ string_of_int (i + 1), e)) binds in
+      let inner =
+        List.fold_right2
+          (fun (t, _) (p, _) acc -> build_let1 p (mk (Var (sym t)) ps) acc ps)
+          tmps binds body
+      in
+      List.fold_right
+        (fun (t, e) acc -> mk (Let (PVar (sym t), e, acc)) ps)
+        tmps inner
     | [] -> assert false
   end
+
+and build_let1 p e body ps =
+  match pkg_marker_of p with
+  | Some (m, sg, _) -> mk (LetModVal (m, e, Some sg, body)) ps
+  | None -> mk (Let (p, e, body)) ps
+
+(* üst düzey `let p1 = e1 and p2 = e2` bildirimleri *)
+and let_items ps binds =
+  match binds with
+  | [ (p, e) ] -> [ ILet (p, e) ]
+  | _ ->
+    let tmps = List.mapi (fun i (_, e) -> ("%and" ^ string_of_int (i + 1), e)) binds in
+    List.map (fun (t, e) -> ILet (PVar (sym t), e)) tmps
+    @ List.map2
+        (fun (t, _) (p, _) -> ILet (p, mk (Var (sym t)) ps))
+        tmps binds
 
 (* ------------------------------------------------------------ tip bildirimleri *)
 
@@ -984,7 +1004,19 @@ let parse_type_decls st : item list =
 let rec parse_item st : item list =
   match peek st with
   | TYPE -> parse_type_decls st
+  | LET when peek_at st 1 <> OPEN && peek_at st 1 <> MODULE -> parse_let_item st
   | _ -> [ parse_item1 st ]
+
+and parse_let_item st =
+  let ps = pos st in
+  let rec_, binds = parse_let_header st in
+  if peek st = IN then begin
+    ignore (bump st);
+    let body = parse_expr st in
+    [ IExpr (build_let st rec_ binds body ps) ]
+  end
+  else if rec_ then [ ILetRec (rec_binds st binds) ]
+  else let_items ps binds
 
 and parse_item1 st =
   match peek st with

@@ -82,4 +82,7 @@ let prims = [
   ; ("Printf.format_int", "string -> int -> string", 2)
   ; ("Printf.format_float", "string -> float -> string", 2)
   ; ("String.byte_length", "string -> int", 1)
+  ; ("prerr_string", "string -> unit", 1)
+  ; ("Sys.time", "unit -> float", 1)
+  ; ("Sys.getenv_list", "string -> string list", 1)
 ]

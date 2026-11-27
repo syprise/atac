@@ -43,6 +43,16 @@ let token_text = function
   | UNDERSCORE -> "`_`" | STAR -> "`*`" | EOF -> "dosya sonu"
 
 let is_digit c = c >= '0' && c <= '9'
+
+(* sayı tabanına göre basamak değeri, geçersizse -1 *)
+let digit_val radix c =
+  let v =
+    if c >= '0' && c <= '9' then Char.code c - 48
+    else if c >= 'a' && c <= 'f' then Char.code c - 87
+    else if c >= 'A' && c <= 'F' then Char.code c - 55
+    else -1
+  in
+  if v >= 0 && v < radix then v else -1
 let is_lower c = (c >= 'a' && c <= 'z') || c = '_' || Char.code c >= 128
 let is_upper c = c >= 'A' && c <= 'Z'
 let is_alpha c = (is_lower c && c <> '_') || is_upper c
@@ -114,6 +124,37 @@ let lex (src : string) : (token * pos) array =
           | Some _, _ -> ignore (bump ())
           | None, _ -> err "yorum kapatılmamış: `*)` bekleniyordu" pos
         done
+      end
+      else if c = '0'
+              && (match peek 1 with
+                  | Some ('x' | 'X' | 'b' | 'B' | 'o' | 'O') -> true
+                  | _ -> false)
+              && (let radix =
+                    match peek 1 with
+                    | Some ('x' | 'X') -> 16 | Some ('b' | 'B') -> 2 | _ -> 8
+                  in
+                  match peek 2 with
+                  | Some d -> digit_val radix d >= 0
+                  | None -> false)
+      then begin
+        let radix =
+          match peek 1 with
+          | Some ('x' | 'X') -> 16 | Some ('b' | 'B') -> 2 | _ -> 8
+        in
+        ignore (bump ()); ignore (bump ());
+        let v = ref 0 and big = ref false in
+        let go = ref true in
+        while !go do
+          match peek 0 with
+          | Some '_' -> ignore (bump ())
+          | Some d when digit_val radix d >= 0 ->
+            let dv = digit_val radix d in
+            if !v > (max_int - dv) / radix then big := true
+            else v := !v * radix + dv;
+            ignore (bump ())
+          | _ -> go := false
+        done;
+        if !big then err "tamsayı çok büyük" pos else push (INT !v) pos
       end
       else if is_digit c then begin
         let b = Buffer.create 16 in

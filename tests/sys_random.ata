@@ -1,0 +1,24 @@
+let () =
+  prerr_string "stderr 1\n";
+  prerr_endline "stderr 2";
+  Printf.eprintf "stderr %d %s\n" 3 "x";
+  print_endline "stdout";
+  let t = Sys.time () in
+  print_endline (if t >= 0.0 then "time ok" else "time bad");
+  print_endline (match Sys.getenv_opt "ATAC_SURELY_UNSET_VAR" with None -> "none" | Some _ -> "some");
+  print_endline (match Sys.getenv_opt "PATH" with None -> "none" | Some _ -> "some");
+  (try ignore (Sys.getenv "ATAC_SURELY_UNSET_VAR") with Not_found -> print_endline "Not_found");
+  Random.init 42;
+  let a = Random.int 1000 in
+  Random.init 42;
+  let b = Random.int 1000 in
+  print_endline (if a = b then "same seed same value" else "differs");
+  let ok = ref true in
+  for _i = 1 to 1000 do
+    let n = Random.int 10 in
+    if n < 0 || n >= 10 then ok := false;
+    let f = Random.float 1.0 in
+    if f < 0.0 || f >= 1.0 then ok := false
+  done;
+  print_endline (if !ok then "range ok" else "range bad");
+  (try ignore (Random.int 0) with Invalid_argument m -> print_endline m)
