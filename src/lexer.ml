@@ -13,6 +13,7 @@ type token =
   (* anahtar sözcükler *)
   | LET | REC | IN | FUN | FUNCTION | MATCH | WITH | IF | THEN | ELSE
   | TYPE | OF | AND | TRUE | FALSE | WHEN | BEGIN | END | TRY | EXCEPTION | MODULE | STRUCT | SIG | OPEN | VAL | INCLUDE | AS
+  | WHILE | FOR | TO | DOWNTO | DO | DONE
   (* simgeler *)
   | LBRACE | RBRACE | DOT
   | LPAREN | RPAREN | LBRACKET | RBRACKET | COMMA | SEMI | SEMISEMI
@@ -35,6 +36,7 @@ let token_text = function
   | MODULE -> "`module`" | STRUCT -> "`struct`" | SIG -> "`sig`" | OPEN -> "`open`" | VAL -> "`val`" | INCLUDE -> "`include`" | AS -> "`as`"
   | OF -> "`of`" | AND -> "`and`" | TRUE -> "`true`" | FALSE -> "`false`"
   | WHEN -> "`when`" | BEGIN -> "`begin`" | END -> "`end`"
+  | WHILE -> "`while`" | FOR -> "`for`" | TO -> "`to`" | DOWNTO -> "`downto`" | DO -> "`do`" | DONE -> "`done`"
   | LPAREN -> "`(`" | RPAREN -> "`)`" | LBRACKET -> "`[`" | RBRACKET -> "`]`"
   | COMMA -> "`,`" | SEMI -> "`;`" | SEMISEMI -> "`;;`" | COLONCOLON -> "`::`"
   | COLON -> "`:`" | ARROW -> "`->`" | BAR -> "`|`" | EQ -> "`=`"
@@ -55,6 +57,7 @@ let keyword = function
   | "try" -> TRY | "exception" -> EXCEPTION
   | "module" -> MODULE | "struct" -> STRUCT | "sig" -> SIG | "open" -> OPEN | "val" -> VAL | "include" -> INCLUDE | "as" -> AS
   | "when" -> WHEN | "begin" -> BEGIN | "end" -> END
+  | "while" -> WHILE | "for" -> FOR | "to" -> TO | "downto" -> DOWNTO | "do" -> DO | "done" -> DONE
   | "mod" -> OP "mod"
   | s -> IDENT s
 
@@ -299,6 +302,7 @@ let dump_token (t : token) : string =
   | MATCH -> "MATCH" | WITH -> "WITH" | IF -> "IF" | THEN -> "THEN" | ELSE -> "ELSE"
   | TYPE -> "TYPE" | OF -> "OF" | AND -> "AND" | TRUE -> "TRUE" | FALSE -> "FALSE"
   | WHEN -> "WHEN" | BEGIN -> "BEGIN" | END -> "END" | TRY -> "TRY"
+  | WHILE -> "WHILE" | FOR -> "FOR" | TO -> "TO" | DOWNTO -> "DOWNTO" | DO -> "DO" | DONE -> "DONE"
   | EXCEPTION -> "EXCEPTION" | MODULE -> "MODULE" | STRUCT -> "STRUCT" | SIG -> "SIG"
   | OPEN -> "OPEN" | VAL -> "VAL" | INCLUDE -> "INCLUDE" | AS -> "AS"
   | LBRACE -> "LBRACE" | RBRACE -> "RBRACE" | DOT -> "DOT"

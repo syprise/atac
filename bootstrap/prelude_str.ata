@@ -23,6 +23,8 @@ let prelude_src = String.concat "" [
   "let max a b = if a > b then a else b\n";
   "let succ n = n + 1\n";
   "let pred n = n - 1\n";
+  "let incr r = r := !r + 1\n";
+  "let decr r = r := !r - 1\n";
   "\n";
   "let rec (@) xs ys =\n";
   "  match xs with\n";

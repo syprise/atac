@@ -1,0 +1,27 @@
+(* while / for / downto, incr / decr ve önek `!` (uygulama argümanı, alan erişimi) *)
+let () =
+  let i = ref 0 in let s = ref 0 in
+  while !i < 5 do s := !s + !i; incr i done;
+  print_int !s; print_newline ();
+  for k = 1 to 3 do print_int k done; print_newline ();
+  for k = 3 downto 1 do print_int k done; print_newline ();
+  for k = 5 to 1 do print_int k done;           (* hiç çalışmaz *)
+  for a = 1 to 3 do for b = 1 to 3 do if a = b then print_int (a * b) done done; print_newline ()
+
+type c = { mutable n : int }
+let () =
+  let r = ref { n = 4 } in
+  print_int (!r).n; print_int !r.n; print_newline ();   (* !r.n = (!r).n *)
+  let f = ref (fun x -> x + 1) in
+  print_int (!f 41); print_newline ();                  (* !f 41 = (!f) 41 *)
+  let l = ref [1; 2; 3] in
+  print_int (List.length !l); print_newline ();
+  let n = ref 10 in
+  while !n > 0 do decr n done;
+  print_int !n; print_newline ()
+
+(* kuyruk özyineleme: 3 milyon yineleme yığını doldurmaz *)
+let () =
+  let c = ref 0 in
+  for _i = 1 to 3000000 do incr c done;
+  print_int !c; print_newline ()

@@ -55,6 +55,7 @@ let token_text t =
   | VAL -> "`val`" | INCLUDE -> "`include`" | AS -> "`as`"
   | OF -> "`of`" | AND -> "`and`" | TRUE -> "`true`" | FALSE -> "`false`"
   | WHEN -> "`when`" | BEGIN -> "`begin`" | END -> "`end`"
+  | WHILE -> "`while`" | FOR -> "`for`" | TO -> "`to`" | DOWNTO -> "`downto`" | DO -> "`do`" | DONE -> "`done`"
   | LPAREN -> "`(`" | RPAREN -> "`)`" | LBRACKET -> "`[`" | RBRACKET -> "`]`"
   | COMMA -> "`,`" | SEMI -> "`;`" | SEMISEMI -> "`;;`" | COLONCOLON -> "`::`"
   | COLON -> "`:`" | ARROW -> "`->`" | BAR -> "`|`" | EQ -> "`=`"
@@ -68,12 +69,13 @@ let starts_atom ts =
   match tk ts with
   | INT _ | FLOAT _ | STR _ | CHAR _ | IDENT _ | UIDENT _ | TRUE | FALSE | LPAREN
   | LBRACKET | BEGIN | LBRACE -> true
+  | OP "!" -> true
   | _ -> false
 
 let starts_expr ts =
   starts_atom ts
   || (match tk ts with
-      | LET | FUN | FUNCTION | MATCH | TRY | IF -> true
+      | LET | FUN | FUNCTION | MATCH | TRY | IF | WHILE | FOR -> true
       | OP "-" | OP "-." | OP "!" -> true
       | _ -> false)
 
@@ -423,6 +425,42 @@ and parse_nonseq ts =
     let ts2 = expect ts1 WITH "`with`" in
     let (arms, ts3) = parse_arms ts2 in
     (mk (Try (body, arms)) ps, ts3)
+  | WHILE ->
+    let (c, ts1) = parse_expr (adv ts) in
+    let ts2 = expect ts1 DO "`do`" in
+    let (body, ts3) = parse_expr ts2 in
+    let ts4 = expect ts3 DONE "`done`" in
+    let call () = mk (App (mk (Var "%loop") ps, mk Unit ps)) ps in
+    (mk
+       (LetRec
+          ([("%loop", mk (Fun (PWild, mk (If (c, mk (Seq (body, call ())) ps, mk Unit ps)) ps)) ps)],
+           call ()))
+       ps, ts4)
+  | FOR ->
+    let ts0 = adv ts in
+    let (i, ts1) = (match tk ts0 with IDENT s -> (s, adv ts0) | _ -> err (adv ts0) "döngü değişkeni bekleniyordu") in
+    let ts2 = expect ts1 EQ "`=`" in
+    let (lo, ts3) = parse_expr ts2 in
+    let (up, ts4) =
+      (match tk ts3 with
+       | TO -> (true, adv ts3)
+       | DOWNTO -> (false, adv ts3)
+       | _ -> err (adv ts3) "`to` ya da `downto` bekleniyordu")
+    in
+    let (hi, ts5) = parse_expr ts4 in
+    let ts6 = expect ts5 DO "`do`" in
+    let (body, ts7) = parse_expr ts6 in
+    let ts8 = expect ts7 DONE "`done`" in
+    let v n = mk (Var n) ps in
+    let step = app2 (if up then "+" else "-") (v i) (mk (Int 1) ps) in
+    let test = app2 (if up then "<=" else ">=") (v i) (v "%hi") in
+    let next = mk (App (v "%loop", step)) ps in
+    let loop = mk (Fun (PVar i, mk (If (test, mk (Seq (body, next)) ps, mk Unit ps)) ps)) ps in
+    (mk
+       (Let
+          (PVar "%lo", lo,
+           mk (Let (PVar "%hi", hi, mk (LetRec ([("%loop", loop)], mk (App (v "%loop", v "%lo")) ps)) ps)) ps))
+       ps, ts8)
   | IF ->
     let (c, ts1) = parse_expr (adv ts) in
     let ts2 = expect ts1 THEN "`then`" in
@@ -562,9 +600,6 @@ and parse_unary ts =
      | _ ->
        let f = if s = "-" then "~-" else "~-." in
        (mk (App (mk (Var f) ps, e)) ps, ts1))
-  | OP "!" ->
-    let (e, ts1) = parse_unary (adv ts) in
-    (mk (App (mk (Var "!") ps, e)) ps, ts1)
   | _ -> parse_app ts
 
 and parse_app ts =
@@ -576,8 +611,15 @@ and parse_app ts =
   in
   go f0 ts0
 
+and parse_bang ts =
+  if tk ts = OP "!" then
+    (let ps = pos_of ts in
+     let (a, ts1) = parse_bang (adv ts) in
+     (mk (App (mk (Var "!") ps, a)) ps, ts1))
+  else parse_atom0 ts
+
 and parse_atom ts =
-  let (e0, ts0) = parse_atom0 ts in
+  let (e0, ts0) = parse_bang ts in
   let rec go e ts =
     if tk ts = DOT then
       (let ts1 = adv ts in

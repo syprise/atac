@@ -115,6 +115,7 @@ Bilinen sınırlar:
 - `char` aralık desenleri: `'a'..'z'`
 - Float üstel gösterim: `1e3`, `2.5E-4`
 - `let rec ... and ...`, closure'lar, currying, `ref`, `;` dizilimi, `|>`, `@`
+- Döngüler: `while c do e done`, `for i = a to b do e done` (`downto` da); ayrıştırıcıda kuyruk özyinelemeli `let rec %loop`a açılır (yığın büyümez, yeni AST düğümü yok). `incr`/`decr`. Önek `!` uygulamadan ve `.`dan sıkı bağlanır (`f !x`, `!r.a` = `(!r).a`).
 - Dizgi birleştirme `++` (`"a" ++ "b"`, `(++)`; sağa birleşir, `@` ile aynı öncelik). OCaml'daki `^` yoktur.
 
 ## GADT'ler

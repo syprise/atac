@@ -33,14 +33,14 @@ let expect st t what =
 let starts_atom st =
   match peek st with
   | INT _ | FLOAT _ | STR _ | CHAR _ | IDENT _ | UIDENT _ | TRUE | FALSE | LPAREN
-  | LBRACKET | BEGIN | LBRACE -> true
+  | LBRACKET | BEGIN | LBRACE | OP "!" -> true
   | _ -> false
 
 let starts_expr st =
   starts_atom st
   ||
   match peek st with
-  | LET | FUN | FUNCTION | MATCH | TRY | IF -> true
+  | LET | FUN | FUNCTION | MATCH | TRY | IF | WHILE | FOR -> true
   | OP ("-" | "-." | "!") -> true
   | _ -> false
 
@@ -411,6 +411,43 @@ and parse_nonseq st =
     expect st WITH "`with`";
     let arms = parse_arms st in
     mk (Try (body, arms)) ps
+  | WHILE ->
+    (* while c do b done  ==>  let rec %loop = fun _ -> if c then (b; %loop ()) else () in %loop () *)
+    ignore (bump st);
+    let c = parse_expr st in
+    expect st DO "`do`";
+    let body = parse_expr st in
+    expect st DONE "`done`";
+    let lp = sym "%loop" in
+    let call () = mk (App (mk (Var lp) ps, mk Unit ps)) ps in
+    mk
+      (LetRec
+         ( [ (lp, mk (Fun (PWild, mk (If (c, mk (Seq (body, call ())) ps, mk Unit ps)) ps)) ps) ],
+           call () ))
+      ps
+  | FOR ->
+    (* for i = a to b do e done  ==>  let %lo = a in let %hi = b in
+       let rec %loop = fun i -> if i <= %hi then (e; %loop (i + 1)) else () in %loop %lo   (downto: >=, - 1) *)
+    ignore (bump st);
+    let i = match bump st with IDENT s -> s | _ -> err st "döngü değişkeni bekleniyordu" in
+    expect st EQ "`=`";
+    let lo = parse_expr st in
+    let up = match bump st with TO -> true | DOWNTO -> false | _ -> err st "`to` ya da `downto` bekleniyordu" in
+    let hi = parse_expr st in
+    expect st DO "`do`";
+    let body = parse_expr st in
+    expect st DONE "`done`";
+    let lp = sym "%loop" and vlo = sym "%lo" and vhi = sym "%hi" in
+    let v n = mk (Var n) ps in
+    let step = app2 (if up then "+" else "-") (v (sym i)) (mk (Int 1) ps) in
+    let test = app2 (if up then "<=" else ">=") (v (sym i)) (v vhi) in
+    let next = mk (App (v lp, step)) ps in
+    let loop = mk (Fun (PVar (sym i), mk (If (test, mk (Seq (body, next)) ps, mk Unit ps)) ps)) ps in
+    mk
+      (Let
+         ( PVar vlo, lo,
+           mk (Let (PVar vhi, hi, mk (LetRec ([ (lp, loop) ], mk (App (v lp, v vlo)) ps)) ps)) ps ))
+      ps
   | IF ->
     ignore (bump st);
     let c = parse_expr st in
@@ -562,10 +599,6 @@ and parse_unary st =
     | _ ->
       let f = if s = "-" then "~-" else "~-." in
       mk (App (mk (Var (sym f)) ps, e)) ps)
-  | OP "!" ->
-    ignore (bump st);
-    let e = parse_unary st in
-    mk (App (mk (Var (sym "!")) ps, e)) ps
   | _ -> parse_app st
 
 and parse_app st =
@@ -576,8 +609,18 @@ and parse_app st =
   done;
   !f
 
+(* önek `!`: uygulamadan da `.` alan erişiminden de sıkı bağlanır (`f !x`, `!r.a` = `(!r).a`) *)
+and parse_bang st =
+  if peek st = OP "!" then begin
+    let ps = pos st in
+    ignore (bump st);
+    let a = parse_bang st in
+    mk (App (mk (Var (sym "!")) ps, a)) ps
+  end
+  else parse_atom0 st
+
 and parse_atom st =
-  let e = ref (parse_atom0 st) in
+  let e = ref (parse_bang st) in
   while peek st = DOT do
     ignore (bump st);
     match bump st with
