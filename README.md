@@ -123,6 +123,11 @@ Bilinen sınırlar:
   üst düzey `string_of_bool bool_of_string int_of_string_opt float_of_string_opt float truncate abs_float infinity nan lnot max_int min_int read_line` (`End_of_file` istisnası).
 - Yeni yerleşikler: `floor ceil sin cos tan atan atan2 exp log **` (float, `**` sağa birleşir ve `*`dan sıkıdır), `land lor lxor` (`*` düzeyi), `lsl lsr asr` (`**` düzeyi); kayma sayısı 0..62 dışındaysa `lsl`/`lsr` 0, `asr` işaret verir
   (her gerçeklemede aynı); `input_line_raw` (`read_line`ın dayanağı). `Printf` yoktur (biçim dizgileri tip denetimi gerektirir).
+- **Dizi, Hashtbl, Buffer:** `'a array` yerleşik tiptir; sözdizimi `a.(i)`, `a.(i) <- v`, `[| e1; e2 |]`, `[||]` (ayrıştırıcıda `Array.get`/`Array.set`/`Array.of_list`e açılır). Yerleşikler `Array.make/length/get/set`
+  (sınır dışı: `Invalid_argument "index out of bounds"`); gerisi (`init make_matrix of_list to_list sub copy append concat fill blit iter iteri map mapi fold_left fold_right exists for_all mem sort stable_sort`) prelude'dadır.
+  Çalışma zamanında dizi, yerinde değiştirilebilen bir demet nesnesidir (C'de `K_TUPLE`; boş dizi tek bir statik nesne), karşılaştırma önce uzunluğa bakar; REPL/`-v` dizileri demet gibi gösterir.
+  `Hashtbl` (`create add replace find find_opt find_all mem remove length iter fold clear reset copy`; `Hashtbl.hash` yerleşik yapısal özet, en çok 64 düğüm) kova dizisiyle prelude'da yazılmıştır, yineleme sırası belirsizdir.
+  `Buffer` (`create add_string add_char contents length clear reset add_buffer sub`) ters dizgi listesidir. Bootstrap'taki Atac VM'i dizileri `VArr of vv array` ile tutar.
 - Dizgi birleştirme `++` (`"a" ++ "b"`, `(++)`; sağa birleşir, `@` ile aynı öncelik). OCaml'daki `^` yoktur.
 
 ## GADT'ler
@@ -206,7 +211,7 @@ Boru hattı: `... → Desugar (Kernel) → Bytecode.comp → Vm.run_code`.
     dizgisi olarak gömer (`sh bootstrap/gen_runtime.sh` üretir; C çalışma zamanı değişince yeniden üretin). `ATAC_NO_PRUNE=1` yerine `--emit-c --no-prune` vardır.
     `check_emitc.sh` (`SELF=1` ile gcc'li kendi kendini derleme dahil): iki C çıktısını `cmp` eder, birkaç dosyada Atac'ın C'sini gcc ile derleyip `--vm` ile karşılaştırır,
     `atac_tam.ata`'yı kendisiyle derler (VM üzerinde ve gcc ile yerel; üçü de özdeş: sabit nokta).
-    Notlar: Atac'ta dizi/Hashtbl/Buffer yok; dizgi tabloları özet-trie, "Buffer" ters dizgi listesidir. OCaml'daki fiziksel kimlik (`==`) yerine kod birimleri ağaç
+    Notlar: Bootstrap derleyicisi yazıldığında Atac'ta dizi yoktu; dizgi tabloları özet-trie, "Buffer" ters dizgi listesidir (artık `Array`/`Hashtbl`/`Buffer` vardır, bootstrap kodu henüz kullanmaz). OCaml'daki fiziksel kimlik (`==`) yerine kod birimleri ağaç
     gezintisinde kimlik alır, `BUp n` çevreleyen kod yığınından çözülür; sabit/yapıcı numaralandırma sırası (OCaml'ın sağdan sola bağımsız değişken değerlendirmesi dahil) korunur.
   - **Tek kaynak (OCaml'sız tablolar ve prelude).** `bootstrap/prims.ata` kanonik yerleşik tablodur: `let prims = [(ad, tip imzası, arite); ...]`, **sıra anlamlı**
     (desugar yuva sırası). `types_builtins.ata` (`builtin_sigs`) ve `desugar_prims.ata` (`ds_prim_table`) yalnızca `List.map` ile bundan türetilen, elle yazılmış

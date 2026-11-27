@@ -149,7 +149,7 @@ let create () =
     (fun (n, a) ->
       Hashtbl.replace st.tycons n { arity = a; alias = None; ctors = [] })
     [ ("int", 0); ("float", 0); ("bool", 0); ("string", 0); ("char", 0); ("unit", 0);
-      ("list", 1); ("ref", 1); ("exn", 0) ];
+      ("list", 1); ("ref", 1); ("exn", 0); ("array", 1) ];
   let nil = sym "[]" and cons = sym "::" in
   Hashtbl.replace st.tycons "list" { arity = 1; alias = None; ctors = [ nil; cons ] };
   let lst = TyCon ("list", [ TyGen 0 ]) in

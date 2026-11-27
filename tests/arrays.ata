@@ -1,0 +1,80 @@
+(* Array (a.(i), a.(i) <- v, [| ... |]), Hashtbl, Buffer *)
+let show a = "[|" ++ String.concat ";" (List.map string_of_int (Array.to_list a)) ++ "|]"
+
+let () =
+  let a = [| 5; 3; 9; 1 |] in
+  a.(0) <- a.(0) * 2;
+  print_endline (show a);
+  Array.sort compare a;
+  print_endline (show a ++ string_of_int (Array.length a));
+  print_endline (show (Array.map (fun x -> x + 1) a) ++ show (Array.init 4 (fun i -> i * i)));
+  print_endline (show (Array.sub a 1 2) ++ show (Array.append [| 1 |] [| 2; 3 |]) ++ show (Array.concat [[| 7 |]; [||]; [| 8 |]]));
+  let b = Array.copy a in
+  b.(0) <- 100;
+  print_endline (show a ++ show b);
+  Array.fill b 1 2 0;
+  print_endline (show b);
+  Array.blit [| 1; 2; 3 |] 0 b 1 3;
+  print_endline (show b);
+  Array.blit b 0 b 1 3;
+  print_endline (show b);
+  print_int (Array.fold_left (+) 0 a); print_int (Array.fold_right (fun x acc -> x - acc) [| 10; 3; 1 |] 0); print_newline ();
+  Array.iteri (fun i x -> print_int (i * x)) [| 4; 5; 6 |]; print_newline ();
+  print_endline (string_of_bool (Array.exists (fun x -> x = 3) a) ++ string_of_bool (Array.for_all (fun x -> x > 3) a) ++ string_of_bool (Array.mem 9 [| 9 |]));
+  print_endline (string_of_bool ([| 1; 2 |] = [| 1; 2 |]) ++ string_of_bool ([| 1 |] < [| 1; 0 |]) ++ string_of_bool (compare [||] [| 1 |] < 0));
+  (try print_int a.(4) with Invalid_argument m -> print_endline m);
+  (try a.(-1) <- 0 with Invalid_argument m -> print_endline m);
+  (try ignore (Array.make (-1) 0) with Invalid_argument m -> print_endline m);
+  (try ignore (Array.sub a 3 5) with Invalid_argument m -> print_endline m)
+
+let () =
+  (* matris, iç içe dizi, çok büyük dizi (GC: dizi nesneleri taşınır) *)
+  let m = Array.make_matrix 3 4 0 in
+  for i = 0 to 2 do for j = 0 to 3 do m.(i).(j) <- i * j done done;
+  print_endline (String.concat "/" (List.map show (Array.to_list m)));
+  let big = Array.make 100000 1 in
+  for i = 1 to 99999 do big.(i) <- big.(i - 1) + i mod 7 done;
+  print_int big.(99999); print_newline ();
+  let words = [| "b"; "a"; "c" |] in
+  Array.sort compare words;
+  print_endline (String.concat "" (Array.to_list words));
+  let sum = ref 0 in
+  Array.iter (fun x -> sum := !sum + x) [| 1; 2; 3 |];
+  print_int !sum; print_newline ()
+
+let () =
+  let h = Hashtbl.create 4 in
+  for i = 1 to 100 do Hashtbl.replace h i (i * i) done;
+  Hashtbl.add h 3 (-1);
+  Hashtbl.remove h 4;
+  print_int (Hashtbl.length h); print_newline ();
+  print_int (Hashtbl.find h 3); print_int (Hashtbl.find h 100); print_newline ();
+  print_endline (String.concat "," (List.map string_of_int (Hashtbl.find_all h 3)));
+  print_endline (string_of_bool (Hashtbl.mem h 4) ++ string_of_bool (Hashtbl.mem h 5));
+  print_endline (match Hashtbl.find_opt h 4 with None -> "none" | Some _ -> "some");
+  (try ignore (Hashtbl.find h 4) with Not_found -> print_endline "nf");
+  Hashtbl.remove h 3;
+  print_int (Hashtbl.find h 3); print_newline ();
+  print_int (Hashtbl.fold (fun k v acc -> acc + k + v) h 0); print_newline ();
+  let keys = ref [] in
+  Hashtbl.iter (fun k _ -> if k <= 5 then keys := k :: !keys) h;
+  print_endline (String.concat "," (List.map string_of_int (List.sort compare !keys)));
+  let s = Hashtbl.create 8 in
+  List.iter (fun w -> Hashtbl.replace s w (1 + (match Hashtbl.find_opt s w with Some n -> n | None -> 0))) ["a"; "b"; "a"; "c"; "a"; "b"];
+  print_endline (String.concat "" (List.map (fun k -> k ++ string_of_int (Hashtbl.find s k)) ["a"; "b"; "c"]));
+  let t = Hashtbl.create 8 in
+  Hashtbl.replace t (1, "x") 'p'; Hashtbl.replace t (2, "y") 'q';
+  print_char (Hashtbl.find t (1, "x")); print_char (Hashtbl.find t (2, "y")); print_newline ();
+  let c = Hashtbl.copy t in
+  Hashtbl.clear t;
+  print_int (Hashtbl.length t + Hashtbl.length c); print_newline ()
+
+let () =
+  let b = Buffer.create 16 in
+  Buffer.add_string b "ab"; Buffer.add_char b 'c';
+  Buffer.add_string b (String.make 3 'x');
+  print_endline (Buffer.contents b ++ ":" ++ string_of_int (Buffer.length b));
+  print_endline (Buffer.sub b 1 3);
+  Buffer.clear b;
+  Buffer.add_string b "z";
+  print_endline (Buffer.contents b ++ string_of_int (Buffer.length b))

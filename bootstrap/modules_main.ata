@@ -1,6 +1,7 @@
 let prim_names =
   ["Char.code"; "Char.chr"; "Char.to_string"; "String.get"; "String.make"; "String.length";
-   "String.sub"; "String.concat"; "Sys.args"; "String.to_list"; "String.of_list"; "Sys.command"; "Obj.magic"]
+   "String.sub"; "String.concat"; "Sys.args"; "String.to_list"; "String.of_list"; "Sys.command"; "Obj.magic";
+   "Array.make"; "Array.length"; "Array.get"; "Array.set"; "Hashtbl.hash"]
 
 let elab_dump src =
   try

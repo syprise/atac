@@ -74,4 +74,9 @@ let prims = [
   ; ("lsr", "int -> int -> int", 2)
   ; ("asr", "int -> int -> int", 2)
   ; ("input_line_raw", "unit -> string", 1)
+  ; ("Array.make", "int -> 'a -> 'a array", 2)
+  ; ("Array.length", "'a array -> int", 1)
+  ; ("Array.get", "'a array -> int -> 'a", 2)
+  ; ("Array.set", "'a array -> int -> 'a -> unit", 3)
+  ; ("Hashtbl.hash", "'a -> int", 1)
 ]

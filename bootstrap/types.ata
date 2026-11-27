@@ -156,6 +156,7 @@ let create () =
     tycons = [ ("list", { tc_arity = 1; tc_alias = None; tc_ctors = ["[]"; "::"] });
                ("exn", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
                ("ref", { tc_arity = 1; tc_alias = None; tc_ctors = [] });
+               ("array", { tc_arity = 1; tc_alias = None; tc_ctors = [] });
                ("char", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
                ("string", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
                ("bool", { tc_arity = 0; tc_alias = None; tc_ctors = [] });

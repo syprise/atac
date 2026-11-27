@@ -486,7 +486,11 @@ and parse_assign st =
     let rhs = parse_nonseq st in
     match lhs.e with
     | EField (r, f) -> mk (ESetField (r, f, rhs)) lhs.pos
-    | _ -> err st "`<-` işaretinin solunda `kayıt.alan` bekleniyordu")
+    | App ({ e = App ({ e = Var g; _ }, a); _ }, i) when name g = "Array.get" ->
+      (* a.(i) <- v  ==>  Array.set a i v *)
+      let p = lhs.pos in
+      mk (App (mk (App (mk (App (mk (Var (sym "Array.set")) p, a)) p, i)) p, rhs)) p
+    | _ -> err st "`<-` işaretinin solunda `kayıt.alan` ya da `dizi.(i)` bekleniyordu")
   | _ -> lhs
 
 and parse_tuple st =
@@ -633,6 +637,15 @@ and parse_atom st =
   let e = ref (parse_bang st) in
   while peek st = DOT do
     ignore (bump st);
+    if peek st = LPAREN then begin
+      (* dizi erişimi: e.(i)  ==>  Array.get e i *)
+      ignore (bump st);
+      let i = parse_expr st in
+      expect st RPAREN "`)`";
+      let p = !e.pos in
+      e := mk (App (mk (App (mk (Var (sym "Array.get")) p, !e)) p, i)) p
+    end
+    else
     match bump st with
     | IDENT f -> e := mk (EField (!e, sym f)) !e.pos
     | _ -> err st "`.` sonrasında alan adı bekleniyordu"
@@ -709,6 +722,23 @@ and parse_atom0 st =
         expect st RPAREN "`)`";
         e
     end
+  | LBRACKET when peek st = BAR || peek st = OP "||" ->
+    (* dizi sabiti: [| e1; e2 |] / [||]  ==>  Array.of_list [e1; e2] *)
+    let elems = ref [] in
+    if eat st (OP "||") then expect st RBRACKET "`]`"
+    else begin
+      ignore (bump st);
+      let go = ref true in
+      while !go do
+        elems := parse_nonseq st :: !elems;
+        if not (eat st SEMI) then go := false
+        else if peek st = BAR then go := false
+      done;
+      expect st BAR "`|`";
+      expect st RBRACKET "`]`"
+    end;
+    let lst = List.fold_left (fun acc e -> cons_expr e acc) (mk (Con (sym "[]")) ps) !elems in
+    mk (App (mk (Var (sym "Array.of_list")) ps, lst)) ps
   | LBRACKET ->
     let elems = ref [] in
     if not (eat st RBRACKET) then begin

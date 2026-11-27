@@ -100,7 +100,12 @@ let vm_prim_table = [
   vm_mk2 "lsl" (fun a b -> let n = vm_int b in VInt (if n < 0 || n > 62 then 0 else vm_int a lsl n));
   vm_mk2 "lsr" (fun a b -> let n = vm_int b in VInt (if n < 0 || n > 62 then 0 else vm_int a lsr n));
   vm_mk2 "asr" (fun a b -> let n = vm_int b in let x = vm_int a in VInt (if n < 0 || n > 62 then (if x < 0 then (0 - 1) else 0) else x asr n));
-  vm_mk1 "input_line_raw" (fun _ -> VStr (input_line_raw ()))
+  vm_mk1 "input_line_raw" (fun _ -> VStr (input_line_raw ()));
+  vm_mk2 "Array.make" (fun a b -> let n = vm_int a in if n < 0 then raise (VmRuntime "Invalid_argument: Array.make") else VArr (Array.make n b));
+  vm_mk1 "Array.length" (fun a -> match a with VArr x -> VInt (Array.length x) | _ -> vm_bad "dizi bekleniyordu");
+  vm_mk2 "Array.get" (fun a b -> match a with VArr x -> (let i = vm_int b in if i < 0 || i >= Array.length x then raise (VmRuntime "Invalid_argument: index out of bounds") else Array.get x i) | _ -> vm_bad "dizi bekleniyordu");
+  vm_mk3 "Array.set" (fun a b c -> match a with VArr x -> (let i = vm_int b in if i < 0 || i >= Array.length x then raise (VmRuntime "Invalid_argument: index out of bounds") else (Array.set x i c; VUnit)) | _ -> vm_bad "dizi bekleniyordu");
+  vm_mk1 "Hashtbl.hash" (fun a -> VInt (vm_hash a))
 ]
 
 let rec vm_prim_find name l =

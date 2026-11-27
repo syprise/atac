@@ -496,7 +496,16 @@ and parse_assign ts =
     let (rhs, ts2) = parse_nonseq (adv ts1) in
     match lhs.e with
     | EField (r, f) -> (mk (ESetField (r, f, rhs)) (pos_e lhs), ts2)
-    | _ -> err ts2 "`<-` işaretinin solunda `kayıt.alan` bekleniyordu")
+    | App (g1, i) ->
+      (match g1.e with
+       | App (g2, a) ->
+         (match g2.e with
+          | Var "Array.get" ->
+            let p = pos_e lhs in
+            (mk (App (mk (App (mk (App (mk (Var "Array.set") p, a)) p, i)) p, rhs)) p, ts2)
+          | _ -> err ts2 "`<-` işaretinin solunda `kayıt.alan` ya da `dizi.(i)` bekleniyordu")
+       | _ -> err ts2 "`<-` işaretinin solunda `kayıt.alan` ya da `dizi.(i)` bekleniyordu")
+    | _ -> err ts2 "`<-` işaretinin solunda `kayıt.alan` ya da `dizi.(i)` bekleniyordu")
   | _ -> (lhs, ts1)
 
 and parse_tuple ts =
@@ -633,6 +642,12 @@ and parse_atom ts =
   let rec go e ts =
     if tk ts = DOT then
       (let ts1 = adv ts in
+       if tk ts1 = LPAREN then
+         (let (i, ts2) = parse_expr (adv ts1) in
+          let ts3 = expect ts2 RPAREN "`)`" in
+          let p = pos_e e in
+          go (mk (App (mk (App (mk (Var "Array.get") p, e)) p, i)) p) ts3)
+       else
        match tk ts1 with
        | IDENT f -> go (mk (EField (e, f)) (pos_e e)) (adv ts1)
        | _ -> err (adv ts1) "`.` sonrasında alan adı bekleniyordu")
@@ -708,6 +723,24 @@ and parse_atom0 ts =
        in
        let ts5 = expect ts3 RPAREN "`)`" in
        (e2, ts5))
+  | LBRACKET when (tk ts1 = BAR || tk ts1 = OP "||") ->
+    let nil = mk (Con "[]") ps in
+    let build elems = List.fold_left (fun acc e -> cons_expr e acc) nil elems in
+    let wrap lst = mk (App (mk (Var "Array.of_list") ps, lst)) ps in
+    if tk ts1 = OP "||" then
+      (let ts2 = expect (adv ts1) RBRACKET "`]`" in (wrap nil, ts2))
+    else
+      (let rec loop ts acc =
+         let (e, ts2) = parse_nonseq ts in
+         let acc2 = e :: acc in
+         if tk ts2 = SEMI then
+           (if tk (adv ts2) = BAR then (acc2, adv ts2) else loop (adv ts2) acc2)
+         else (acc2, ts2)
+       in
+       let (elems, ts2) = loop (adv ts1) [] in
+       let ts3 = expect ts2 BAR "`|`" in
+       let ts4 = expect ts3 RBRACKET "`]`" in
+       (wrap (build elems), ts4))
   | LBRACKET ->
     let nil = mk (Con "[]") ps in
     let build elems = List.fold_left (fun acc e -> cons_expr e acc) nil elems in

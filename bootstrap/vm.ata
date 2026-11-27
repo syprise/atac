@@ -23,6 +23,7 @@ type vv =
   | VConFn of string * int
   | VPrimV of vprim * vv list
   | VRefV of vv ref
+  | VArr of vv array
   | VRec of string list * vv ref list
 
 and vclos = { vc_code : rcode; mutable vc_env : vv list }
@@ -191,6 +192,13 @@ let rec vm_compare a b =
              | None -> 0)
      | _ -> vm_cmp_err ())
   | VRefV x -> (match b with VRefV y -> vm_compare (!x) (!y) | _ -> vm_cmp_err ())
+  | VArr xs ->
+    (match b with
+     | VArr ys ->
+       let n = Array.length xs in
+       let m = Array.length ys in
+       if n <> m then compare n m else vm_compare_list (Array.to_list xs) (Array.to_list ys)
+     | _ -> vm_cmp_err ())
   | VRec (_, xs) ->
     (match b with
      | VRec (_, ys) -> vm_compare_list (vm_map (fun r -> !r) xs) (vm_map (fun r -> !r) ys)
@@ -259,6 +267,7 @@ let rec vm_show_v atomic v =
   | VConFn _ -> "<fun>"
   | VPrimV _ -> "<fun>"
   | VRefV r -> "{contents = " ++ vm_show_v false (!r) ++ "}"
+  | VArr vs -> "[|" ++ String.concat "; " (vm_map (vm_show_v false) (Array.to_list vs)) ++ "|]"
   | VRec (names, vs) -> "{" ++ String.concat "; " (vm_show_fields names vs) ++ "}"
 
 and vm_show_fields names vs =
@@ -270,6 +279,31 @@ and vm_show_fields names vs =
      | [] -> [])
 
 let vm_show_value v = vm_show_v false v
+
+(* Hashtbl.hash: yapısal özet, en çok 64 düğüm; eşit değerler eşit özet verir *)
+let vm_hash v =
+  let budget = ref 64 in
+  let mix h x = h * 31 + x in
+  let rec go h v =
+    if !budget <= 0 then h
+    else
+      (budget := !budget - 1;
+       match v with
+       | VInt n -> mix h n
+       | VBool b -> mix h (if b then 1 else 0)
+       | VChar c -> mix h c
+       | VUnit -> mix h 0
+       | VStr s -> List.fold_left (fun a c -> mix a (Char.code c)) h (String.to_list s)
+       | VFloat f -> if f = 0.0 then mix h 0 else if f <> f then mix h 1 else mix h (int_of_float f)
+       | VTup vs -> List.fold_left go (mix h (List.length vs)) vs
+       | VArr a -> List.fold_left go (mix h (Array.length a)) (Array.to_list a)
+       | VCon (_, t, None) -> mix h t
+       | VCon (_, t, Some x) -> go (mix h t) x
+       | VRec (_, rs) -> List.fold_left (fun a r -> go a (!r)) h rs
+       | VRefV r -> go h (!r)
+       | _ -> h)
+  in
+  (go 0 v) land 1073741823
 
 (* ---------------------------------------------------------------- calisma zamani hatalari -> istisna *)
 

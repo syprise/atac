@@ -37,7 +37,9 @@ static int compare_values(Val a, Val b) {
         return la < lb ? -1 : (la > lb ? 1 : 0);
       }
       case K_TUPLE: {
-        size_t n = HSIZE(OBJ(a)->h);
+        size_t n = HSIZE(OBJ(a)->h), nb = HSIZE(OBJ(b)->h);
+        if (n != nb) return n < nb ? -1 : 1;
+        if (n == 0) return 0;
         for (size_t i = 0; i + 1 < n; i++) {
           int c = compare_values(TUP(a, i), TUP(b, i));
           if (c || cmp_failed) return c;
@@ -412,6 +414,73 @@ static Val p_input_line(Val *a) {
   Val r = mk_str(b, n);
   free(b);
   return r;
+}
+
+/* Dizi = K_TUPLE nesnesi; Array.set yerinde yazar. Boş dizi tek bir statik nesnedir (GC'nin ileri işaretçisi için
+   yük sözcüğü olmayan öbek ayrılamaz; statik nesneler taşınmaz). */
+static struct { uint64_t h; Val pad; } empty_arr = { MKH(K_TUPLE, 0, 0) | H_STATIC, 0 };
+static Val p_arr_make(Val *a) {
+  int64_t n = TO_INT(a[0]);
+  if (n < 0) return rt_fail("Invalid_argument: Array.make");
+  if (n == 0) return (Val)&empty_arr;
+  Obj *o = alloc_words((size_t)n + 1);
+  o->h = MKH(K_TUPLE, 0, (size_t)n);
+  for (int64_t i = 0; i < n; i++) o->w[i] = a[1];
+  return (Val)o;
+}
+static Val p_arr_length(Val *a) { return INT((int64_t)HSIZE(OBJ(a[0])->h)); }
+static Val p_arr_get(Val *a) {
+  int64_t i = TO_INT(a[1]);
+  if (i < 0 || (size_t)i >= HSIZE(OBJ(a[0])->h)) return rt_fail("Invalid_argument: index out of bounds");
+  return TUP(a[0], i);
+}
+static Val p_arr_set(Val *a) {
+  int64_t i = TO_INT(a[1]);
+  if (i < 0 || (size_t)i >= HSIZE(OBJ(a[0])->h)) return rt_fail("Invalid_argument: index out of bounds");
+  TUP(a[0], i) = a[2];
+  return V_UNIT;
+}
+/* Hashtbl.hash: yapısal özet, en çok 64 düğüm; eşit değerler eşit özet verir */
+static int64_t hmix(int64_t h, int64_t x) { return TO_INT(INT((int64_t)((uint64_t)h * 31u + (uint64_t)x))); }
+static int64_t hash_val(Val v, int64_t h, int *budget) {
+  if (*budget <= 0) return h;
+  (*budget)--;
+  if (IS_INT(v)) return hmix(h, TO_INT(v));
+  if (IS_SPEC(v) || IS_CHAR(v)) return hmix(h, (int64_t)v);
+  if (is_con(v)) {
+    h = hmix(h, CON_TAG(v));
+    if (IS_NULLCON(v)) return h;
+    return hash_val(CON_ARG(v), h, budget);
+  }
+  if (IS_PTR(v)) {
+    switch (KIND(v)) {
+    case K_FLOAT: {
+      double d = FLT(v);
+      int64_t bits;
+      if (d == 0.0) return hmix(h, 0);
+      if (d != d) return hmix(h, 1);
+      memcpy(&bits, &d, 8);
+      return hmix(h, bits);
+    }
+    case K_STR:
+      for (size_t i = 0; i < STR_LEN(v); i++) h = hmix(h, (unsigned char)STR_PTR(v)[i]);
+      return h;
+    case K_TUPLE:
+      h = hmix(h, (int64_t)HSIZE(OBJ(v)->h));
+      for (size_t i = 0; i < HSIZE(OBJ(v)->h); i++) h = hash_val(TUP(v, i), h, budget);
+      return h;
+    case K_RECORD:
+      for (size_t i = 0; i + 1 < HSIZE(OBJ(v)->h); i++) h = hash_val(REC_F(v, i), h, budget);
+      return h;
+    case K_REF: return hash_val(REF_V(v), h, budget);
+    default: break;
+    }
+  }
+  return h;
+}
+static Val p_hash(Val *a) {
+  int budget = 64;
+  return INT(hash_val(a[0], 0, &budget) & 0x3FFFFFFF);
 }
 
 static const struct { const char *name; int arity; Val (*fn)(Val *); } PRIMTAB[] = {

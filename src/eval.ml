@@ -73,6 +73,7 @@ let rec compare_values a b : int =
   | VStr x, VStr y -> compare x y
   | VChar x, VChar y -> compare x y
   | VUnit, VUnit -> 0
+  | VTuple x, VTuple y when Array.length x <> Array.length y -> compare (Array.length x) (Array.length y)
   | VTuple x, VTuple y ->
     let n = Array.length x in
     let rec go i =
@@ -93,6 +94,34 @@ let rec compare_values a b : int =
   | VRef x, VRef y -> compare_values !x !y
   | VRecord (_, x), VRecord (_, y) -> compare_values (VTuple x) (VTuple y)
   | _ -> rt "fonksiyon değerleri karşılaştırılamaz"
+
+(* Yapısal özet (Hashtbl.hash): en çok 64 düğüm; eşit değerler eşit özet verir (-0.0 = 0.0, nan sabit) *)
+let hash_value (v : value) : int =
+  let budget = ref 64 in
+  let mix h x = (h * 31) + x in
+  let rec go h v =
+    if !budget <= 0 then h
+    else begin
+      decr budget;
+      match v with
+      | VInt n -> mix h n
+      | VBool b -> mix h (if b then 1 else 0)
+      | VChar c -> mix h c
+      | VUnit -> mix h 0
+      | VStr s ->
+        let r = ref h in
+        String.iter (fun c -> r := mix !r (Char.code c)) s;
+        !r
+      | VFloat f -> if f = 0.0 then mix h 0 else if f <> f then mix h 1 else mix h (Int64.to_int (Int64.bits_of_float f))
+      | VTuple a -> Array.fold_left go (mix h (Array.length a)) a
+      | VCon (_, t, None) -> mix h t
+      | VCon (_, t, Some x) -> go (mix h t) x
+      | VRecord (_, a) -> Array.fold_left go h a
+      | VRef r -> go h !r
+      | _ -> h
+    end
+  in
+  (go 0 v) land 0x3FFFFFFF
 
 let rec list_to_vec v =
   match v with
@@ -329,6 +358,28 @@ let prim_defs : (string * string * int * (value array -> value)) list =
            done
          with End_of_file -> ());
         VStr (Buffer.contents b) );
+    ( "Array.make", "int -> 'a -> 'a array", 2,
+      fun a ->
+        let n = vint a.(0) in
+        if n < 0 then rt "Invalid_argument: Array.make" else VTuple (Array.make n a.(1)) );
+    ( "Array.length", "'a array -> int", 1,
+      fun a -> match a.(0) with VTuple x -> VInt (Array.length x) | _ -> rt "iç hata: dizi bekleniyordu" );
+    ( "Array.get", "'a array -> int -> 'a", 2,
+      fun a ->
+        match a.(0) with
+        | VTuple x ->
+          let i = vint a.(1) in
+          if i < 0 || i >= Array.length x then rt "Invalid_argument: index out of bounds" else x.(i)
+        | _ -> rt "iç hata: dizi bekleniyordu" );
+    ( "Array.set", "'a array -> int -> 'a -> unit", 3,
+      fun a ->
+        match a.(0) with
+        | VTuple x ->
+          let i = vint a.(1) in
+          if i < 0 || i >= Array.length x then rt "Invalid_argument: index out of bounds"
+          else begin x.(i) <- a.(2); VUnit end
+        | _ -> rt "iç hata: dizi bekleniyordu" );
+    ("Hashtbl.hash", "'a -> int", 1, fun a -> VInt (hash_value a.(0)));
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)
