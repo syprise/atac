@@ -81,4 +81,5 @@ let prims = [
   ; ("Hashtbl.hash", "'a -> int", 1)
   ; ("Printf.format_int", "string -> int -> string", 2)
   ; ("Printf.format_float", "string -> float -> string", 2)
+  ; ("String.byte_length", "string -> int", 1)
 ]

@@ -531,6 +531,8 @@ static Val p_fmt_float(Val *a) {
   return r;
 }
 
+static Val p_str_byte_length(Val *a) { return INT((int64_t)STR_LEN(a[0])); }
+
 static const struct { const char *name; int arity; Val (*fn)(Val *); } PRIMTAB[] = {
 #define X(id, n, ar) { n, ar, p_##id },
   PRIMS(X)

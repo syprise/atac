@@ -134,6 +134,7 @@ Bilinen sınırlar:
   `fun %pf1 %pf2 -> ...` lambdasına açılır, argüman tiplerini Hindley-Milner çıkarır (`Printf.sprintf "%d %s" 1 "a"`, kısmi uygulama ve `List.iter (Printf.printf "%d\n")` çalışır).
   Desteklenen dönüşümler: `%d %i %u %x %X %o` (bayrak/genişlik/duyarlık: `%-5d %05d %+d %#x`), `%f %e %E %g %G` (`%8.3f`), `%s %c %b` (genişlik ve `-`), `%%`, `%!` (etkisiz); `%x`/`%o`/`%u` negatiflerde 63 bitlik desen basar (OCaml gibi).
   Sayı biçimleme `Printf.format_int`/`format_float` yerleşiklerine (C `snprintf`) iner. Sabit olmayan biçim dizgisi, `%S %a %t %*d` ve `Printf.fprintf/bprintf/eprintf` yoktur.
+- **Uzunluk:** `String.length` karakter (Unicode kod noktası) sayar ve `Printf` genişlikleri de karakterle hizalanır (OCaml bayt sayar, bu bilinçli fark); UTF-8 bayt sayısı için `String.byte_length`.
 - **`nan`:** `=`, `<>`, `<`, `>`, `<=`, `>=` IEEE anlamlıdır (`nan = nan` yanlış, `nan <> nan` doğru; yapısal karşılaştırmada da ilk sırasız çiftte durur); `compare` toplam sıradır (`compare nan nan = 0`).
 - **Dizi gösterimi:** diziler çalışma zamanında ayrı bir değerdir (OCaml `VArray`, C'de `K_TUPLE` aux = 1, Atac VM `VArr`); `-v`/yakalanmamış istisna iletilerinde `[|1; 2|]` diye yazılır.
 - Dizgi birleştirme `++` (`"a" ++ "b"`, `(++)`; sağa birleşir, `@` ile aynı öncelik). OCaml'daki `^` yoktur.

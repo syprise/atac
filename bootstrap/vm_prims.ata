@@ -113,7 +113,8 @@ let vm_prim_table = [
   vm_mk3 "Array.set" (fun a b c -> match a with VArr x -> (let i = vm_int b in if i < 0 || i >= Array.length x then raise (VmRuntime "Invalid_argument: index out of bounds") else (Array.set x i c; VUnit)) | _ -> vm_bad "dizi bekleniyordu");
   vm_mk1 "Hashtbl.hash" (fun a -> VInt (vm_hash a));
   vm_mk2 "Printf.format_int" (fun a b -> VStr (Printf.format_int (vm_str a) (vm_int b)));
-  vm_mk2 "Printf.format_float" (fun a b -> VStr (Printf.format_float (vm_str a) (vm_flt b)))
+  vm_mk2 "Printf.format_float" (fun a b -> VStr (Printf.format_float (vm_str a) (vm_flt b)));
+  vm_mk1 "String.byte_length" (fun a -> VInt (String.byte_length (vm_str a)))
 ]
 
 let rec vm_prim_find name l =

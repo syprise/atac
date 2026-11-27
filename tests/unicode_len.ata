@@ -1,0 +1,7 @@
+(* String.length karakter (kod noktası) sayar, String.byte_length UTF-8 bayt sayar; Printf genişliği karakterle hizalar *)
+let () =
+  print_int (String.length "héllo"); print_int (String.byte_length "héllo"); print_newline ();
+  print_int (String.length "日本語"); print_int (String.byte_length "日本語"); print_newline ();
+  print_int (String.length "abc" + String.byte_length ""); print_newline ();
+  print_endline (Printf.sprintf "[%-6s][%6s]" "çay" "şeker");
+  print_endline (Printf.sprintf "[%3c][%-3c]" 'ğ' 'ü')

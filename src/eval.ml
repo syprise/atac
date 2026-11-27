@@ -403,6 +403,7 @@ let prim_defs : (string * string * int * (value array -> value)) list =
         let spec = vstr a.(0) in
         (try VStr (Printf.sprintf (Scanf.format_from_string spec "%f") (vflt a.(1)))
          with _ -> rt "Invalid_argument: Printf.format_float") );
+    ("String.byte_length", "string -> int", 1, fun a -> VInt (String.length (vstr a.(0))));
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)
