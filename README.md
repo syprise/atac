@@ -10,7 +10,7 @@ dune exec atac -- -v dosya.ata     # her tanım için `val x : tip = değer` yaz
 dune exec atac -- -k dosya.ata     # her tanımın çekirdek (kernel) karşılığını da yazdır
 dune exec atac -- -b dosya.ata     # her tanımın bayt kodunu da yazdır (disassembly)
 dune exec atac -- --interp dosya.ata  # bayt kodu VM'i yerine ağaç yorumlayıcıyı kullan
-dune exec atac                      # REPL (girdiyi ;; ile bitirin)
+dune exec atac                      # REPL: uçbirimde utop benzeri (aşağıya bakın); boru ile girdide `;;` ile biten girdiler
 sh tests/run.sh                     # uçtan uca testler
 dune utop src                       # kütüphaneyi utop içinde yükle (Atac.Parser, Atac.Types, ...)
 ```
@@ -197,6 +197,13 @@ Boru hattı: `... → Desugar (Kernel) → Bytecode.comp → Vm.run_code`.
 - Bootstrap derleyicisinin ölçeklenmesi: modül ortamları (`SM = Map.Make(String)`), tip ortamı (liste + harita), `desugar` global tabloları ve `minfo.vals` dizini (`Hashtbl`)
   eskiden doğrusal aranan listelerdi; derleme süresi program boyutuyla ikinci dereceden artıyordu (4000 fonksiyonluk dosya 1,43 sn → 0,21 sn, artık doğrusal).
   Liste sırasının anlamlı olduğu yerlerde (açma/`include`, varoluşsal kaçış denetimi) liste korunur, harita yalnızca arama içindir; çıktılar OCaml ile bayt bayt aynı kalır.
+
+## REPL
+Uçbirimde `atac` (dosyasız) utop benzeri bir REPL açar (`bin/editor.ml`, yalnızca `unix`): renkli sözdizimi, ok tuşları ve `Ctrl-A/E/K/U/W`, Alt-b/f ile satır düzenleme,
+`↑/↓` ile kalıcı geçmiş (`~/.atac_history`), **Tab** ile ad/modül tamamlama (`List.ma<Tab>`), `Ctrl-L` ekran temizleme, `Ctrl-C` ile girdiyi/çalışan programı kesme.
+`;;` gerekmez: ayrıştırıcı dosya sonunda takılıyorsa girdi eksik sayılır ve `...` istemiyle sürer; `|` ile başlayan kollar (çok satırlı `match`) boş satırla bitirilir.
+Komutlar: `#help`, `#quit`, `#use "dosya"`, `#clear`. Girdi boru/dosyadan geliyorsa eski davranış (`;;` ile biten girdiler, çıktıda renk yok) sürer.
+OCaml'sız yerel `atac`'ta REPL yoktur.
 
 ## Bootstrap (derleyiciyi Atac ile yazma)
 `bootstrap/` altında derleyicinin ön yüzü Atac ile yazılıyor; her adım OCaml sürümüyle **birebir aynı çıktıyı** vermek zorunda:

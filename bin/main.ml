@@ -139,6 +139,104 @@ let read_file path =
   close_in ic;
   s
 
+(* ------------------------------------------------------------ etkileşimli (utop benzeri) REPL *)
+
+let repl_keywords =
+  [ "let"; "rec"; "in"; "fun"; "function"; "match"; "with"; "if"; "then"; "else"; "type"; "of"; "and";
+    "true"; "false"; "try"; "exception"; "module"; "struct"; "sig"; "open"; "val"; "include"; "as";
+    "when"; "begin"; "end"; "while"; "for"; "to"; "downto"; "do"; "done"; "assert"; "lazy" ]
+
+let completions word =
+  let names = Hashtbl.create 256 in
+  let add n = if not (String.contains n '%') then Hashtbl.replace names n () in
+  List.iter (fun (s, _) -> add (Syntax.name s)) ts.Types.env;
+  Hashtbl.iter (fun k _ -> add k) Modules.registry;
+  List.iter add repl_keywords;
+  let qualified = String.contains word '.' in
+  let wl = String.length word in
+  Hashtbl.fold
+    (fun n () acc ->
+      if String.length n >= wl && String.sub n 0 wl = word && (qualified || not (String.contains n '.'))
+      then n :: acc
+      else acc)
+    names []
+  |> List.sort compare
+
+(* Girdi bitmiş mi? Ayrıştırıcı dosya sonunda takılıyorsa eksiktir. *)
+let contains_sub m sub =
+  let n = String.length sub and l = String.length m in
+  let rec go i = i + n <= l && (String.sub m i n = sub || go (i + 1)) in
+  go 0
+
+let incomplete src =
+  match Parser.parse_program src with
+  | exception Syntax.Syntax_error (m, _) ->
+    contains_sub m "dosya sonu" || contains_sub m "kapatılmamış"
+  | _ -> false
+
+let starts_with_arm src =
+  List.exists
+    (fun l -> let l = String.trim l in String.length l > 0 && l.[0] = '|')
+    (String.split_on_char '\n' src)
+
+let repl_tty () =
+  Sys.catch_break true;
+  Editor.load_history ();
+  print_endline "Atac 0.1 (OCaml) — Tab: tamamla, ↑/↓: geçmiş, #help: yardım, Ctrl-D: çık";
+  let buf = ref "" in
+  let fin = ref false in
+  let help () =
+    print_endline
+      "  #help          bu yardım\n  #quit          çık\n  #use \"dosya\"  dosyayı yükle ve çalıştır\n  #clear         ekranı temizle\n  ;;             girdiyi hemen çalıştır (çok satırlı girdi bitmiş görünüyorsa kendiliğinden çalışır)\n  boş satır      çok kollu `match` gibi girdileri bitirir"
+  in
+  let exec src =
+    (try ignore (run src ~echo:true ~quiet:false)
+     with Sys.Break -> flush stdout; prerr_endline "Kesildi.");
+    flush stdout
+  in
+  while not !fin do
+    let prompt, plen =
+      if !buf = "" then ("\027[1;32matac\027[0m> ", 6) else ("\027[2m  ...\027[0m ", 6)
+    in
+    match Editor.read_line ~prompt ~plen ~complete:completions with
+    | None -> fin := true
+    | Some "\000interrupt" -> buf := ""
+    | Some line ->
+      let t = String.trim line in
+      if !buf = "" && String.length t > 0 && t.[0] = '#' then begin
+        Editor.add_history line;
+        match String.split_on_char ' ' t with
+        | "#quit" :: _ | "#q" :: _ -> fin := true
+        | "#help" :: _ -> help ()
+        | "#clear" :: _ -> print_string "\027[2J\027[H"
+        | "#use" :: rest -> (
+          let path = String.trim (String.concat " " rest) in
+          let path =
+            if String.length path >= 2 && path.[0] = '"' then String.sub path 1 (String.length path - 2) else path
+          in
+          match read_file path with
+          | exception Sys_error e -> prerr_endline e
+          | src -> exec src)
+        | _ -> prerr_endline "bilinmeyen komut (#help)"
+      end
+      else begin
+        let src = if !buf = "" then line else !buf ^ "\n" ^ line in
+        let ends_semis =
+          let s = String.trim src in
+          String.length s >= 2 && String.sub s (String.length s - 2) 2 = ";;"
+        in
+        if String.trim src = "" then buf := ""
+        else if t = "" || ends_semis || not (incomplete src || (starts_with_arm src && !buf <> "" || starts_with_arm src))
+        then begin
+          Editor.add_history src;
+          buf := "";
+          exec src
+        end
+        else buf := src
+      end
+  done
+
+
 let () =
   (* `--prims`: yerleşik tabloyu (ad, tip imzası, arite; Eval.prim_defs sırasıyla) TAB ayraçlı döker (bootstrap/check_prims.sh). *)
   if Array.length Sys.argv = 2 && Sys.argv.(1) = "--prims" then begin
@@ -213,4 +311,4 @@ let () =
       let ok = run src ~echo:!verbose ~quiet:false in
       flush stdout;
       exit (if ok then 0 else 1))
-  | None -> repl ()
+  | None -> if Unix.isatty Unix.stdin then repl_tty () else repl ()
