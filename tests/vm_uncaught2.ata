@@ -1,0 +1,4 @@
+(* Yakalanmayan istisna değerleri: gösterim biçimi *)
+exception Boom of (float * char) list * string option
+let () = print_endline "basla"
+let () = raise (Boom ([(1.5, 'x'); (-2.0, '\n')], Some "a\tb"))

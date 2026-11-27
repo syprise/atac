@@ -1,0 +1,19 @@
+(* Birinci sınıf modüller: parametreli soyut tip `type 'a t` *)
+module type STACK = sig
+  type 'a t
+  val empty : 'a t
+  val push : 'a -> 'a t -> 'a t
+  val pop : 'a t -> ('a * 'a t) option
+  val size : 'a t -> int
+end
+
+
+(* parametresiz tip, parametreli imzayı sağlamaz *)
+module Bad = struct
+  type t = int list
+  let empty = []
+  let push x s = x :: s
+  let pop s = match s with [] -> None | x :: r -> Some (x, r)
+  let size s = List.length s
+end
+let _ = (module Bad : STACK)

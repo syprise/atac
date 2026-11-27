@@ -1,0 +1,3 @@
+type showable = Show : 'a * ('a -> string) -> showable
+let f (Show (x, s)) = s x
+let g (Show (x, _)) = x

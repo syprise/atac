@@ -1,0 +1,8 @@
+(* exn üzerinde match: paket istisnası kolları korumalıdır, joker yoksa kapsamlılık uyarısı gelir *)
+module type S = sig exception E of int val v : int end
+module M = struct exception E of int let v = 1 end
+let g (m : (module S)) ev =
+  let module X = (val m : S) in
+  match ev with
+  | X.E n -> n
+let _ = g (module M : S) (Failure "x")

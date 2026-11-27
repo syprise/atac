@@ -1,0 +1,15 @@
+1003 18 -4
+-1 2
+no
+5000050001
+95a
+zero
+neg
+small
+big
+Uyarı (satır 36, sütun 15): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
+  let () = try (match 3 with 4 -> ()) with Match_failure _ -> print_endline "mf"
+                ^
+mf
+boom
+Çalışma zamanı hatası: yakalanmamış istisna A 7

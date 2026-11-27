@@ -1,0 +1,4 @@
+module type S = sig type t val make : int -> t val get : t -> int end
+module A : S = struct type t = int let make x = x let get x = x end
+module B : S = struct type t = string let make = string_of_int let get = String.length end
+let x = A.get (B.make 5)

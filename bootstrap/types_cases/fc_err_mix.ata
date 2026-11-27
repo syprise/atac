@@ -1,0 +1,5 @@
+module type A = sig type t val v : t end
+module type B = sig type t val f : t -> int end
+module MA = struct type t = int let v = 1 end
+let pa = (module MA : A)
+let bad = (pa : (module B))

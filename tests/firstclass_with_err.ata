@@ -1,0 +1,4 @@
+(* `with type t = int` ile paketlenen modülün tipi int olmak zorunda *)
+module type SHOW = sig type t val v : t val show : t -> string end
+module StrShow = struct type t = string let v = "s" let show s = s end
+let bad = (module StrShow : SHOW with type t = int)

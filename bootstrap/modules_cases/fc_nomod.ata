@@ -1,0 +1,2 @@
+module type S = sig val x : int end
+let p = (module Nope : S)

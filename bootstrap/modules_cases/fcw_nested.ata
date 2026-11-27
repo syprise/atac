@@ -1,0 +1,9 @@
+module type A = sig type t type u val f : t -> u end
+module type B = A with type t = int
+module type C = B with type u = string
+module M = struct type t = int type u = string let f = string_of_int end
+let p = (module M : C)
+let q = (module M : B with type u = string)
+let r = (module M : A with type t = int and type u = string)
+let use (m : (module C)) = let module X = (val m) in X.f 3
+let use2 (m : (module A with type t = int and type u = string)) = let module X = (val m) in X.f 4

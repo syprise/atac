@@ -1,0 +1,115 @@
+(* Karar ağacı: ikinci düzey (iç içe yapıcı) dağıtım; yapıcı argümanı doğrudan yapıcı ya da demetin 0. bileşeni *)
+type i = Push of int | Pop | Add | Mul | Jmp of int | Halt
+type t = L of i | M of i * int | N | O of t
+type s = S1 of t | S2 of t | S3
+
+(* kind 2: liste elemanı (cons argümanı demet, 0. bileşen yapıcı) *)
+let rec run code acc =
+  match code with
+  | [] -> acc
+  | Push n :: r -> run r (acc + n)
+  | Pop :: r -> run r (acc - 1)
+  | Add :: r -> run r (acc * 2)
+  | Jmp n :: r when n > 100 -> run r (acc + 1000)
+  | Jmp n :: r -> run r (acc + n * 10)
+  | Mul :: r -> run r (acc * 3)
+  | Halt :: _ -> acc
+let () = print_endline (string_of_int (run [Push 1; Add; Mul; Pop; Jmp 5; Jmp 500; Push 2; Halt; Push 99] 0))
+
+(* aradaki değişken kolu: sonraki yapıcı kolları sınamalı *)
+let rec run2 code acc =
+  match code with
+  | [] -> acc
+  | Push n :: r -> run2 r (acc + n)
+  | Pop :: r -> run2 r (acc - 1)
+  | Add :: r -> run2 r (acc * 2)
+  | x :: r when (match x with Jmp 1 -> true | _ -> false) -> run2 r (acc + 50)
+  | Jmp n :: r -> run2 r (acc + n)
+  | Mul :: r -> run2 r (acc * 3)
+  | _ :: r -> run2 r (acc + 7)
+let () = print_endline (string_of_int (run2 [Push 1; Jmp 1; Jmp 2; Mul; Halt; Pop; Add] 3))
+
+(* kind 1: doğrudan iç içe yapıcı, iç desen başarısız olunca sonraki uyumlu kol *)
+let d x =
+  match x with
+  | L (Push n) when n > 5 -> "Lbig"
+  | L (Push 0) -> "Lzero"
+  | L Pop -> "Lpop"
+  | O (O N) -> "OON"
+  | L (Jmp n) -> "Ljmp" ^ string_of_int n
+  | O (L (Push n)) -> "OLp" ^ string_of_int n
+  | O (L Add) -> "OLadd"
+  | L (Push n) -> "Lp" ^ string_of_int n
+  | O _ -> "O?"
+  | N -> "N"
+  | L _ -> "L?"
+  | M (_, k) -> "M" ^ string_of_int k
+let () = List.iter (fun x -> print_endline (d x))
+  [L (Push 9); L (Push 0); L (Push 3); L Pop; L Add; L (Jmp 4); O (O N); O (O (L Pop)); O (L (Push 8)); O (L Add); O (L Mul); O N; N; M (Pop, 6)]
+
+(* bileşen sırası: demet 0. bileşeni anahtar, diğer bileşenler sonra sınanır *)
+let m x =
+  match x with
+  | M (Push a, 0) -> a
+  | M (Push a, b) -> a + b * 100
+  | M (Pop, 1) -> -1
+  | M (Pop, b) -> b
+  | M (Jmp a, _) -> a * 1000
+  | M (_, b) when b > 50 -> b
+  | L _ -> -7
+  | M (_, _) -> -8
+  | _ -> -9
+let () = print_endline (String.concat " " (List.map (fun x -> string_of_int (m x))
+  [M (Push 3, 0); M (Push 3, 4); M (Pop, 1); M (Pop, 2); M (Jmp 2, 9); M (Add, 60); M (Add, 5); L Halt; N]))
+
+(* as, or-deseni ve iç değişkenler *)
+let q x =
+  match x with
+  | S1 (L (Push n)) | S2 (L (Push n)) -> n
+  | S1 (L (Pop | Add)) -> 1
+  | S2 (M (Push a, b)) -> a + b
+  | (S1 (O _) | S2 (O _)) as w -> (match w with S1 _ -> 10 | _ -> 20)
+  | S1 (M (_, b)) -> b
+  | S2 (L _) -> 2
+  | S2 N -> 3
+  | S1 _ -> 4
+  | S3 -> 5
+let () = print_endline (String.concat " " (List.map (fun x -> string_of_int (q x))
+  [S1 (L (Push 8)); S2 (L (Push 9)); S1 (L Pop); S1 (L Add); S2 (M (Push 1, 2)); S1 (O N); S2 (O N); S1 (M (Pop, 77)); S2 (L Mul); S2 N; S1 N; S3]))
+
+(* çoklu eşleme: anahtar sütunda iç içe yapıcı (üçlü) *)
+let rec mm code st =
+  match code, st with
+  | [], _ -> st
+  | Push n :: r, _ -> mm r (n :: st)
+  | Add :: r, a :: b :: s -> mm r ((a + b) :: s)
+  | Mul :: r, a :: b :: s -> mm r ((a * b) :: s)
+  | Pop :: r, _ :: s -> mm r s
+  | Jmp n :: r, _ when n < 0 -> mm r []
+  | Jmp n :: r, s -> mm r (n :: s)
+  | _ :: r, s -> mm r (0 :: s)
+let () = print_endline (String.concat "," (List.map string_of_int
+  (mm [Push 2; Push 3; Add; Push 4; Mul; Jmp 1; Pop; Add; Halt; Jmp (-1); Push 5] [])))
+let () = print_endline (String.concat "," (List.map string_of_int (mm [Push 2; Add; Pop; Mul; Halt] [])))
+
+(* Match_failure iç içe *)
+let mf x = match x with L (Push n) -> n | L Pop -> 1 | L Add -> 2 | O (L Pop) -> 3 | N -> 4
+let () = print_endline (string_of_int (mf (L (Push 5)) + mf (L Add) + mf (O (L Pop)) + mf N))
+let () = try print_endline (string_of_int (mf (L Mul))) with Match_failure m -> print_endline ("mf1: " ^ m)
+let () = try print_endline (string_of_int (mf (O N))) with Match_failure m -> print_endline ("mf2: " ^ m)
+let () = try print_endline (string_of_int (mf (M (Pop, 0)))) with Match_failure m -> print_endline ("mf3: " ^ m)
+
+(* try: iç içe istisna desenleri *)
+exception A of i
+exception B of i * int
+exception Cc of int
+let ex n =
+  try (match n with 0 -> raise (A (Push 3)) | 1 -> raise (A Pop) | 2 -> raise (B (Add, 4)) | 3 -> raise (Cc 5) | 4 -> raise (A Halt) | _ -> n)
+  with
+  | A (Push k) when k > 5 -> -1
+  | A (Push k) -> k
+  | A Pop -> 20
+  | B (Add, k) -> k * 2
+  | B (_, k) -> k
+  | Cc k -> k + 100
+let () = List.iter (fun n -> print_endline (try string_of_int (ex n) with A _ -> "A?" | Failure m -> "F" ^ m)) [0; 1; 2; 3; 4; 5]

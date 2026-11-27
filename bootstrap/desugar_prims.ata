@@ -1,0 +1,3 @@
+(* Yerleşik işlev tablosu (ad, arite), desugar yuva sırasıyla: bootstrap/prims.ata'dan türetilir (önkoşul: prims.ata önce gelir). *)
+
+let ds_prim_table = List.map (fun (n, _, ar) -> (n, ar)) prims

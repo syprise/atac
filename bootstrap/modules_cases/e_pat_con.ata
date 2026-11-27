@@ -1,0 +1,2 @@
+module M = struct type t = A end
+let f = function M.B -> 1 | _ -> 2

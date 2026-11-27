@@ -1,0 +1,2 @@
+module M = struct type t = { mutable a : int } end
+let f = M.y1.M.b

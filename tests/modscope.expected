@@ -1,0 +1,7 @@
+Uyarı (satır 20, sütun 9): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: Yellow
+  let g = function C.Blue -> 1
+          ^
+Uyarı (satır 21, sütun 11): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: Green
+  let h c = match c with Red -> 0
+            ^
+167

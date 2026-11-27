@@ -1,0 +1,83 @@
+(* Paket istisnaları try dışında da desende: match kolu, iç içe, demet, |, as, koruma ve kol düşmesi *)
+module type S = sig
+  exception E of int
+  exception Z
+  exception P of int * string
+  val v : int
+end
+module M = struct
+  exception E of int
+  exception Z
+  exception P of int * string
+  let v = 1
+end
+module N = struct
+  exception E of int
+  exception Z
+  exception P of int * string
+  let v = 2
+end
+let run (m : (module S)) (n : (module S)) =
+  let module X = (val m : S) in
+  let module Y = (val n : S) in
+  (* match, exn tipli değer üzerinde *)
+  let name ev =
+    match ev with
+    | X.E k when k > 100 -> "X.E büyük " ^ string_of_int k
+    | X.E k -> "X.E " ^ string_of_int k
+    | Y.E k -> "Y.E " ^ string_of_int k
+    | X.Z -> "X.Z"
+    | Y.Z | Not_found -> "Y.Z ya da Not_found"
+    | X.P (a, s) | Y.P (a, s) -> "P " ^ string_of_int a ^ s
+    | Failure s -> "Failure " ^ s
+    | _ -> "başka"
+  in
+  List.iter (fun ev -> print_endline (name ev))
+    [ X.E 5; X.E 500; Y.E 7; X.Z; Y.Z; Not_found; X.P (1, "a"); Y.P (2, "b"); Failure "f"; Invalid_argument "i" ];
+  (* iç içe: option, demet, liste, kayıt benzeri *)
+  let opt o =
+    match o with
+    | Some (X.E k) -> "Some X.E " ^ string_of_int k
+    | Some (Y.E k) when k > 0 -> "Some Y.E pozitif"
+    | Some X.Z -> "Some X.Z"
+    | Some _ -> "Some başka"
+    | None -> "None"
+  in
+  List.iter (fun o -> print_endline (opt o)) [ Some (X.E 1); Some (Y.E 2); Some (Y.E (-2)); Some X.Z; Some Not_found; None ];
+  let pair p =
+    match p with
+    | (X.E a, Y.E b) -> "ikisi " ^ string_of_int (a + b)
+    | (X.E a, _) -> "ilk " ^ string_of_int a
+    | (_, Y.E b) -> "ikinci " ^ string_of_int b
+    | (_, _) -> "hiçbiri"
+  in
+  List.iter (fun p -> print_endline (pair p)) [ (X.E 1, Y.E 2); (X.E 3, Not_found); (Not_found, Y.E 4); (Not_found, Not_found) ];
+  (* as ve iç içe paket istisnası: Some (X.P (n, _) as e) *)
+  let asp o =
+    match o with
+    | Some (X.P (n, _) as e) -> (n, (match e with X.P (_, s) -> s | _ -> "?"))
+    | Some _ | None -> (0, "-")
+  in
+  let (n1, s1) = asp (Some (X.P (9, "dokuz"))) in
+  print_endline (string_of_int n1 ^ s1);
+  (* try ile or ve iç içe karışık *)
+  let t f =
+    try f (); "normal" with
+    | X.E _ | Y.E _ -> "E"
+    | Failure s | Invalid_argument s -> "mesaj " ^ s
+    | X.Z -> "Z"
+  in
+  List.iter (fun f -> print_endline (t f))
+    [ (fun () -> ()); (fun () -> raise (X.E 1)); (fun () -> raise (Y.E 1)); (fun () -> failwith "u"); (fun () -> raise X.Z) ];
+  (* korumasız kol düşmesi: koruma başarısızsa sonraki kola geçilir *)
+  let fall ev =
+    match ev with
+    | X.E k when k = 1 -> "bir"
+    | X.E k when k = 2 -> "iki"
+    | X.E _ -> "diğer"
+    | _ -> "E değil"
+  in
+  List.iter (fun ev -> print_endline (fall ev)) [ X.E 1; X.E 2; X.E 3; Y.E 1 ]
+let () = run (module M : S) (module N : S)
+(* kimlik: aynı paketin iki açılışı özdeş, farklı modüller ayrı *)
+let () = run (module M : S) (module M : S)

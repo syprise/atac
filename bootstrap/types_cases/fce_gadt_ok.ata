@@ -1,0 +1,6 @@
+type showable = Show : 'a * ('a -> string) -> showable
+let f (Show (x, s)) = s x
+let g a = match a with Show (x, s) -> String.length (s x)
+let h l = List.map (fun (Show (x, s)) -> s x) l
+type _ t = I : int -> int t | B : bool -> bool t
+let ev : type a. a t -> a = fun e -> match e with I n -> n | B b -> b

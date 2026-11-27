@@ -1,0 +1,23 @@
+type t = A | B of int | C of int * int | D of string | E | F of t | G | H
+type r = { x : int; y : string; z : int * int }
+let f1 v = match v with A -> 0 | B n -> n | C (a, b) -> a + b | D s -> String.length s | E -> 5 | F _ -> 6 | G -> 7 | H -> 8
+let f2 v = match v with B n when n > 3 -> n | B _ -> 0 | _ -> 1
+let f3 v = match v with A -> 1 | B n -> n | F (B n) -> n + 1 | F (F x) -> 2 | _ -> 9
+let f4 (a, (b, c), _) = a + b + c
+let f5 s = match s with "a" -> 1 | "bb" -> 2 | _ -> 3
+let f6 c = match c with 'a'..'z' -> 1 | '0' -> 2 | _ -> 3
+let f7 b = match b with true -> 1 | false -> 0
+let f8 n = match n with 0 -> 0 | 1 -> 1 | 5 -> 5 | m -> m
+let f9 v = match v with A | E | G -> 1 | B n | F (B n) -> n | _ -> 0
+let f10 v = match v with (A | B _) as w -> w | w -> F w
+let f11 r = match r with { x = 0; y; _ } -> y | { x; z = (a, b); _ } -> string_of_int (x + a + b)
+let f12 () = match () with () -> 1
+let f13 v = match v with C (1, b) | C (b, 1) -> b | C (a, (_)) -> a | _ -> 0
+let f14 v = match v with D "x" -> 1 | D _ -> 2 | B 3 -> 3 | _ -> 4
+let f15 o = match o with Some (Some x) -> x | Some None -> 1 | None -> 2
+let f16 l = match l with [] -> 0 | [x] -> x | x :: y :: _ -> x + y
+let f17 (x, y) = match (x, y) with (A, _) -> 1 | (_, A) -> 2 | (B a, B b) -> a + b | _ -> 3
+let f18 v = match v with A | B _ | C _ | D _ -> 1 | E | F _ | G | H -> 2
+let f19 v = match v with H -> 1 | G -> 2 | _ -> 3
+let f20 = function A -> 1 | B n when n > 0 && n < 10 -> n | B _ -> 2
+let () = print_int (f1 A + f2 (B 5) + f4 (1, (2, 3), 4))

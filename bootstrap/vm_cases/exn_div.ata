@@ -1,0 +1,3 @@
+let () = print_endline "bir"
+let _ = 10 / 0
+let () = print_endline "iki"

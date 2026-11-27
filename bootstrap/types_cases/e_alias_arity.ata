@@ -1,0 +1,2 @@
+type 'a pair = 'a * 'a
+let f (x : pair) = x

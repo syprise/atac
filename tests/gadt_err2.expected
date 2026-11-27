@@ -1,0 +1,3 @@
+Tip hatası (satır 7, sütun 15): Bu ifadenin tipi `int` ama `a` bekleniyordu
+    | Bool b -> 5
+                ^

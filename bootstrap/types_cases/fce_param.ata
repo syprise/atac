@@ -1,0 +1,2 @@
+module type S = sig type t val v : t end
+let leak (module X : S) = X.v

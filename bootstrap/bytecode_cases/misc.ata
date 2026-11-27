@@ -1,0 +1,32 @@
+exception Boom of int
+exception Other
+type r = { mutable a : int; b : string; c : int }
+let t1 x = try if x > 0 then raise (Boom x) else x with Boom n -> n | Other -> 0
+let t2 x = try x + 1 with _ -> 0
+let t3 x = (try raise Other with Other -> 1 | Boom n when n > 2 -> n) + x
+let t4 x = try (try raise (Boom x) with Other -> 0) with Boom n -> n + 1
+let t5 x = try x with Boom (1 | 2) -> 3 | Boom n -> n
+let r1 = { a = 1; b = "x"; c = 3 }
+let r2 = { r1 with a = 2; c = 5 }
+let r3 x = { r1 with b = x }
+let r4 r = r.a <- r.a + 1; r.a
+let r5 r = (r.a, r.b, r.c)
+let i1 a b = if a < b then 1 else 2
+let i2 a b = if a <= b && a >= 3 || a <> b then 1 else 2
+let i3 a = if a > 2 then a - 1 else a * 2
+let i4 a b = if a = b then 1 else if a > 5 then 2 else 3
+let i5 a b = (a < b) = (b > a)
+let i6 a = let x = a + 1 in let y = x * 2 in if x < y then x else y
+let i7 f a = if f a then a + 1 else a - 1
+let i8 a b c = (a + b) * (b - c) < (a * c)
+let s1 x = print_int x; x + 1
+let s2 x = let _ = s1 x in s1 (x + 1)
+let u = 1.5
+let ch = 'x'
+let str = "hola \"q\"\n"
+let tup = (1, "a", 2.5, 'c', true, ())
+let l = [1; 2; 3]
+let opt = Some (Some 3)
+let fl a = a +. 1.5
+let sq x = let (a, b) = x in a + b
+let () = print_int (t1 3 + r4 r1 + i1 1 2)

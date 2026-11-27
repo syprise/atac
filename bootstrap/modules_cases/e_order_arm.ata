@@ -1,0 +1,2 @@
+module M = struct type t = A end
+let f = match 1 with M.B when M.y1 -> M.y2 | _ -> 1

@@ -1,0 +1,2 @@
+module M = struct let a = 1 end
+let f = M.x1 M.x2

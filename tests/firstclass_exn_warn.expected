@@ -1,0 +1,4 @@
+Uyarı (satır 6, sütun 3): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
+    match ev with
+    ^
+Çalışma zamanı hatası: Match_failure: hiçbir desen eşleşmedi

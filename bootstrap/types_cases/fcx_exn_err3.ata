@@ -1,0 +1,4 @@
+(* imzadaki istisna modülde yok *)
+module type S = sig exception E of int val v : int end
+module M = struct let v = 1 end
+let _ = (module M : S)

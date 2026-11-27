@@ -1,0 +1,299 @@
+# Atac (OCaml)
+
+OCaml'dan esinlenmiş küçük bir fonksiyonel dil; **OCaml ile yazılmıştır** (saf OCaml + dune, `unix` dışında bağımlılık yok).
+`prototype-rust/` altındaki Rust prototipinin portudur; iki gerçekleme 38 vakalık bir karşılaştırma testinde birebir aynı çıktıyı verir.
+
+```sh
+dune build
+dune exec atac -- dosya.ata        # dosya çalıştır
+dune exec atac -- -v dosya.ata     # her tanım için `val x : tip = değer` yaz
+dune exec atac -- -k dosya.ata     # her tanımın çekirdek (kernel) karşılığını da yazdır
+dune exec atac -- -b dosya.ata     # her tanımın bayt kodunu da yazdır (disassembly)
+dune exec atac -- --interp dosya.ata  # bayt kodu VM'i yerine ağaç yorumlayıcıyı kullan
+dune exec atac                      # REPL (girdiyi ;; ile bitirin)
+sh tests/run.sh                     # uçtan uca testler
+dune utop src                       # kütüphaneyi utop içinde yükle (Atac.Parser, Atac.Types, ...)
+```
+
+OCaml 4.14 ile de derlenir. Varsayılan yürütücü bayt kodu VM'idir; Atac çağrıları OCaml yığınını kullanmadığından milyonlarca derinlikte özyineleme çalışır (sınır: 16M yığın yuvası, aşılırsa `Stack_overflow` hatası). `--interp` ağaç yorumlayıcıyı seçer (derin özyinelemede OCaml yığınına bağlıdır).
+OCaml 5.x'te yığın dinamiktir (varsayılan 1 GB sınır).
+
+## Yapı
+| Dosya | Görevi |
+|---|---|
+| `src/syntax.ml` | AST, konum, sembol internleme, hata istisnaları |
+| `src/lexer.ml` | sözcük çözümleyici (iç içe yorumlar, `List.map` gibi niteli isimler) |
+| `src/parser.ml` | elle yazılmış özyinelemeli iniş ayrıştırıcısı, işleç öncelikleri |
+| `src/types.ml` | Hindley-Milner çıkarımı: seviye tabanlı genelleme, value restriction, `'_a` zayıf tipler |
+| `src/exhaust.ml` | kapsamlılık ve gereksiz-kol analizi (Maranget) |
+| `src/modules.ml` | **modül sistemi**: `module`/`struct`/`sig`/`open`/functor'ları tip denetiminden önce düz, nitelikli isimlere (`M.f`) açar |
+| `src/kernel.ml` | **çekirdek dil**: değerler + çözümlenmiş IR (de Bruijn yerelleri, global yuvalar, `KPrim1/2`), yazdırıcı |
+| `src/desugar.ml` | yüzey AST → çekirdek: isim çözümü, desen yuvaları, `let`/`fun` desenlerinin indirgenmesi |
+| `src/eval.ml` | yerleşikler ve çekirdek yorumlayıcısı; kuyruk çağrıları OCaml'ın kendi TCO'suna dayanır |
+| `src/prelude.ata` | standart kütüphane, Atac ile yazılmış; derlemede `Prelude_src` olarak gömülür |
+| `bin/main.ml` | CLI, REPL, hata raporlama |
+
+## Çekirdek (kernel)
+Boru hattı: `parse → modüllerin açılması → tip çıkarımı → kapsamlılık → desugar → eval`.
+Çekirdekte bağlayıcılar yalnızca `KFun`, `KLet`, `KLetRec` ve `KMatch` kollarıdır; değişkenler isim değil
+indekstir (`#0` en içteki yerel, `@f` global). Desen değişkenleri yuvalara yazılır, or-desenleri aynı yuvaları paylaşır.
+`let rec` sağ tarafı fonksiyon olmak zorundadır (aksi halde "Derleme hatası"). `-k` bayrağı çekirdeği gösterir.
+Bu katman bayt kodu/yerel kod üretimi için hedef temsildir.
+
+## Modül sistemi — nasıl çalışıyor, sınırları
+Modüller yürütme sırasında yoktur: `modules.ml` her tanımı mutlak ada (`Shape.Util.double`) çevirir, `open`, `include` ve takma adları
+isim çözümü sırasında uygular. Functor uygulaması, gövdeyi parametre yerine argüman modülle yeni bir adın altında yeniden
+açar (üretken functor). İmzalı modül (`module M : S = ...`) **mühürlenir**: gövde gizli `M%impl` altına açılır; dışarıya
+yalnızca imzadakiler çıkar:
+- `type t` (soyut) dışarıda yeni, opak bir tiptir: gerçekleştirme (`type t = int list`) tip denetiminde de görünmez, iki farklı modülün `t`'si birbirine karışmaz.
+- `val f : T` için `M.f`, imza tipiyle bağlanır; imzadaki tip değişkenleri katıdır — modül imzadan *daha özel* bir tip veriyorsa (`id : int -> int` ama imza `'a -> 'a`) hata verir.
+- `S with type t = ...` desteklenir (soyut tipi somutlaştırır); `include` hem modülde hem imzada çalışır.
+Bilinen sınırlar:
+- Functor gövdesi **uygulandığında** tip denetiminden geçer, tanımlandığında değil.
+- Functor argümanı bir modül yolu ya da satır içi modül ifadesi olabilir: `F(M)`, `F(struct type t = int let compare = ... end)`,
+  `F((struct ... end : S))`. Satır içi argüman `Uygulama%argN` adı altında önce elabore edilir, parametre imzasına karşı denetlenir.
+- **Birinci sınıf modüller** (yalnızca elaborasyonda, tip denetleyici/VM'e yeni düğüm yok; tip denetleyicide yalnızca aşağıdaki kaçış denetimi ve çok biçimli `val` genelleştirmesi var):
+  `(module M : S)` paketler, `(module S)` paket tipidir, `let module X = (val e : S) in ...` açar; üst düzeyde `module X = (val e : S)` yalnızca imzada soyut tip yoksa çalışır.
+  Paket, imzanın `val`larını tutan tek yapıcılı bir GADT'dir (`%Pkg.S`); soyut tipler **varoluşsal** olur ve her açılışta yeni bir
+  katı tip (`varoluşsal#N`) alır, yani iki paketin `t`'si karışmaz.
+  - `with type`: `(module S with type t = int)` hem paket tipinde hem paketlemede (`(module M : S with type t = int)`) hem açmada (`(val e : S with type ...)`) çalışır;
+    `with type 'a t = 'a list` ve `and type` de olur. Kısıtlı/kısıtsız paket tipleri **farklı** tiplerdir; kısıtlanan tip somut kalır (soyut değil), bu yüzden
+    üst düzeyde `module X = (val e : S with type t = int)` de açılabilir. Paketlenen modülün tipi kısıta uymuyorsa paketleme konumunda net bir tip hatası verilir.
+  - Çok biçimli `val`: `val map : ('a -> 'b) -> 'a list -> 'b list` imzada olabilir. Paketleme sırasında modülün `val`ının imzadan *daha özel* olmadığı denetlenir;
+    açıldığında paket yapıcısındaki bu değişkenler `poli#N` katı tipleri olur ve desen değişkenlerinde şemaya genelleştirilir (her kullanımda yeniden örneklenir).
+    Üst düzey `module X = (val ...)` için de şemalı kalır (paketten değer çıkarma saf izdüşüm sayılır).
+  - Parametreli **takma ad** tipleri (`type 'a t = 'a list`, `with type 'a t = ...`) olur. Parametreli **soyut** tip (`type 'a t`) `%app` kodlamasıyla desteklenir (aşağıya bakın).
+  - İmzasız `(val e)`: paket tipi yalnızca *yazımdan* çıkarılır (tip denetimi elaborasyondan sonra gelir): `e` bir `(module M : S)`, bir `(e : (module S))` ya da paket tipi yazılmış
+    bir değişken (`fun (m : (module S)) ->`, `let m = (module M : S) in`, `let p : (module S) = ...` üst düzeyi) ise. Gölgelenen değişkenin tipi artık bilinmez; bilinmiyorsa
+    "paket tipi bilinmiyor; `(val e : S)` yazın" hatası verilir (örn. `match` kolundan gelen değişken, işlev sonucu).
+  - Paket deseni: `fun (module M : S) -> ...`, `let f (module M : S) n = ...`, `let (module M : S) = e in ...` (çok parametreli de olur; `with type` de yazılabilir).
+    Ayrıştırıcı bunları `fun $m -> let module M = (val $m : S) in ...` olarak açar; `match`/demet içi gibi başka desen konumlarında "yalnızca parametre ya da let deseni" hatası verir.
+  - Yerel modül takma adı: `let module X = M in ...` (`M` bir modül yolu, `M.N` de olabilir; kapsamı `in` gövdesidir). Functor uygulaması/`struct` burada yok.
+  - Aynı adlı imzalar karışmaz: paket tipi önbelleği imza *bildirimine* (sıra numarası) ve çözümlenmiş `with type` kısıtlarına göre anahtarlanır; ikinci bir farklı `S`
+    `(module S%N)` adıyla ayrı bir tip olur.
+  - **Kaçış denetimi:** açılan bir varoluşsal tip (paketin soyut tipi, genel GADT varoluşsalları da) açıldığı kapsamın (kol, işlev, `let` gövdesi) sonuç tipinde ya da
+    çevredeki değişkenlerin tipinde geçerse "Varoluşsal tip ... açıldığı kapsamdan kaçıyor" hatası verilir. Bilinen sınır: üst düzey desen bağlamasında
+    (`let (Any (x, _)) = ...`) denetlenmez.
+  - **İstisnalar:** imzada `exception E of int` / `exception Z` olabilir. İstisna kimliği (üretken) paketlenen modülde kalır; pakete her istisna için bir
+    yapıcı-işlev (`E%mk : int -> exn`, argümansızsa `E%mk0 : exn`) ve eşleştirici (`E%mt : exn -> int %opt`) çifti konur (`%opt`/`%Some`/`%None`, `%unit`/`%U` kullanıcıca
+    yazılamayan, gölgelenemeyen `option`/`unit` benzerleridir). Açılan modülde `X.E 3` ifade olarak `E%mk` değişkenine çevrilir.
+    **Desen olarak** `try ... with`, `match` ve `function` kollarında *her yerde* olabilir: `match ev with X.E n -> ... | _ -> ...` (exn tipli değer üzerinde),
+    iç içe (`Some (X.E n)`, `(X.E a, Y.E b)`, `X.P (n, _) as e`), `|` içinde (`X.E _ | Y.E _`, `Failure s | X.E _ as ...`) ve `when` korumalarıyla.
+    Açılım: kol desenindeki her paket istisnası taze bir değişkenle (`%exN`) değiştirilir; kolun koruması `match E%mt %exN with %Some alt_desen -> <kullanıcı koruması> | _ -> false`,
+    gövdesi `match E%mt %exN with %Some alt_desen -> <gövde> | _ -> <hiç çalışmaz>` olur (iç içe paket istisnaları iç içe `match`lerle). Koruma başarısızsa sonraki kola düşülür; alt desen
+    bağlamaları korumada ve gövdede görünür. Paket istisnası içeren `|` desenleri alternatiflerine açılır (her biri ayrı kol, gövde kopyalanır; sıra korunur, bu yüzden çok sayıda
+    iç içe `|` kol sayısını çarpar). `try` kolunda eşleşmeyen istisna yeniden fırlatılır; `match`te joker yoksa olağan kapsamlılık uyarısı (paket kolları korumalı sayılır) ve `Match_failure` olur.
+    `fun`/`let` desenlerinde (çürütülebilir oldukları için) paket istisnası "yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir" hatası verir;
+    argüman sayısı uyuşmazsa net hata verilir. Aynı paketin iki açılışı aynı kimliği paylaşır; farklı modüllerin aynı adlı istisnaları karışmaz. Üst düzey `module X = (val ...)` ile de olur.
+    **Yük tipi denetimi:** yükü soyut tip içeren (ya da parametreli soyut tipli pakette) istisnalarda, paketlenirken modülün istisnasının yükü, imzadaki yük tipinin modülün kendi
+    tipleriyle yazılmışına eşit olmalıdır (`exception Wrong of t` için `M.Wrong : M.t -> exn`); mühürlü modülde (`M : S`) istisna yükü gerçekleştirme tipiyle sızdığından denetim gerçekleştirme
+    tipine karşı yapılır. Yanlış yük tipi paketleme konumunda tip hatası verir. Değerlerin kendisi tipe `Obj.magic` ile sokulur (`%magic`; soyut tip varoluşsal olduğundan), denetim bu yüzden ayrı yapılır.
+    **Gölgeleme:** üretilen kod `Some`/`None`/`option`/`unit`/`raise` adlarını kullanmaz (yukarıdaki `%` adları ve sonsuz-döngü ifadesi); `Obj.magic` ilk (prelude) programda `%magic`e bağlanır.
+    Kullanıcı `Some`/`None`/`option`/`unit`/`raise`/`Obj`u gölgelese de paketler bozulmaz (`tests/firstclass_shadow.ata`). Bilinen sınır: yerleşik `exn` tip adı (`type exn = int`)
+    gölgelenirse paketli istisnalar tip denetimini geçemez (`tests/firstclass_shadow_exn.ata`; tip adı AST'de başka türlü yazılamaz).
+  - **Alt modüller:** imzada `module Sub : sig ... end` ya da `module Sub : S2` (iç içe de) olabilir. Alt modülün `val`ları, istisnaları, soyut ve takma ad tipleri düzleştirilerek paketin
+    parçası olur (`Sub.f`), açılışta `X.Sub.f` / `X.Sub.Inner.g` ile erişilir; alt modüldeki soyut tipler varoluşsaldır (iki paketin `Sub.t`'si karışmaz) ve alt modülün yalın `t` adı yalnızca
+    kendi kapsamında geçerlidir. Paketlenen modülde alt modül yoksa ya da `val` tipi uymuyorsa paketleme konumunda hata verilir. Alt modülde soyut tip varsa üst düzey `module X = (val ...)` açılamaz
+    (`let module` ile açılır). `with type Sub.t = ...` (iç içe de: `with type Sub.Deep.d = ...`, `and type` ile karışık) paket tipinde, paketlemede ve açmada çalışır:
+    kısıt alt modülün imzasına uygulanır ve alt modül `%wN` adlı yeni bir modül tipine bağlanır (tanım ortamı korunur); kısıtlanan `Sub.t` somut kalır (üst düzey `module X = (val ...)` açılabilir),
+    adlandırılmış alt imzalar (`module Sub : SUB`) ve kullanım yerinde tanımlı tipler olur; imzada `Sub` ya da soyut `t` yoksa net hata verilir. Sınır: alt modül imzasında functor yok.
+  Kalan sınırlar: soyut parametreli tip yalnızca yukarıdaki `%app` biçimiyle; paketlenen modül bir yol olmalıdır;
+  `X.t` yalnızca takma ad tipleri için kullanılabilir; modül tipleri `N.S` gibi yolla adreslenemez.
+- `-v` çıktısında soyut tipli değerler gerçek değerleriyle (`= []`) yazılır; çalışma zamanında tip bilgisi yoktur.
+
+## Var olanlar
+- Tip çıkarımı, let-polimorfizmi, parametrik/özyinelemeli veri tipleri, tip takma adları
+- Pattern matching: iç içe, or-desenleri (`A | B`), `when` korumaları, liste/tuple desenleri
+- Kapsamlılık uyarıları (eksik durum örneğiyle) ve gereksiz kol uyarıları
+- İstisnalar: `exception E of t`, `raise`, `try ... with` (desenli, `when` korumalı); `Failure`, `Not_found`, `Invalid_argument`, `Division_by_zero` hazır; `failwith`/bölme hataları da yakalanabilir
+- Kayıtlar: `type p = { x : int; mutable y : int }` (parametrik de olur), `{ x = 1; y = 2 }`, `p.x`, `{ p with y = 3 }`, `p.y <- 5`, desenlerde `{ x; y = 0; _ }`, alan kısaltması (`{ x; y }`)
+- Modüller: `module M = struct ... end` (iç içe), `open M`, `let open M in e`, takma ad (`module L = List`),
+  modül tipleri (`module type S = sig val ... type t exception E end`) ve imza kısıtlaması (`module M : S = ...`),
+  functor'lar (`module F (X : S) = struct ... end`, `module N = F(M)`). `List` ve `Option` artık gerçek modüllerdir.
+- `char` (Unicode kod noktası): `'a'`, `'\n'`, `'ğ'`, desenlerde de; `Char.code`, `Char.chr`, `Char.to_string`, `String.get`, `String.make`, `print_char`
+- `char` aralık desenleri: `'a'..'z'`
+- Float üstel gösterim: `1e3`, `2.5E-4`
+- `let rec ... and ...`, closure'lar, currying, `ref`, `;` dizilimi, `|>`, `@`
+
+## GADT'ler
+```ocaml
+type _ expr =
+  | Int : int -> int expr
+  | Add : int expr * int expr -> int expr
+  | If : bool expr * 'a expr * 'a expr -> 'a expr
+  | Pair : 'a expr * 'b expr -> ('a * 'b) expr
+
+let rec eval : type a. a expr -> a = function
+  | Int n -> n
+  | Add (x, y) -> eval x + eval y
+  | If (c, t, e) -> if eval c then eval t else eval e
+  | Pair (x, y) -> (eval x, eval y)
+```
+- Bildirim: `type _ t = C : arg -> sonuç t | ...` (`_` ya da `'a` parametreleri). Yapıcı, tipinin herhangi bir örneğini döndürebilir.
+- `let [rec] f : type a b. T = ...` yerel soyut tipler (katı/skolem) tanıtır ve `f`'yi çok biçimli özyinelemeli yapar; GADT kullanan
+  fonksiyonların bu açık anotasyona ihtiyacı vardır (çıkarım yok), beklenen tip `fun`/`match`/`let`/`if` içine aşağı taşınır.
+- Bir GADT yapıcısıyla eşleşen kolda, soyut tip ile yapıcının sonuç tipi arasındaki fark **yerel bir tip eşitliği** olarak
+  yalnızca o kol boyunca geçerlidir (`a = int` gibi). Örnekler: tipli değerlendirici, `('a, 'b) eq` kanıtı (`Refl`), uzunluk indeksli vektör (`vhead Nil` tip hatasıdır).
+- Sınırlar: farklı indeksli yapıcılar `|` ile birleştirilemez (OCaml'daki gibi); GADT eşleştirmeleri için kapsam (exhaustiveness) uyarısı verilmez;
+  varoluşsal tip değişkenleri katı değil esnek tip değişkenidir (bazı güvensiz programlar, ör. varoluşsal tipin kaçması, kabul edilebilir);
+  `type a.` yalnızca parametresiz `let`/`let rec` bağlamalarında.
+
+## Bayt kodu derleyicisi ve VM
+Boru hattı: `... → Desugar (Kernel) → Bytecode.comp → Vm.run_code`.
+- `src/bytecode.ml`: Kernel → yığın makinesi komutları. Fonksiyonlar ayrı kod birimleridir; kapanışlar **düz** (flat) yapılır
+  (serbest değişkenler yaratım anında diziye kopyalanır, `free_locals` ile bulunur). Yerel değişken yuvaları derleme zamanında
+  yığın derinliğinden hesaplanır. Kuyruk konumundaki çağrılar `ITailCall`/`ITailCallO` olur (çerçeve yeniden kullanılır).
+  Tamsayı aritmetiği/karşılaştırması ve `if` koşulları operandları yığına itmeden okuyan kaynaşık komutlara (`IArithO`, `IJmpCmpO`, `ICallO`) çevrilir.
+- `src/vm.ml`: değer yığını + çerçeve yığını + işleyici (try) listesi. İstisnalar (`Atac_raise` ve yerleşik `Runtime_error`'lar)
+  işleyici listesinden yakalanır; eşleşme olmazsa özgün istisna yeniden fırlatılır.
+- Desenler **Maranget karar ağacı** olarak derlenir (`src/bytecode.ml` `simplify`, `pick_col`, `spec_rows`, `node`, `leaf`; `bootstrap/bytecode.ata` `bg_*`); yeni komut yoktur.
+  Desen matrisinin sütunları *konum*lardır (kök yuva + yapıcı argümanı / demet bileşeni / kayıt alanı adımları), satırlar kollardır.
+  Her düğümde: (1) `simplify` başlardaki değişken/`as`/`_`/birimi soyar (bağlamalar satıra yazılır), or-desenlerini satır çoğaltarak açar, demet/kayıt sütunlarını alt sütunlara
+  açar ve tümü joker sütunları atar; (2) ilk satır tümüyle jokerse **yaprak**: bağlamalar kol yuvalarına yazılır (aynı ebeveynin demet/alan çocukları tek ebeveyn yüklemesini paylaşır),
+  varsa `when` koruması değerlendirilir, başarısızsa o kolun *tüm* satırları (or alternatifleri dahil) çıkarılıp kalan matris derlenir; satır kalmadıysa eşleşme hatası;
+  (3) değilse sütun seçilir (ilk satırın kuşkulu sütunları arasında en çok kuşkulu desen içeren, eşitlikte soldaki), sütundaki her baş (yapıcı etiketi ya da `int`/`string`/`char`/aralık/`bool` sabiti)
+  için uzmanlaşmış matris ve joker satırlardan oluşan varsayılan matris derlenir. >= 3 yapıcı etiketi (hepsi 0..255) varsa `ISwitch`, yoksa sınama zinciri (`IPTag`/`IPInt`/`IPStr`/`IPChar`/`IPCharRange`/`IPBool`).
+  Sütundaki başlar yalnızca aynı ya da ayrık olabilir; kesişen char aralıkları (`'a'..'f'` ile `'c'`) sütunu dilimlere böler (ilk dilim ağaç olur, kalan satırlar alt matrislerde yerinde kalır).
+  Kol değişkenleri tüm kollar için tek `IReserve` ile ayrılmış ortak yuvalardadır (`d_scr + j`; sonuçta `ISlide`). Yalnızca ileri atlama vardır (yerel kod ve Atac VM'i böyle ister): önce kuru bir geçiş
+  her kola kaç yaprağın ulaştığını sayar; tek yaprağa ulaşan kolun gövdesi o yaprakta satır içi derlenir, çok yaprağa ulaşanlarınki ağacın ardına konup ileri `IJmp` ile girilir.
+  Kapsam bilgisi (tipin kaç yapıcısı olduğu) bilinmediği için son etiket de sınanır; kapsamlı olmayan eşleşmede aynı `Match_failure`/yeniden fırlatma davranışı korunur.
+  Testler: `tests/decision_tree.ata`, `decision_tree2.ata`, `decision_tree3.ata` (+ `bootstrap/bytecode_cases/`).
+- **Demetsiz çoklu eşleme:** `match a, b with ...` (2..4 bileşenli demet scrutinee ve her kolun deseni aynı uzunlukta demet deseni ya da `_`;
+  `let (a, b) = (e1, e2)` ve `fun`/`let` indirgemeleri dahil) için ara demet ayrılmaz: bileşenler soldan sağa (mevcut `KTuple` sırası) ardışık
+  yığın yuvalarına değerlendirilir ve her bileşen karar ağacında ayrı bir kök sütundur (`when`, `as`, or-deseni, iç içe demet aynen). Kernel/dump biçimi ve
+  yeni komut yoktur; kapsamlı olmayan eşleşmede aynı `Match_failure` iletisi. Diğer durumlar (5+ bileşen, kolda değişken/`as` deseni ile tüm demet) tek değer üzerinde
+  demet sütunlarına açılarak derlenir. `src/bytecode.ml` `comp_multi`, `bootstrap/bytecode.ata` `bg_comp_multi`. Test: `tests/multi_match.ata` (+ `bootstrap/bytecode_cases/`).
+- Çok parametreli fonksiyonlar: iç içe `fun a -> fun b -> ...` (en çok 4) tek koda toplanır. Tüm argümanlarla yapılan çağrı
+  (`ICallN`, işlev basit bir operandsa) ara kapanış üretmez; kısmi uygulama, fazla argüman ve arity uyuşmazlığı sarmalayıcı
+  kodlar (`IPap`, `IEnterDirect`) ve yavaş yol (`apply_slow`) ile doğru çalışır.
+- Başarım (OCaml 4.14, sandbox): fib 32 ≈ 0,29 sn, 100M yinelemeli kuyruk döngüsü ≈ 3,1 sn (yorumlayıcı 4,5 sn),
+  desen ağırlıklı yapay yük yorumlayıcıyla başa baş. `main.ml` GC'yi büyük küçük-yığına ayarlar (VM yığın yazımlarının GC maliyetini düşürür).
+
+## Bootstrap (derleyiciyi Atac ile yazma)
+`bootstrap/` altında derleyicinin ön yüzü Atac ile yazılıyor; her adım OCaml sürümüyle **birebir aynı çıktıyı** vermek zorunda:
+- `lexer.ata` (+ `lex_main.ata`): lexer. `atac --tokens F` ile aynı token dökümü.
+- `ast.ata`, `parser.ata`, `astdump.ata` (+ `ast_main.ata`): AST tipleri ve özyinelemeli iniş ayrıştırıcısı (tip, desen, ifade, let,
+  tip bildirimi, modül/imza, program). `atac --ast F` ile aynı AST dökümü ve aynı sözdizimi hata mesajı/konumu.
+- `sh bootstrap/check.sh`: `tests/`, `examples/`, `src/prelude.ata`, bootstrap kaynaklarının kendisi ve `bootstrap/errors`,
+  `bootstrap/perrors` (50 sözdizimi hatası) dosyalarında iki dökümü karşılaştırır (`FLAGS=--interp` ile yorumlayıcıda).
+- Elaborasyon, tip denetleyici ve kapsamlılık denetimi de Atac'ta:
+  - `modules.ata` (+`modules_main.ata`): modül/functor/imza elaborasyonu; `atac --elab F` ile aynı (ad-mangling, hata mesajı ve konum dahil). `check_modules.sh`.
+  - `types.ata` (+`types_init.ata`, `types_main.ata`): HM çıkarımı, kayıt, istisna, GADT, `type a.`, modül mühürleme (`ICoerce`); `atac --types F` ile aynı
+    (tip değişkeni adları dahil). Yerleşik imzalar `types_builtins.ata` (kanonik `prims.ata`'dan Atac içinde türetilir), prelude (gömülü `prelude_str.ata`) çalışma anında Atac'ta
+    elabore edilip denetlenir. Modüllü dosyalar dahil. `check_types.sh`.
+  - `exhaust.ata` (+`exhaust_main.ata`): kapsamlılık/gereksiz kol uyarıları; `atac --exhaust F` ile aynı. Tablolar prelude dahil elabore edilmiş öğelerden kurulur
+    (modüller ve ad-mangling dahil). `check_exhaust.sh`.
+  - `kernel.ata`, `desugar.ata` (+`desugar_prims.ata` (`prims.ata`'dan türetilir), `desugar_main.ata`): Kernel IR ve yüzey AST → Kernel indirgemesi; `atac --desugar F` ile aynı döküm. `check_desugar.sh`.
+  - `bcode.ata`, `bytecode.ata` (+`bytecode_main.ata`): bayt kodu derleyicisi; `atac --bcdump F` ile aynı döküm (prelude + `;target` + hedef öğeler). `check_bytecode.sh`.
+  - `vm.ata`, `vm_prims.ata`, `vm_main.ata`: Atac'ta yazılmış VM; `--bcdump` çıktısını okuyup çalıştırır, çıktısı `atac --vm` ile aynı. `check_vm.sh`.
+    Bilinen sınırlar: çalışma zamanı hataları stdout'a yazılır (stderr ilkeli yok), yalnızca ileri atlamalar, kapsamlılık uyarısı üretmez.
+  - `atac_main.ata` + `build_atac.sh`: tüm hat tek programda, bellek içinde (kaynak → ayrıştırma/elab/tip/desugar → bayt kodu → VM); bcode değerleri s-ifade metnine çevrilmeden doğrudan VM'e verilir (öğe öğe, hata konumu aynı). `sh bootstrap/build_atac.sh /tmp/atac_tam.ata`;
+    `main.exe /tmp/atac_tam.ata dosya.ata [arg…]` dosyayı çalıştırır, `… --bcdump dosya.ata` dökümü verir. `check_atac.sh` OCaml çıktısıyla karşılaştırır.
+    **Kendi kendini çalıştırma:** `main.exe atac_tam.ata atac_tam.ata dosya.ata` (Atac, Atac'ı çalıştırır), üç katman da denendi; derleyicinin kendi bayt kodu
+    OCaml, 1. ve 2. katmanda bayt bayt aynı (sabit nokta). (Bunun için OCaml VM yığın sınırları yükseltildi, `String.to_list` yinelemeli yapıldı.)
+  - `emit_c.ata` (+`emit_c_main.ata`, `runtime_c_str.ata`): C arka ucu (bayt kodu -> C metni) Atac'ta; `atac_tam.ata --emit-c [--no-prune] dosya.ata`,
+    `main.exe --emit-c dosya.ata` ile **bayt bayt aynı** C metnini üretir (budama dahil). `runtime_c_str.ata`, `src/runtime_{a,b,c}.c` metinlerini Atac
+    dizgisi olarak gömer (`sh bootstrap/gen_runtime.sh` üretir; C çalışma zamanı değişince yeniden üretin). `ATAC_NO_PRUNE=1` yerine `--emit-c --no-prune` vardır.
+    `check_emitc.sh` (`SELF=1` ile gcc'li kendi kendini derleme dahil): iki C çıktısını `cmp` eder, birkaç dosyada Atac'ın C'sini gcc ile derleyip `--vm` ile karşılaştırır,
+    `atac_tam.ata`'yı kendisiyle derler (VM üzerinde ve gcc ile yerel; üçü de özdeş: sabit nokta).
+    Notlar: Atac'ta dizi/Hashtbl/Buffer yok; dizgi tabloları özet-trie, "Buffer" ters dizgi listesidir. OCaml'daki fiziksel kimlik (`==`) yerine kod birimleri ağaç
+    gezintisinde kimlik alır, `BUp n` çevreleyen kod yığınından çözülür; sabit/yapıcı numaralandırma sırası (OCaml'ın sağdan sola bağımsız değişken değerlendirmesi dahil) korunur.
+  - **Tek kaynak (OCaml'sız tablolar ve prelude).** `bootstrap/prims.ata` kanonik yerleşik tablodur: `let prims = [(ad, tip imzası, arite); ...]`, **sıra anlamlı**
+    (desugar yuva sırası). `types_builtins.ata` (`builtin_sigs`) ve `desugar_prims.ata` (`ds_prim_table`) yalnızca `List.map` ile bundan türetilen, elle yazılmış
+    küçük dosyalardır (üretici betik gerekmez; birleşik programlarda `prims.ata` onlardan önce gelir). Yeni yerleşik: `prims.ata`'ya (sona) ekleyin, `src/eval.ml`
+    `prim_defs`, `src/runtime_a.c` `PRIMS`, `vm_prims.ata` `vm_prim_table`, `emit_c.ata` `ec_prim_ids` aynı sırada/adla güncellenir; `sh bootstrap/check_prims.sh`
+    bunları denetler (`main.exe --prims` = OCaml tablosu dökümü: `ad<TAB>imza<TAB>arite`; ad+tip+arite+sıra, C X-tablosu, vm_prims, emit_c kimlikleri, nitelikli ad listeleri).
+    `src/prelude.ata` Atac dizgisi olarak `bootstrap/prelude_str.ata`'ya (`let prelude_src = ...`) gömülür: `sh bootstrap/gen_prelude.sh` (prelude değişince yeniden üretin;
+    `check_fresh.sh` her `check_*.sh` başında eskiliği denetler). Atac hattı (`atac_tam.ata`, `--build`, `--emit-c` ve `*_main.ata` sürücüleri) artık diskten prelude okumaz,
+    **herhangi bir dizinden çalışır** (örn. `cd /tmp; main.exe /tmp/atac_tam.ata prog.ata`). OCaml derleyicisi `src/prelude.ata`'yı kendi yöntemiyle (dune ile gömme) kullanır.
+    Bağımsız `bootstrap/*_main.ata` birleşimlerinde `prims.ata` (types/desugar için) ve `prelude_str.ata` ilgili dosyalardan önce eklenmelidir (bkz. `check_*.sh`, `build_atac.sh`).
+- Bilinen fark: hata mesajında `FLOAT`/`STR` tokenı gösterimi yaklaşıktır (`%g`/`%S` yerine basit biçim).
+- Bu iş için dile `as` deseni (`p as x`), `type a = ... and b = ...` (karşılıklı özyinelemeli tipler), `--tokens`/`--ast` bayrakları ve
+  `read_file`, `Sys.args`, `String.to_list`, `String.of_list`, `float_of_string` yerleşikleri eklendi.
+
+## Yerel kod (C arka ucu)
+`main.exe --emit-c FILE.ata > out.c` bayt kodunu (prelude + hedef öğeler; `--bcdump` ile aynı hat) tek dosyalık bir C programına çevirir;
+`gcc -O2 out.c -o prog -lm` ile derlenen program `main.exe --vm FILE.ata` ile **birebir aynı** stdout/stderr/çıkış kodunu verir
+(çalışma zamanı hata iletileri dahil; `Sys.args` = programa verilen argümanlar).
+- Tasarım (`src/emit_c.ml`, çalışma zamanı `src/runtime_{a,b,c}.c`, OCaml dizgisi olarak gömülür): her bayt kodu birimi bir C işlevidir;
+  komutlar C deyimlerine açılır (yığın derinliği derleme zamanında bilindiği için yuvalar sabit ofsettir). Bilinmeyen çağrı/kuyruk çağrısı/dönüş,
+  C yığınını kullanmayan açık çerçeve yığını üzerinde bir dağıtıcı döngüsüyle yapılır (kendine kuyruk/öz çağrılar doğrudan `goto`);
+  bu yüzden derin özyineleme (`tests/vm_deep.ata`) ve sonsuz özyinelemede `Stack_overflow` iletisi VM'deki gibidir. İstisnalar açık işleyici yığınıyla.
+- **Bilinen çağrılar (doğrudan C çağrısı).** Üst düzey `let rec f`/`let f = fun ...` bir global hücreye tek bir kapanışsız (yakalamasız) kod
+  birimi yazar; yayımcı bunu `known` tablosunda (global -> kod kimliği, parametre sayısı) tutar. `calln k (g G)` / `call (g G)` ile
+  doğru aritede yapılan tam uygulamalar (a) kendine kuyruk çağrısıysa argümanları `S(0..k-1)`'e taşıyıp `goto` (döngü), (b) başka bilinen
+  işleve kuyruk çağrısıysa kapanış/arite denetimsiz doğrudan dağıtıcı geçişi, (c) kuyruk olmayan çağrıysa **doğrudan C çağrısı** olur:
+  `PUSH_DFRAME` (yalnızca dönüş belirteci `DIRECT_CID` + `self`) ve `t = cX(0, fp+d, fsp, V_UNIT, dd+1)`. Kod işlevleri artık
+  `(entry, fp, fsp, self, dd)` parametrelidir (kayıtçıdan geçer; dağıtıcı `g_fp/g_fsp/g_self` genel değişkenlerinden besler);
+  `IRet`, dönüş belirteci `DIRECT_CID` ise genel değişkenlere yazmadan C `return` eder.
+  **Derinlik sayacı:** `dd` iç içe doğrudan çağrı sayısıdır; `ATAC_DD_MAX` (varsayılan 2000, `-DATAC_DD_MAX=n`) değerine ulaşınca çağrı
+  eskisi gibi açık çerçeve + dağıtıcıya geri düşer, böylece C yığını taşmaz (en kötü kod işlevi çerçevesi gcc -O2'de 150 B; büyük
+  işlevlerde birkaç yüz B; yani <= ~1-2 MB). Doğrudan çağrılan işlev kuyruk çağrısı/bilinmeyen çağrı yapınca `drive(t, L)` döngüsü
+  (dağıtıcının küçük kopyası) devralır ve `DIRECT_CID` dönüşünü görünce C çağırana döner. **İstisnalar:** işleyici kurulduğu `dd` düzeyini
+  saklar; `do_raise` bunu `g_unw`'ye yazar, `g_unw < L` gören daha derin `drive` döngüleri ve kod işlevleri C yığınını `return t` ile çözer,
+  düzeyi eşleşen döngü işleyiciye atlar (`tests/native_direct.ata`; `CFLAGS=-DATAC_DD_MAX=0/1/3` ile tüm test kümesi aynı çıktıyı verir).
+  `self` (kapanış ortamı) okumayan "yalın" kodlarda (çoğu üst düzey işlev) doğrudan çağrı `self`'i kaydetmez/geri yüklemez.
+- Ucuz kazanımlar: (1) tamsayı sabitiyle karşılaştırmada (`n < 2`, `i = 0`) tür gereği iki taraf da `int` olduğundan etiket denetimi ve
+  yavaş yol yoktur; (2) GC yoklaması yalnızca çağrı içeren kodların girişindedir (çağrısız "yaprak" kodlarda yok; her özyineleme/döngü
+  çevrimi bir çağrı komutundan geçtiğinden güvenlidir); kendine kuyruk çağrısı döngüsü ayırma ve başka çağrı yapmıyorsa geri kenarda yoklama da
+  yapılmaz (`B`), yoksa yalnızca yoklama yinelenir (`P`; yığın denetimi giriştedir, `E`).
+- Değer gösterimi: 63 bit tamsayı (OCaml ile aynı sarma), char/bool/unit/argümansız yapıcı kutusuz; diğerleri başlıklı nesneler.
+  GC: kopyalayan (Cheney), güvenli noktalar işlev girişleridir; kökler açık yığın, global tablo, çerçeve/işleyici yığınları.
+  Tüm yerleşikler (`Eval.prim_defs`, 50+) C'de yeniden yazıldı (UTF-8 dizgiler, OCaml `int_of_string`/`float_of_string` kuralları, `compare` anlamı, `%.15g/16g/17g` float biçimi).
+- Kullanım/doğrulama: `sh tests/check_native.sh` (`FILES="a.ata b.ata"` alt küme, `TMO=`, `CC=`, `CFLAGS=`): `tests/*.ata` ve `examples/*.ata` için
+  VM çıktısı (stdout+stderr birleşik, uyarı blokları süzülür) ve çıkış koduyla `cmp`. GC sınaması:
+  `CFLAGS="-O1 -w -DATAC_GC_STRESS -DATAC_GC_MIN=1 -DATAC_CHUNK_WORDS=64" sh tests/check_native.sh`;
+  doğrudan çağrı yolunu sınamak için ek olarak `-DATAC_DD_MAX=0` (hepsi dağıtıcıda), `1`, `3` ile de çalıştırın.
+- Hız (bu makine, `sh bench/run.sh`, en iyi 9 çalıştırma, `gcc -O2`; önce = bilinen çağrı iyileştirmesinden önceki yerel kod, VM = `main.exe --vm`):
+
+  | ölçüt | VM | yerel önce | yerel sonra |
+  |---|---|---|---|
+  | fib 35 (`bench/fib35.ata`) | 1,37 sn | 0,145 sn | **0,079 sn** |
+  | 100M yinelemeli kuyruk döngüsü (`bench/loop100m.ata`) | 3,6 sn | 0,83 sn | **0,034 sn** |
+  | 200k elemanlı üretme + `List.sort` + map/filter/fold (`bench/listsort.ata`) | 3,2 sn | 0,46 sn | 0,42 sn |
+  | `tests/vm_deep.ata` (1M derin özyineleme + Stack_overflow) | 10,5 sn (eski ölçüm) | 0,57 sn | 0,56 sn |
+
+  Demetsiz çoklu eşleme sonrası (aynı makine, yoğun/gürültülü; en iyi 6 çalıştırma): `bench/listsort.ata` yerelde 0,50 sn -> **0,45 sn**, VM'de ≈3,7 sn -> **≈3,1 sn** (kullanıcı CPU).
+  (`prelude` `merge`/`List.sort` yolundaki `match xs, ys with` artık demet ayırmıyor; statik `tuple 2` sayısı 18 -> 17, dinamik olarak merge başına 1 ayırma kalktı.)
+
+  Karar ağacı dağıtımı sonrası (`bench/match_bench.ata`: 8 yapıcılı ifade ağacı gezen `eval` + 16 işlem kodlu yığın makinesi döngüsü `match code, st with`; aynı makine, gürültülü, en iyi 5 çalıştırma):
+  VM 5,1 sn -> **3,0 sn**, yerel kod 0,244 sn -> **0,228 sn** (gcc zaten ucuz etiket zincirini iyi dallandırır; kazanç VM'de belirgin, yerelde küçük). Kazanç esas olarak
+  `Push n :: r` gibi iç içe desenlerde (liste + komut etiketi iki düzey) ve etiket sınamasının atlanmasındandır.
+
+  Kazanç bilinen işlev çağrılarında ve kendine kuyruk döngülerinde; `listsort` zamanı çoğunlukla bayt kodunun `match a, b with` için
+  ürettiği ara demetlerin ayrılmasında (12M demet) ve bilinmeyen (`cmp`) çağrılardadır; `vm_deep` derinliği `ATAC_DD_MAX`'ı aştığından
+  zaten dağıtıcı yolundadır (bellek bant genişliği sınırlı). Atac'ta yazılmış tam derleyici (`bootstrap/atac_tam.ata`, 5700 satır) yerel koda derlenip
+  `--bcdump`/çalıştırma çıktılarında OCaml sürümüyle özdeş sonuç verdi (gcc ≈ 60 sn); Atac'ın Atac'ı yerel çalıştırması da denendi.
+- Sınırlar: derleme zamanı uyarıları (`Uyarı (satır …)`) üretilen programda yoktur (VM'de derleme sırasında stderr'e yazılır); tip/sözdizimi hatası olan dosya
+  için üretilen program, hatadan önceki öğeleri çalıştırıp aynı iletiyi basar. Yığın sınırları VM ile aynıdır (2^27 değer, çerçeve sayısı 2^25;
+  sanal bellek `mmap` ile ayrılır, tüketilen kadarı fiziksel bellektir). GC yalnızca çağrı içeren işlevlerin girişinde (ve ayıran öz kuyruk döngülerinin geri kenarında) çalışır (tek çağrısız çok büyük ayırmalar arada bellek şişirebilir).
+  Çok büyük programlarda gcc süresi doğrusaldır ama uzundur (≈0,5 ms/satır C). Kullanılmayan prelude öğeleri ayıklanır (`ATAC_NO_PRUNE=1` ile kapanır).
+  `compare`/`=` çok derin iç içe değerlerde (ilk bileşen yönünde) C yığınında özyinelenir.
+
+- Paket imzalarında parametreli soyut tip (`type 'a t`, `type ('k,'v) t`): tip denetleyiciye yeni bir şey eklenmedi; yapıcı değişkeni `%app` zinciriyle
+  uygulanır (`'a t` = `%app (F, 'a)`, `F` açılışta katı tip olur), böylece farklı paketlerin `t`'leri karışmaz. Paketlerken modülün değerleri,
+  imza uyumu `check_sig` ile zaten denetlendiği için `Obj.magic` (kimlik işlevi) ile tipe sokulur. `Obj.magic : 'a -> 'b` bu yüzden yerleşiktir; kullanıcı kodunda güvensizdir.
+- Tek komutla Atac'tan yerel kod: `main.exe /tmp/atac_tam.ata --build prog dosya.ata` `prog.c` üretir ve `gcc` ile `prog` çalıştırılabilirini derler.
+  Bunun için yerleşik işlevlere `write_file : string -> string -> unit` ve `Sys.command : string -> int` eklendi (OCaml, VM, C çalışma zamanı).
+  `int_of_float` aralık dışı/nan değerlerde artık her mimaride `0` verir (önceden mimariye bağlıydı).
+
+## Bağımsız yerel `atac` (OCaml'sız çalışma)
+`sh bootstrap/build_native.sh [dizin]` Atac'ta yazılmış tüm hattı (ayrıştırma, modül, tip, exhaust, desugar, bayt kodu, VM, C üretimi, gömülü prelude)
+tek bir yerel çalıştırılabilir dosyaya (`dizin/atac`) çevirir. Aşama 0'da OCaml `main.exe` `atac_tam.ata`'yı C'ye çevirir (yalnızca ilk kurulum), sonrası OCaml'sız:
+`atac dosya.ata [arg…]`, `atac --emit-c d.ata`, `atac --build prog d.ata` (gcc ile), `atac --bcdump d.ata`. Aşama 2'de `atac` kendini yeniden derler
+(`atac --build atac2 atac_tam.ata`) ve üretilen C ilkiyle bayt bayt aynıdır (sabit nokta). `sh bootstrap/check_selfhost.sh` bağımsız `atac`'ı (`A=…/atac`) başka bir
+çalışma dizininden OCaml ile karşılaştırır (99 dosya özdeş). Kurulum yaklaşık 90 sn (gcc ağırlıklı).
+
+**OCaml'sız kurulum (tohum C):** `bootstrap/seed/atac_stage0.c.gz`, `atac_tam.ata`'nın C çıktısıdır (yaklaşık 0,35 MB sıkıştırılmış). OCaml yoksa ya da `SEED=1` verilirse
+`sh bootstrap/build_native.sh` bu tohumu kullanır; yalnızca `gcc`, `sh`, `gzip` ve `awk` gerekir. Aşama 2 (atac kendini derler, C aynı) tohumun güncelliğini de kanıtlar.
+Bağımsız `atac` (`atac dosya.ata`), OCaml sürümü gibi her öğeden önce kapsamlılık/gereksiz-kol **uyarılarını** da yazar (`atac_main.ata`, `exhaust.ata` artık `atac_tam.ata`'da).
+**Geliştirme döngüsü OCaml'sızdır:**
+- `NO_OCAML=1 sh bootstrap/check_all.sh` (OCaml/dune yoksa kendiliğinden): tohumdan yerel atac kurar + sabit nokta, `tests/*.expected`'i yerel atac ile doğrular (`tests/run_native.sh`),
+  `tests/*.ata` + `examples/*.ata`'yı yerel koda derleyip yerel atac'ın çıktısıyla karşılaştırır (`tests/check_native.sh`), yerleşik tabloları (`check_prims.sh`; OCaml tablosu karşılaştırması atlanır) ve tohum güncelliğini (`check_seed.sh`) denetler.
+- Bootstrap kaynakları ya da C çalışma zamanı değişince `NO_OCAML=1 sh bootstrap/update_seed.sh` tohumu eski tohumdan kurulan yerel atac ile yeniler (OCaml gerekmez; üretilen `atac_tam.ata` geçerliliği denetlenir, bozuk çıktı yazılmaz).
+- OCaml sürümü artık yalnızca *karşılaştırma kıyas noktasıdır*: `sh bootstrap/check_all.sh` (OCaml varken) aşama aşama (lexer, modül, tip, exhaust, desugar, bayt kodu, VM, uçtan uca, C) Atac'ın OCaml ile bayt bayt aynı çıktıyı verdiğini de doğrular.
+`sh bootstrap/check_all.sh` tüm kontrolleri sırayla ve ayrı geçici dizinlerle çalıştırıp özet tablo verir (`QUICK=1` hızlı küme).
+
+## Henüz olmayanlar (sıradaki adımlar)
+Paket istisnası desenlerinin `fun`/`let` desenlerinde kullanılması (çürütülebilir oldukları için reddedilir), yerleşik `exn` tip adının gölgelenmesine dayanıklılık, Yerleşik işlev tablolarının gövdeleri üç yerde elle eşzamanlı tutuluyor (OCaml `prim_defs`, C `PRIMS`/`runtime_*.c`, `vm_prims.ata`); adlar/arite/sıra `prims.ata`'dan `check_prims.sh` ile denetlenir. OCaml sürümü artık derleme/test/tohum yenileme için gerekmez; silinirse `prim_defs` kopyası ve `--prims` karşılaştırması da gider.
+Tamsayılar OCaml'ın 63 bitlik `int`'idir (Rust prototipinde 64 bit).

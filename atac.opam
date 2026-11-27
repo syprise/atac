@@ -1,0 +1,6 @@
+opam-version: "2.0"
+name: "atac"
+version: "0.1"
+synopsis: "Atac: OCaml'dan esinlenmiş küçük fonksiyonel dil"
+build: [["dune" "build" "-p" name "-j" jobs]]
+depends: ["ocaml" "dune"]

@@ -1,0 +1,10 @@
+module type S = sig type t val v : t end
+module F (X : sig val n : int end) = struct
+  module type S = sig val q : int end
+  module Impl = struct let q = X.n end
+  let p = (module Impl : S)
+end
+module F1 = F (struct let n = 1 end)
+module F2 = F (struct let n = 2 end)
+let a = F1.p
+let b = F2.p

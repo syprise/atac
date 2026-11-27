@@ -1,0 +1,43 @@
+(* soyut yükte sıkı denetim: doğru yük (mühürlü ve mühürsüz, alt modülde, parametreli soyut tipli paketle) geçer *)
+module type S = sig
+  type t
+  exception Wrong of t
+  module Sub : sig
+    type u
+    exception Bad of u * t
+    val mku : int -> u
+  end
+  val mk : int -> t
+  val show : t -> string
+end
+module Raw = struct
+  type t = int
+  exception Wrong of t
+  module Sub = struct
+    type u = string
+    exception Bad of u * t
+    let mku n = string_of_int n
+  end
+  let mk n = n
+  let show n = "r" ^ string_of_int n
+end
+module Sealed : S = struct
+  type t = int
+  exception Wrong of t
+  module Sub = struct
+    type u = string
+    exception Bad of u * t
+    let mku n = string_of_int n
+  end
+  let mk n = n
+  let show n = "s" ^ string_of_int n
+end
+let use (m : (module S)) =
+  let module X = (val m : S) in
+  try raise (X.Wrong (X.mk 3)) with
+  | X.Wrong w -> print_endline (X.show w)
+let use2 (m : (module S)) =
+  let module X = (val m : S) in
+  try raise (X.Sub.Bad (X.Sub.mku 4, X.mk 5)) with
+  | X.Sub.Bad (_, w) -> print_endline (X.show w)
+let () = List.iter (fun m -> use m; use2 m) [ (module Raw : S); (module Sealed : S) ]

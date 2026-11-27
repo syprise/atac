@@ -1,0 +1,161 @@
+(* Karar ağacı derlemesi: yapıcı etiketine göre ISwitch, sonraki uyumlu kola atlama, etiket sınaması atlama *)
+type e = Num of int | Add of e * e | Mul of e * e | Neg of e | Var of string | Nil
+type c = R | G | B | Y
+
+(* 1. çok kollu, hepsi yapıcı, iç içe; başarısız iç desen sonraki uyumlu kola düşer *)
+let rec ev x =
+  match x with
+  | Num n -> n
+  | Add (Num 0, b) -> ev b
+  | Add (a, Num 0) -> ev a
+  | Add (a, b) -> ev a + ev b
+  | Mul (Num 1, b) -> ev b
+  | Mul (Num 0, _) -> 0
+  | Mul (a, b) -> ev a * ev b
+  | Neg (Neg a) -> ev a
+  | Neg a -> 0 - ev a
+  | Var _ -> 100
+  | Nil -> 0
+let () =
+  print_endline (string_of_int (ev (Add (Num 0, Mul (Num 2, Neg (Neg (Num 5)))))));
+  print_endline (string_of_int (ev (Add (Add (Num 1, Num 0), Mul (Num 0, Var "x")))));
+  print_endline (string_of_int (ev (Neg (Add (Var "a", Nil)))))
+
+(* 2. when koruması başarısızsa sonraki uyan kola (aynı yapıcı, sonra joker) *)
+let g x =
+  match x with
+  | Num n when n > 10 -> "big"
+  | Num n when n > 5 -> "mid"
+  | Add (_, _) -> "add"
+  | Num n -> "small" ^ string_of_int n
+  | Neg (Num n) when n < 0 -> "negneg"
+  | _ -> "other"
+let () = List.iter (fun x -> print_endline (g x))
+  [Num 11; Num 7; Num 1; Add (Nil, Nil); Neg (Num (-1)); Neg (Num 1); Var "q"; Nil]
+
+(* 3. joker/değişken kolu aradaysa sonraki yapıcı kolları etiketi yine sınar *)
+let h x =
+  match x with
+  | Num 1 -> "one"
+  | Add (Num 1, _) -> "add1"
+  | y when (match y with Var "v" -> true | _ -> false) -> "var v"
+  | Mul (_, _) -> "mul"
+  | Neg _ -> "neg"
+  | _ -> "rest"
+let () = List.iter (fun x -> print_endline (h x))
+  [Num 1; Num 2; Add (Num 1, Nil); Add (Num 2, Nil); Var "v"; Var "w"; Mul (Nil, Nil); Neg Nil; Nil]
+
+(* 4. as, or-deseni ve argümansız yapıcılar *)
+let col x =
+  match x with
+  | R -> 1
+  | (G | B) as c -> (match c with G -> 20 | _ -> 30)
+  | Y -> 4
+let () = print_endline (string_of_int (col R + col G + col B + col Y))
+let k x =
+  match x with
+  | Add (Num a, _) | Mul (Num a, _) -> a
+  | Neg (Num a as z) -> (match z with Num b -> a + b | _ -> 0)
+  | Num _ as w -> (match w with Num m -> m * 2 | _ -> 0)
+  | _ -> -1
+let () = print_endline (String.concat "," (List.map (fun x -> string_of_int (k x))
+  [Add (Num 3, Nil); Mul (Num 4, Nil); Mul (Nil, Num 4); Neg (Num 5); Num 6; Nil]))
+
+(* 5. çoklu eşleme: anahtar sütun ilk ya da ikinci bileşen *)
+let m2 x y =
+  match x, y with
+  | Num a, Num b -> a + b
+  | Num a, _ -> a
+  | Add (_, _), Nil -> 1000
+  | Add (Num a, _), _ -> a + 100
+  | Neg a, Num b when b > 0 -> ev a + b
+  | _, Neg _ -> -5
+  | _ -> -9
+let () = List.iter (fun (x, y) -> print_endline (string_of_int (m2 x y)))
+  [(Num 1, Num 2); (Num 1, Nil); (Add (Nil, Nil), Nil); (Add (Num 3, Nil), Num 1); (Add (Nil, Nil), Num 1);
+   (Neg (Num 2), Num 3); (Neg (Num 2), Num 0); (Nil, Neg Nil); (Var "z", Var "y")]
+
+let m2b c x =
+  match x, c with
+  | _, R -> "r"
+  | Num n, G when n = 0 -> "numg0"
+  | Num _, G -> "numg"
+  | Nil, B -> "nilb"
+  | _, G -> "g"
+  | Var s, _ -> "v" ^ s
+  | _, Y -> "y"
+  | _ -> "?"
+let () = List.iter (fun (c, x) -> print_endline (m2b c x))
+  [(R, Nil); (G, Num 0); (G, Num 1); (B, Nil); (G, Nil); (B, Var "k"); (Y, Nil); (B, Num 2)]
+
+(* 6. 3 ve 4 bileşen, literal ve dizge desenleri *)
+let m3 a b c =
+  match a, b, c with
+  | R, 1, "x" -> 1
+  | G, _, "x" -> 2
+  | B, 2, _ -> 3
+  | R, _, _ -> 4
+  | Y, 3, "y" -> 5
+  | _, _, "z" -> 6
+  | _ -> 7
+let () = print_endline (String.concat " " (List.map string_of_int
+  [m3 R 1 "x"; m3 G 0 "x"; m3 B 2 "q"; m3 R 9 "q"; m3 Y 3 "y"; m3 Y 3 "z"; m3 B 1 "z"; m3 B 1 "w"]))
+let m4 a b c d =
+  match a, b, c, d with
+  | Some x, _, _, _ when x > 5 -> x
+  | None, Some y, _, _ -> y * 2
+  | Some x, Some y, [], _ -> x + y
+  | _, _, z :: _, 'a' .. 'f' -> z
+  | None, None, _, _ -> -1
+  | _ -> -2
+let () = print_endline (String.concat " " (List.map string_of_int
+  [m4 (Some 9) None [] 'a'; m4 None (Some 4) [] 'a'; m4 (Some 1) (Some 2) [] 'q'; m4 (Some 1) None [7] 'c';
+   m4 None None [7] 'z'; m4 None None [] 'z'; m4 (Some 1) None [8] 'z'; m4 (Some 1) (Some 2) [3] 'z']))
+
+(* 7. kayıt desenleri yapıcı içinde *)
+type r = { a : int; b : e }
+type w = P of r | Q of r | S
+let rw x =
+  match x with
+  | P { a = 0; _ } -> "p0"
+  | P { a; b = Num n } -> "p" ^ string_of_int (a + n)
+  | Q { b = Var s; _ } -> "q" ^ s
+  | Q { a; _ } when a > 1 -> "qbig"
+  | S -> "s"
+  | P _ -> "pother"
+  | Q _ -> "qother"
+let () = List.iter (fun x -> print_endline (rw x))
+  [P { a = 0; b = Nil }; P { a = 2; b = Num 3 }; P { a = 2; b = Nil }; Q { a = 0; b = Var "s" };
+   Q { a = 2; b = Nil }; Q { a = 1; b = Nil }; S]
+
+(* 8. kapsamlı olmayan eşleşme: Match_failure *)
+let mf x = match x with Num n -> n | Add (_, _) -> 1 | Neg _ -> 2
+let () = print_endline (string_of_int (mf (Num 3) + mf (Neg Nil)))
+let () = try print_endline (string_of_int (mf Nil)) with Match_failure m -> print_endline ("mf1: " ^ m)
+let mfm x y = match x, y with Num a, _ -> a | Add (_, _), Nil -> 1 | Neg _, Num b -> b
+let () = try print_endline (string_of_int (mfm (Add (Nil, Nil)) (Num 0))) with Match_failure m -> print_endline ("mf2: " ^ m)
+let () = try print_endline (string_of_int (mfm Nil Nil)) with Match_failure m -> print_endline ("mf3: " ^ m)
+
+(* 9. try ile istisna desenleri *)
+exception E1 of int
+exception E2 of string
+exception E3
+let ex n =
+  try (match n with 0 -> raise (E1 7) | 1 -> raise (E2 "s") | 2 -> raise E3 | 3 -> failwith "f" | _ -> n)
+  with
+  | E1 k when k > 100 -> -1
+  | E2 s -> String.length s + 10
+  | E1 k -> k
+  | E3 -> 33
+let () = List.iter (fun n -> print_endline (try string_of_int (ex n) with Failure m -> "F" ^ m)) [0; 1; 2; 3; 4]
+
+(* 10. kuyruk konumu ve yinelemeli yorumlayıcı *)
+let rec run st prog =
+  match prog with
+  | [] -> st
+  | Num n :: r -> run (st + n) r
+  | Add (Num a, Num b) :: r -> run (st + a + b) r
+  | Neg (Num n) :: r -> run (st - n) r
+  | Mul (Num a, _) :: r -> run (st * a) r
+  | _ :: r -> run (st + 1) r
+let () = print_endline (string_of_int (run 1 [Num 2; Add (Num 1, Num 2); Neg (Num 1); Mul (Num 2, Nil); Var "z"; Add (Nil, Nil)]))

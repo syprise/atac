@@ -1,0 +1,4 @@
+module type S = sig exception E end
+module F (X : S) = struct end
+module M = struct let z = 1 end
+module N = F (M)

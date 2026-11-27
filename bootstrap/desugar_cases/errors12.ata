@@ -1,0 +1,2 @@
+type r = { p : int; q : int }
+let v = { p = (let rec x = 1 in x); q = (let rec y = 2 in y) }

@@ -1,0 +1,3 @@
+let a = let rec f = (fun x -> x) in let rec g = (f) in g
+let b = let rec h = ((fun x -> x) : int -> int) in h
+let c = let rec x = (1 : int) in x

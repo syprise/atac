@@ -1,0 +1,26 @@
+1
+2
+ev a
+ev b
+12
+ev x
+ev y
+ev z
+6
+gteqlt
+31
+30
+19
+7
+Uyarı (satır 58, sütun 13): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: (_, _)
+  let k a b = match a, b with | 1, 2 -> "ok" | 3, _ -> "three"
+              ^
+okthree
+mf: hiçbir desen eşleşmedi
+6
+1
+sifir
+1
+ev l
+ev r
+3

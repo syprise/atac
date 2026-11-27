@@ -1,0 +1,12 @@
+module type S = sig val v : int end
+module F (X : S) = struct
+  open X
+  module G = struct let w = v + 1 end
+  let u = G.w
+  include G
+end
+module A = struct let v = 1 end
+module B = F (A)
+module C : sig val u : int val w : int end = F (A)
+open B
+let t = u + w

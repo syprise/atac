@@ -1,0 +1,15 @@
+(* aynı adlı imzalar ve yerel modül takma adları, çalışma zamanında *)
+module type S = sig val x : int end
+module A = struct let x = 1 end
+module Inner = struct
+  module type S = sig val x : string end
+  module B = struct let x = "b" end
+  let p = (module B : S)
+  let get (m : (module S)) = let module M = (val m) in M.x
+end
+let get_outer (m : (module S)) = let module M = (val m) in M.x + 1
+let () = print_int (get_outer (module A : S)); print_endline (Inner.get Inner.p)
+let () =
+  let module X = Inner in
+  let module Y = A in
+  print_int Y.x; print_endline (X.get X.p)

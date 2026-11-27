@@ -1,0 +1,4 @@
+exception Boom of string * int
+let () = print_endline "basla"
+let () = raise (Boom ("kötü", -3))
+let () = print_endline "gelmez"

@@ -1,0 +1,16 @@
+let twice f x = f (f x)
+let compose f g x = f (g x)
+let () = print_int (twice (fun x -> x + 3) 10); print_newline ()
+let () = print_endline (twice (fun s -> s ^ "!") "hey")
+let inc = compose (fun x -> x + 1) (fun x -> x * 2)
+let () = print_int (inc 5); print_newline ()
+let counter =
+  let c = ref 0 in
+  fun () -> c := !c + 1; !c
+let () = ignore (counter ()); ignore (counter ()); print_int (counter ()); print_newline ()
+let rec sum = function [] -> 0 | x :: t -> x + sum t
+let () = print_int (sum (List.init 1000 (fun i -> i))); print_newline ()
+let (q, r) = (17 / 5, 17 mod 5)
+let () = print_int (q * 10 + r); print_newline ()
+let () = print_endline (String.concat "-" (List.map string_of_int (List.sort compare [5;2;9;1])))
+let () = print_float (sqrt 2.0 *. 2.0); print_newline ()

@@ -1,0 +1,34 @@
+let a = (1, "s", 'c', 2.5, true, ())
+let b = if true then 1 else 2
+let c = (print_string "a"; print_string "b"; 3)
+let d = fun x y z -> x + y + z
+let e = d 1 2 3
+let f = d 1
+let g = (d 1) 2
+let h x = x
+let i = h h h 3
+let j = ((fun x -> x) : int -> int) 3
+let k : int = 3
+let l = (3 : int)
+let rec m (x : int) : int = x
+let n = [1; 2; 3]
+let o = 1 :: 2 :: []
+let p = Some (Some 1)
+let q = (None, Some None)
+let r = Ok 1
+let s : (int, string) result = Error "x"
+let t = (Some)
+let u = List.map Some [1; 2]
+let v = (fun f -> f 1) Some
+let w = ()
+let x = let y = 1 in let z = 2 in y + z
+let aa = let x = 1 in let x = x + 1 in x
+let bb = fun x -> fun x -> x
+let cc = fun x -> let x = x + 1 in x
+let dd = match 1 with x -> x
+let ee = (match 1 with 0 -> "a" | _ -> "b") ^ "c"
+let ff = fun x -> match x with Some y when y > 0 -> y | _ -> 0
+let _ = print_string "side";;
+print_string "toplevel expr"
+;;
+1 + 2

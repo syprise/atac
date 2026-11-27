@@ -1,0 +1,2 @@
+let () = print_int (List.length (Sys.args ())); print_newline ()
+let () = List.iter print_endline (Sys.args ())

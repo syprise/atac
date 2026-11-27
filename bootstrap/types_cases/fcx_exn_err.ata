@@ -1,0 +1,9 @@
+(* paket istisnası yalnızca try ... with kolunun en üst deseni olabilir *)
+module type S = sig exception E of int val v : int end
+module M = struct exception E of int let v = 1 end
+let f (m : (module S)) =
+  let module X = (val m : S) in
+  match X.v with
+  | 1 -> (fun e -> match e with X.E n -> n | _ -> 0)
+  | _ -> (fun _ -> 1)
+let _ = f (module M : S)

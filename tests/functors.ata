@@ -1,0 +1,33 @@
+module type ORDERED = sig
+  type t
+  val compare : t -> t -> int
+end
+module type SET = sig
+  type elt
+  type t
+  val empty : t
+  val add : elt -> t -> t
+  val mem : elt -> t -> bool
+  val to_list : t -> elt list
+end
+module MakeSet (O : ORDERED) : SET with type elt = O.t = struct
+  type elt = O.t
+  type t = elt list
+  let empty = []
+  let rec add x s = match s with
+    | [] -> [x]
+    | y :: r -> let c = O.compare x y in if c = 0 then s else if c < 0 then x :: s else y :: add x r
+  let rec mem x s = match s with
+    | [] -> false
+    | y :: r -> let c = O.compare x y in c = 0 || (c > 0 && mem x r)
+  let to_list s = s
+end
+module IntOrd = struct type t = int let compare a b = a - b end
+module StrOrd = struct type t = string let compare = compare end
+module IntSet = MakeSet (IntOrd)
+module StrSet = MakeSet (StrOrd)
+let s = IntSet.add 3 (IntSet.add 1 (IntSet.add 2 (IntSet.add 3 IntSet.empty)))
+let _ = List.iter (fun x -> print_int x; print_string " ") (IntSet.to_list s); print_newline ()
+let t = StrSet.add "b" (StrSet.add "a" StrSet.empty)
+let _ = print_endline (String.concat "," (StrSet.to_list t))
+let _ = print_endline (if IntSet.mem 2 s then "yes" else "no")

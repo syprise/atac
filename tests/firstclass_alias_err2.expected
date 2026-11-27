@@ -1,0 +1,3 @@
+Modül hatası (satır 1, sütun 9): `Nope` adlı modül tanımlı değil
+  let a = let module X = Nope in X.f ()
+          ^

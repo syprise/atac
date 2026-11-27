@@ -1,0 +1,18 @@
+module type S = sig type t val v : t val show : t -> string end
+module type T = sig type t val make : int -> t end
+module Pair (A : S) (B : T) = struct
+  type t = A.t * B.t
+  let v = (A.v, B.make 1)
+  let first (p : t) = fst p
+end
+module A1 = struct type t = int let v = 1 let show = string_of_int end
+module B1 = struct type t = string let make n = string_of_int n end
+module P = Pair (A1) (B1)
+module Q = Pair (A1) (B1)
+let z = P.first P.v
+module F2 (X : S) : sig val s : string end = struct let s = X.show X.v end
+module R = F2 (A1)
+let w = R.s
+module G (X : S) = struct module Inner = F2 (X) let t = Inner.s end
+module GG = G (A1)
+let u = GG.Inner.s ^ GG.t

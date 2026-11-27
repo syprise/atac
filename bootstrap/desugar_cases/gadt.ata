@@ -1,0 +1,24 @@
+type _ expr =
+  | IntE : int -> int expr
+  | BoolE : bool -> bool expr
+  | Add : int expr * int expr -> int expr
+  | If : bool expr * 'a expr * 'a expr -> 'a expr
+  | Pair : 'a expr * 'b expr -> ('a * 'b) expr
+let rec eval : type a. a expr -> a = function
+  | IntE n -> n
+  | BoolE b -> b
+  | Add (a, b) -> eval a + eval b
+  | If (c, t, e) -> if eval c then eval t else eval e
+  | Pair (a, b) -> (eval a, eval b)
+let v = eval (Add (IntE 1, IntE 2))
+let w = eval (If (BoolE true, IntE 1, IntE 2))
+type 'a opt = N | S of 'a
+type t = A | B
+type u = A2 | B2
+let q = (B, B2)
+type ('a, 'b) either = L of 'a | R of 'b
+let z = [L 1; R "x"]
+type alias = int
+type 'a lst = Nil | Cons of 'a * 'a lst
+let ff = Cons (1, Nil)
+let rec len = function Nil -> 0 | Cons (_, t) -> 1 + len t

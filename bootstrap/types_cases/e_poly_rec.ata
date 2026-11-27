@@ -1,0 +1,3 @@
+type 'a nest = Nil | Cons of 'a * 'a list nest
+let rec len : type a. a nest -> int = fun n -> match n with Nil -> 0 | Cons (_, t) -> 1 + len t
+let n = len (Cons (1, Cons ([2], Nil)))

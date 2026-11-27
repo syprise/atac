@@ -1,0 +1,4 @@
+module E = struct exception A exception B of int * string end
+module S : sig exception A exception B of int * string end = E
+let f = function E.A -> 1 | E.B (n, _) -> n | S.A -> 2
+let g = try raise S.A with S.A -> 0 | S.B _ -> 1

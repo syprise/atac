@@ -1,0 +1,5 @@
+(* paketin soyut tipi açılış kapsamından kaçamaz: sonuç tipinde *)
+module type SHOW = sig type t val v : t val show : t -> string end
+let leak (m : (module SHOW)) =
+  let module M = (val m : SHOW) in
+  M.v

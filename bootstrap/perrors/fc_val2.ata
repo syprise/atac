@@ -1,0 +1,1 @@
+let f m = let module X = M in 1

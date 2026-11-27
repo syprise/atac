@@ -1,0 +1,13 @@
+af af az us dig other az 
+1,0,1,0,1,2,1,4,1,0,1,0,1,0,1,0,0,0,3,3,2,2,4,4,0,0,0,0,0,0,0,0,0,0,0,0,2,2,4,4,0,0,0,0,0,0,0,0,4,4,4,4,2,2,4,4,4,4,4,4,4,4,4,4,0,5,0,5,2,2,4,4,0,5,0,5,0,5,0,5,0,0,0,0,2,2,4,4,0,0,0,0,0,0,0,0,10,10,10,10,2,2,4,4,10,10,10,10,10,10,10,10,0,0,0,0,2,2,4,4,0,0,5,5,0,0,0,0,
+dccddgaaaadddddbffefgffef
+0A sum x1 CE1 z8 
+123456
+6009
+e1-0 e1-big e1 e2x e2q e3 fm ok 
+6
+wild
+Uyarı (satır 91, sütun 15): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: C _
+  let () = try (match E with A -> () | B _ -> ()) with Match_failure _ -> print_string "mf"; print_newline ()
+                ^
+mf

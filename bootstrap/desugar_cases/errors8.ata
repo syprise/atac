@@ -1,0 +1,2 @@
+let a = [ (let rec x = 1 in x); (let rec y = 2 in y) ]
+let b = match 1 with 1 -> (let rec z = 1 in z) | _ -> (let rec w = 1 in w)

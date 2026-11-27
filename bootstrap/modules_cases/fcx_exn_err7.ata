@@ -1,0 +1,9 @@
+(* iç içe desende argüman sayısı uyuşmuyor: argümanlı istisna argümansız, `Some X.E` *)
+module type S = sig exception E of int val v : int end
+module M = struct exception E of int let v = 1 end
+let g (m : (module S)) =
+  let module X = (val m : S) in
+  match Some Not_found with
+  | Some X.E -> 0
+  | _ -> 1
+let _ = g (module M : S)

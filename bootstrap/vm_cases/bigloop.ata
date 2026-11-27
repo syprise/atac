@@ -1,0 +1,7 @@
+let rec sum n acc = if n = 0 then acc else sum (n - 1) (acc + n)
+let () = print_int (sum 200000 0); print_newline ()
+let rec mk n = if n = 0 then [] else n :: mk (n - 1)
+let () = print_int (List.length (List.map (fun x -> x * 2) (mk 20000))); print_newline ()
+let () = print_int (List.fold_left (+) 0 (List.sort compare (mk 3000))); print_newline ()
+let rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
+let () = print_int (fib 20); print_newline ()

@@ -1,0 +1,7 @@
+(* alt modül yolu paketin imzasında yok *)
+module type S = sig module Sub : sig val f : int -> int end end
+module A = struct module Sub = struct let f x = x end end
+let g (m : (module S)) =
+  let module X = (val m : S) in
+  X.Sub.h 1
+let _ = g (module A : S)

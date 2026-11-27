@@ -1,0 +1,2 @@
+module type S = sig val f : (module S) -> int end
+let g (m : (module S)) = 1

@@ -1,0 +1,2 @@
+type p = { x : int; y : string }
+let f r = { r with x = "a" }

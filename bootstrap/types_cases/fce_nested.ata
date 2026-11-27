@@ -1,0 +1,9 @@
+module type S = sig type t val v : t val f : t -> int end
+let ok (m : (module S)) (n : (module S)) =
+  let module X = (val m : S) in
+  let module Y = (val n : S) in
+  X.f X.v + Y.f Y.v
+let bad (m : (module S)) (n : (module S)) =
+  let module X = (val m : S) in
+  let module Y = (val n : S) in
+  Y.f X.v

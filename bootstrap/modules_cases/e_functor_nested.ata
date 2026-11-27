@@ -1,0 +1,4 @@
+module type S = sig val x : int end
+module F (X : S) = struct module I : sig val q : int end = struct let q = X.y end end
+module M = struct let x = 1 end
+module N = F (M)

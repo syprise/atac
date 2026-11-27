@@ -1,0 +1,61 @@
+(* GADT'ler: tipli ifade değerlendirici, eşitlik kanıtı, uzunluk indeksli vektör, varoluşsal tipler *)
+type _ expr =
+  | Int : int -> int expr
+  | Bool : bool -> bool expr
+  | Add : int expr * int expr -> int expr
+  | If : bool expr * 'a expr * 'a expr -> 'a expr
+  | Eq : int expr * int expr -> bool expr
+  | Pair : 'a expr * 'b expr -> ('a * 'b) expr
+  | Fst : ('a * 'b) expr -> 'a expr
+
+let rec eval : type a. a expr -> a = function
+  | Int n -> n
+  | Bool b -> b
+  | Add (x, y) -> eval x + eval y
+  | If (c, t, e) -> if eval c then eval t else eval e
+  | Eq (x, y) -> eval x = eval y
+  | Pair (x, y) -> (eval x, eval y)
+  | Fst p -> let (a, _) = eval p in a
+
+let rec size : type a. a expr -> int = function
+  | Int _ -> 1
+  | Bool _ -> 1
+  | Add (x, y) -> 1 + size x + size y
+  | Eq (x, y) -> 1 + size x + size y
+  | If (c, t, e) -> 1 + size c + size t + size e
+  | Pair (x, y) -> 1 + size x + size y
+  | Fst p -> 1 + size p
+
+let prog = If (Eq (Add (Int 1, Int 2), Int 3), Add (Int 10, Int 5), Int 0)
+let () = print_int (eval prog); print_newline ()
+let () = print_int (eval (Fst (Pair (Add (Int 4, Int 4), Bool true)))); print_newline ()
+let () = print_endline (if eval (Eq (Int 2, Int 3)) then "evet" else "hayir")
+let () = print_int (size prog); print_newline ()
+
+(* tip eşitliği kanıtı *)
+type (_, _) eq = Refl : ('a, 'a) eq
+let cast : type a b. (a, b) eq -> a -> b = fun e x -> match e with Refl -> x
+let sym : type a b. (a, b) eq -> (b, a) eq = fun e -> match e with Refl -> Refl
+let () = print_int (cast Refl 41 + 1); print_newline ()
+let () = print_endline (cast (sym Refl) "ok")
+
+(* uzunluk indeksli vektör: boş vektörün başı alınamaz *)
+type zero = Zero
+type 'n succ = Succ of 'n
+type (_, _) vec =
+  | Nil : ('a, zero) vec
+  | Cons : 'a * ('a, 'n) vec -> ('a, 'n succ) vec
+
+let vhead : type a n. (a, n succ) vec -> a = function Cons (x, _) -> x
+let vtail : type a n. (a, n succ) vec -> (a, n) vec = function Cons (_, t) -> t
+let rec to_list : type a n. (a, n) vec -> a list = function
+  | Nil -> []
+  | Cons (x, t) -> x :: to_list t
+let v = Cons (1, Cons (2, Cons (3, Nil)))
+let () = print_int (vhead (vtail v)); print_newline ()
+let () = print_int (List.length (to_list v)); print_newline ()
+
+(* varoluşsal tip: içindeki ifadenin tipi dışarıdan görünmez ama içeride kullanılabilir *)
+type packed = Pack : 'a expr -> packed
+let pack_size p = match p with Pack e -> size e
+let () = print_int (pack_size (Pack (Bool true)) + pack_size (Pack prog)); print_newline ()

@@ -1,0 +1,23 @@
+type t = A | B of int * string | C of (int -> int)
+type r = { mutable a : int; b : string list }
+type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree
+type alias = int * (string -> bool)
+exception E1
+exception E2 of int * string
+let rec size = function Leaf -> 0 | Node (l, _, r) -> size l + 1 + size r
+let rec ins x t = match t with Leaf -> Node (Leaf, x, Leaf) | Node (l, y, r) -> if x < y then Node (ins x l, y, r) else Node (l, y, ins x r)
+let t = ins 3 (ins 1 Leaf)
+let c = 'a'
+let f = function 'a'..'z' -> 1 | _ -> 0
+let g { a; b } = a
+let h r = r.a <- 3; r.a
+let () = print_string "x"
+let k = fun (x : alias) -> fst x
+let m = (try 1 with E1 -> 2 | E2 (n, _) -> n) ;;
+1 + 2 ;;
+let rec ev = function 0 -> true | n -> od (n - 1) and od = function 0 -> false | n -> ev (n - 1)
+let p = let id x = x in (id 1, id "a")
+let q = [1; 2; 3] @ [4]
+let (a, b), c = (1, "x"), 2.0
+let xs = List.map (fun x -> x + 1) [1; 2]
+let big = fun a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 -> (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z, a1, b1)

@@ -1,0 +1,5 @@
+module type P = sig val id : 'a -> 'a end
+module M = struct let id x = x end
+let leak (m : (module P)) = let module X = (val m) in X.id
+let a = (leak (module M : P)) 1
+let b = (leak (module M : P)) "s"

@@ -1,0 +1,31 @@
+(* Birinci sınıf modüller: parametreli soyut tip `type 'a t` *)
+module type STACK = sig
+  type 'a t
+  val empty : 'a t
+  val push : 'a -> 'a t -> 'a t
+  val pop : 'a t -> ('a * 'a t) option
+  val size : 'a t -> int
+end
+
+
+module ListStack = struct
+  type 'a t = 'a list
+  let empty = []
+  let push x s = x :: s
+  let pop s = match s with [] -> None | x :: r -> Some (x, r)
+  let size s = List.length s
+end
+module CountStack = struct
+  type 'a t = int * 'a list
+  let empty = (0, [])
+  let push x (n, s) = (n + 1, x :: s)
+  let pop (n, s) = match s with [] -> None | x :: r -> Some (x, (n - 1, r))
+  let size (n, _) = n
+end
+
+(* iki farklı paketin soyut tipleri karıştırılamaz *)
+let mix (a : (module STACK)) (b : (module STACK)) =
+  let module A = (val a : STACK) in
+  let module B = (val b : STACK) in
+  A.size (B.push 1 B.empty)
+let () = print_endline (string_of_int (mix (module ListStack : STACK) (module CountStack : STACK)))

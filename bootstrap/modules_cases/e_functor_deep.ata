@@ -1,0 +1,4 @@
+module type S = sig end
+module F (X : S) = struct end
+module M = struct end
+module N = F (M) (M)

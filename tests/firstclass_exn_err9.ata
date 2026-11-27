@@ -1,0 +1,9 @@
+(* paket istisnasının alt deseni yanlış tipte: `X.E "s"` int bekler *)
+module type S = sig exception E of int val v : int end
+module M = struct exception E of int let v = 1 end
+let g (m : (module S)) =
+  let module X = (val m : S) in
+  match Some Not_found with
+  | Some (X.E "s") -> 0
+  | _ -> 1
+let _ = g (module M : S)

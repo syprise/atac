@@ -1,0 +1,4 @@
+module type S = sig val x : Nope.t end
+module F (X : S) = struct end
+module M = struct let x = 1 end
+module N = F (M)

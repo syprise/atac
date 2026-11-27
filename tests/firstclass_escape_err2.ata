@@ -1,0 +1,6 @@
+(* ... çevredeki değişkene (ref) yazarak da kaçamaz *)
+module type SHOW = sig type t val v : t val show : t -> string end
+let store = ref []
+let leak (m : (module SHOW)) =
+  let module M = (val m : SHOW) in
+  store := [ M.v ]

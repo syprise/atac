@@ -1,0 +1,17 @@
+(* 8 vezir problemi *)
+let rec range a b = if a > b then [] else a :: range (a + 1) b
+
+let safe q qs =
+  let rec go d = function
+    | [] -> true
+    | x :: rest -> x <> q && x - q <> d && q - x <> d && go (d + 1) rest
+  in go 1 qs
+
+let rec place n k =
+  if k = 0 then [[]]
+  else
+    List.concat (List.map (fun qs ->
+      List.filter_map (fun q -> if safe q qs then Some (q :: qs) else None) (range 1 n))
+      (place n (k - 1)))
+
+let () = print_endline (string_of_int (List.length (place 8 8)))

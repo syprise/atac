@@ -1,0 +1,32 @@
+module type S = sig type t val f : t -> int end
+module F (X : S) = struct
+  type v = V1 | V2 of X.t | V3
+  let g x = match x with V1 -> 1 | V2 y -> X.f y
+  let h x = match x with V2 _ -> 1 | V3 -> 2
+  type opt = Nope | Yep of v
+  let k x = match x with Yep V1 -> 0 | Nope -> 1
+end
+module A = struct type t = int let f x = x end
+module B = struct type t = string let f s = String.length s end
+module FA = F (A)
+module FB = F (B)
+let t1 x = match x with FA.V1 -> 1 | FA.V3 -> 3
+let t2 x = match x with FB.V2 _ -> 1 | FB.V1 -> 2 | FB.V3 -> 3 | FB.V3 -> 4
+let t3 x = match x with FA.Nope -> 0
+module G (Y : S) = struct
+  module FY = F (Y)
+  include FY
+  type w = W1 | W2
+  let m x = match x with W1 -> 1
+end
+module GA = G (A)
+let t4 x = match x with GA.W2 -> 1
+let t5 x = match x with GA.V2 _ -> 1
+(* functor gövdesinde yerel modül ve open *)
+module H (Y : S) = struct
+  module L = struct type q = Q1 | Q2 end
+  open L
+  let n x = match x with Q1 -> 1
+end
+module HA = H (A)
+let t6 x = match x with HA.L.Q2 -> 1

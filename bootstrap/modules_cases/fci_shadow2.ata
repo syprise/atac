@@ -1,0 +1,5 @@
+module type S = sig type t val v : t end
+module M = struct type t = int let v = 1 end
+let f (m : (module S)) =
+  match 1 with
+  | m -> let module X = (val m) in 1

@@ -1,0 +1,12 @@
+(* soyut tipli yükü olan istisna: modülün istisnası başka tipte yük taşıyor (string, imzada t = int) *)
+module type S = sig
+  type t
+  exception Wrong of t
+  val mk : int -> t
+end
+module M = struct
+  type t = int
+  exception Wrong of string
+  let mk n = n
+end
+let _ = (module M : S)

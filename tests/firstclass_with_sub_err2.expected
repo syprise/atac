@@ -1,0 +1,3 @@
+Modül hatası (satır 4, sütun 9): `with type Nope.t`: imzada `module Nope` yok
+  let _ = (module M : S with type Nope.t = int)
+          ^

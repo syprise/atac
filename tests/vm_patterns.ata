@@ -1,0 +1,39 @@
+(* Desen derlemesi: iç içe, or, koruma, kayıt, demet, char/string/bool *)
+type t = A | B of int | C of int * t
+exception E of int * string
+
+let rec f x = match x with
+  | A -> "A"
+  | B 0 | B 1 -> "B01"
+  | B n when n > 100 -> "Bbig"
+  | B n -> "B" ^ string_of_int n
+  | C (0, A) | C (1, B _) -> "Cspecial"
+  | C (n, C (m, _)) -> "CC" ^ string_of_int (n + m)
+  | C (n, r) -> "C" ^ string_of_int n ^ f r
+  | _ -> "other"
+let () = List.iter (fun x -> print_endline (f x))
+  [A; B 0; B 1; B 500; B 7; C (0, A); C (1, B 3); C (2, C (3, A)); C (5, B 9); C (9, A)]
+
+let g (a, (b, c)) = match (a, b, c) with
+  | (true, 'x'..'z', "hi") -> 1
+  | (false, _, ("a" | "b")) -> 2
+  | (_, 'a', _) | (_, 'b', _) -> 3
+  | _ -> 4
+let () = print_endline (String.concat "," (List.map string_of_int
+  [g (true, ('y', "hi")); g (false, ('q', "b")); g (true, ('b', "zz")); g (true, ('q', "zz"))]))
+
+type r = { name : string; age : int; tag : (int * int) option }
+let h r = match r with
+  | { age = 0; _ } -> "zero"
+  | { name = "bob"; tag = Some (1, y); _ } | { name = "al"; tag = Some (y, 2); _ } -> "tagged" ^ string_of_int y
+  | { name; age; tag = None } when age > 50 -> name ^ "old"
+  | { name; _ } -> name
+let () = List.iter (fun r -> print_endline (h r))
+  [ {name="a"; age=0; tag=None}; {name="bob"; age=1; tag=Some (1,7)}; {name="al"; age=1; tag=Some (8,2)};
+    {name="z"; age=60; tag=None}; {name="q"; age=3; tag=Some (0,0)} ]
+
+let e x = try raise x with
+  | E (1, s) | E (2, s) -> "e12" ^ s
+  | E (n, "k") -> "ek" ^ string_of_int n
+  | Failure m -> "f" ^ m
+let () = print_endline (e (E (2, "p")) ^ e (E (7, "k")) ^ e (Failure "x"))

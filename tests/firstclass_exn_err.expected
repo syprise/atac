@@ -1,0 +1,3 @@
+Modül hatası (satır 8, sütun 16): paket istisnası `X.E` yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir (`fun`/`let` deseninde olamaz)
+    | _ -> (fun (X.E n) -> n)
+                 ^

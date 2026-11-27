@@ -1,0 +1,16 @@
+module type S = sig
+  type t
+  val make : int -> t
+  val get : t -> int
+  exception Boom of string
+end
+module M : S = struct
+  type t = int
+  let make x = x
+  let get x = x
+  exception Boom of string
+end
+let a = M.make 3
+let b = M.get a
+let c = try raise (M.Boom "x") with M.Boom s -> s
+let d = M.get 5

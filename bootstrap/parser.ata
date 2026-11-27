@@ -1,0 +1,1091 @@
+(* Atac ayrıştırıcısı (src/parser.ml'in Atac karşılığı). Durum: (token, satır, sütun) listesi;
+   her işlev (sonuç, kalan liste) döndürür. *)
+
+exception Parse_error of string * int * int
+
+(* EOF'tan bir önceki tokenın konumu (OCaml'daki `st.i - 1` davranışı için) *)
+let eof_prev = ref (1, 1)
+
+let tk ts = match ts with (t, _, _) :: _ -> t | [] -> EOF
+let adv ts = match ts with [] -> [] | [(EOF, _, _)] -> ts | _ :: r -> r
+let pos_of ts = match ts with (_, l, c) :: _ -> (l, c) | [] -> (0, 0)
+
+let rec peek_at ts k =
+  if k = 0 then tk ts
+  else (match ts with [] -> tk ts | [_] -> tk ts | _ :: r -> peek_at r (k - 1))
+
+let err ts msg =
+  let (l, c) = pos_of ts in
+  raise (Parse_error (msg, l, c))
+
+let err_at p msg =
+  let (l, c) = p in
+  raise (Parse_error (msg, l, c))
+
+(* bump + `st.i <- max 0 (st.i - 1)` sonrası hata *)
+let err_back ts msg =
+  match tk ts with
+  | EOF -> err_at (!eof_prev) msg
+  | _ -> err ts msg
+
+(* hata mesajlarında token gösterimi (STR/FLOAT için yaklaşık) *)
+let fmt_g f =
+  let s = string_of_float f in
+  let cs = String.to_list s in
+  (match List.rev cs with
+   | '.' :: r -> String.of_list (List.rev r)
+   | _ -> s)
+
+let token_text t =
+  match t with
+  | INT n -> "`" ^ string_of_int n ^ "`"
+  | FLOAT f -> "`" ^ fmt_g f ^ "`"
+  | STR s -> "\"" ^ dump_escape s ^ "\""
+  | CHAR c -> "karakter sabiti (" ^ string_of_int c ^ ")"
+  | IDENT s -> "`" ^ s ^ "`"
+  | UIDENT s -> "`" ^ s ^ "`"
+  | OP s -> "`" ^ s ^ "`"
+  | TYVAR s -> "`'" ^ s ^ "`"
+  | LET -> "`let`" | REC -> "`rec`" | IN -> "`in`" | FUN -> "`fun`"
+  | FUNCTION -> "`function`" | MATCH -> "`match`" | WITH -> "`with`"
+  | IF -> "`if`" | THEN -> "`then`" | ELSE -> "`else`" | LBRACE -> "`{`"
+  | RBRACE -> "`}`" | DOT -> "`.`"
+  | TYPE -> "`type`" | TRY -> "`try`" | EXCEPTION -> "`exception`"
+  | MODULE -> "`module`" | STRUCT -> "`struct`" | SIG -> "`sig`" | OPEN -> "`open`"
+  | VAL -> "`val`" | INCLUDE -> "`include`" | AS -> "`as`"
+  | OF -> "`of`" | AND -> "`and`" | TRUE -> "`true`" | FALSE -> "`false`"
+  | WHEN -> "`when`" | BEGIN -> "`begin`" | END -> "`end`"
+  | LPAREN -> "`(`" | RPAREN -> "`)`" | LBRACKET -> "`[`" | RBRACKET -> "`]`"
+  | COMMA -> "`,`" | SEMI -> "`;`" | SEMISEMI -> "`;;`" | COLONCOLON -> "`::`"
+  | COLON -> "`:`" | ARROW -> "`->`" | BAR -> "`|`" | EQ -> "`=`"
+  | UNDERSCORE -> "`_`" | STAR -> "`*`" | EOF -> "dosya sonu"
+
+let expect ts t what =
+  if tk ts = t then adv ts
+  else err ts (what ^ " bekleniyordu ama " ^ token_text (tk ts) ^ " bulundu")
+
+let starts_atom ts =
+  match tk ts with
+  | INT _ | FLOAT _ | STR _ | CHAR _ | IDENT _ | UIDENT _ | TRUE | FALSE | LPAREN
+  | LBRACKET | BEGIN | LBRACE -> true
+  | _ -> false
+
+let starts_expr ts =
+  starts_atom ts
+  || (match tk ts with
+      | LET | FUN | FUNCTION | MATCH | TRY | IF -> true
+      | OP "-" | OP "-." | OP "!" -> true
+      | _ -> false)
+
+let starts_pat_atom ts =
+  match tk ts with
+  | UNDERSCORE | IDENT _ | LPAREN | LBRACKET | LBRACE | INT _ | STR _ | CHAR _ | TRUE | FALSE ->
+    true
+  | _ -> false
+
+let is_op_paren ts =
+  tk ts = LPAREN
+  && (match peek_at ts 1 with OP _ | STAR | EQ -> true | _ -> false)
+  && peek_at ts 2 = RPAREN
+
+(* `(` işleç `)` : (ad, kalan) *)
+let take_op_paren ts =
+  let ts1 = adv ts in
+  let s = (match tk ts1 with OP s -> s | STAR -> "*" | _ -> "=") in
+  (s, adv (adv ts1))
+
+let mk e p = let (l, c) = p in { e = e; l = l; c = c }
+let pos_e x = (x.l, x.c)
+
+let app2 op a b =
+  let p = pos_e a in
+  mk (App (mk (App (mk (Var op) p, a)) p, b)) p
+
+let cons_expr h t =
+  let p = pos_e h in
+  mk (App (mk (Con "::") p, mk (Tuple [h; t]) p)) p
+
+(* `(module M : S)` deseni işaretçisi (src/parser.ml ile aynı): parametre/let konumlarında açılır *)
+let pkg_marker m sg ps = PCon ("(module " ^ m ^ ")", Some (PAnnot (PWild, TEPack sg)), ps)
+
+let pkg_marker_of p =
+  match p with
+  | PCon (c, Some (PAnnot (PWild, TEPack sg)), ps) ->
+    if String.length c > 8 && String.sub c 0 8 = "(module "
+    then Some (String.sub c 8 (String.length c - 9), sg, ps)
+    else None
+  | _ -> None
+
+let wrap_param p b ps =
+  match pkg_marker_of p with
+  | Some (m, sg, mp) ->
+    mk (Fun (PVar "$m", mk (LetModVal (m, mk (Var "$m") mp, Some sg, b)) ps)) ps
+  | None -> mk (Fun (p, b)) ps
+
+(* ------------------------------------------------------------ tip ifadeleri *)
+
+let rec parse_type ts =
+  let (t, ts1) = parse_type_tuple ts in
+  if tk ts1 = ARROW then
+    (let (r, ts2) = parse_type (adv ts1) in (TEArrow (t, r), ts2))
+  else (t, ts1)
+
+and parse_type_tuple ts =
+  let (first, ts1) = parse_type_app ts in
+  if tk ts1 = STAR then
+    (let rec more ts acc =
+       if tk ts = STAR then
+         (let (t, ts2) = parse_type_app (adv ts) in more ts2 (t :: acc))
+       else (TETuple (List.rev acc), ts)
+     in
+     more ts1 [first])
+  else (first, ts1)
+
+and parse_type_app ts =
+  let (base, ts1) = parse_type_atom ts in
+  let rec go base ts =
+    match tk ts with
+    | IDENT name -> go (TECon (name, [base])) (adv ts)
+    | _ -> (base, ts)
+  in
+  go base ts1
+
+(* `with type 'a t = ... and type u = ...` kısıtları (yoksa boş liste) *)
+and parse_with_cs ts =
+  let one ts =
+    let ts1 = expect ts TYPE "`type`" in
+    let (params, ts2) =
+      (match tk ts1 with
+       | TYVAR v -> ([v], adv ts1)
+       | LPAREN ->
+         let rec loop ts acc =
+           let ts' = adv ts in
+           let acc2 = (match tk ts with TYVAR v -> v :: acc | _ -> err ts' "tip parametresi bekleniyordu") in
+           if tk ts' = COMMA then loop (adv ts') acc2 else (List.rev acc2, ts')
+         in
+         let (ps, ts3) = loop (adv ts1) [] in
+         (ps, expect ts3 RPAREN "`)`")
+       | _ -> ([], ts1))
+    in
+    let ts3 = adv ts2 in
+    let n = (match tk ts2 with IDENT s -> s | _ -> err ts3 "tip adı bekleniyordu") in
+    let ts4 = expect ts3 EQ "`=`" in
+    let (t, ts5) = parse_type ts4 in
+    ((n, params, t), ts5)
+  in
+  let rec outer ts acc =
+    if tk ts = WITH then
+      (let (c, ts1) = one (adv ts) in
+       let rec ands ts acc =
+         if tk ts = AND then
+           (let (c, ts2) = one (adv ts) in ands ts2 (c :: acc))
+         else (acc, ts)
+       in
+       let (acc2, ts2) = ands ts1 (c :: acc) in
+       outer ts2 acc2)
+    else (acc, ts)
+  in
+  let (cs, ts1) = outer ts [] in
+  (List.rev cs, ts1)
+
+(* paket imzası: `S` ya da `S with type t = ...` *)
+and parse_pksig ts =
+  match tk ts with
+  | UIDENT p ->
+    let (cs, ts1) = parse_with_cs (adv ts) in
+    ((p, cs), ts1)
+  | _ -> err (adv ts) "modül tipi adı bekleniyordu"
+
+and parse_type_atom ts =
+  match tk ts with
+  | TYVAR v -> (TEVar v, adv ts)
+  | IDENT n -> (TECon (n, []), adv ts)
+  | LPAREN when peek_at ts 1 = MODULE ->
+    let ts2 = adv (adv ts) in
+    let ((p, cs), ts3) = parse_pksig ts2 in
+    let ts4 = expect ts3 RPAREN "`)`" in
+    (TEPack (p, cs), ts4)
+  | LPAREN ->
+    let (t, ts1) = parse_type (adv ts) in
+    if tk ts1 = COMMA then
+      (let rec more ts acc =
+         if tk ts = COMMA then
+           (let (a, ts2) = parse_type (adv ts) in more ts2 (a :: acc))
+         else (acc, ts)
+       in
+       let (args, ts2) = more ts1 [t] in
+       let ts3 = expect ts2 RPAREN "`)`" in
+       (match tk ts3 with
+        | IDENT n -> (TECon (n, List.rev args), adv ts3)
+        | _ -> err (adv ts3) "tip yapıcısı adı bekleniyordu"))
+    else
+      (let ts2 = expect ts1 RPAREN "`)`" in (t, ts2))
+  | other -> err ts ("tip bekleniyordu ama " ^ token_text other ^ " bulundu")
+
+(* ------------------------------------------------------------ desenler *)
+
+let rec parse_pattern ts =
+  let (p0, ts0) = parse_pat_tuple ts in
+  let rec bars p ts =
+    if tk ts = BAR then
+      (let (q, ts2) = parse_pat_tuple (adv ts) in bars (POr (p, q)) ts2)
+    else (p, ts)
+  in
+  let (p1, ts1) = bars p0 ts0 in
+  let rec ases p ts =
+    if tk ts = AS then
+      (let ts2 = adv ts in
+       match tk ts2 with
+       | IDENT s -> ases (PAs (p, s)) (adv ts2)
+       | _ -> err (adv ts2) "`as` sonrasında değişken adı bekleniyordu")
+    else (p, ts)
+  in
+  ases p1 ts1
+
+and parse_pat_tuple ts =
+  let (first, ts1) = parse_pat_cons ts in
+  if tk ts1 = COMMA then
+    (let rec more ts acc =
+       if tk ts = COMMA then
+         (let (p, ts2) = parse_pat_cons (adv ts) in more ts2 (p :: acc))
+       else (PTuple (List.rev acc), ts)
+     in
+     more ts1 [first])
+  else (first, ts1)
+
+and parse_pat_cons ts =
+  let (p, ts1) = parse_pat_app ts in
+  if tk ts1 = COLONCOLON then
+    (let (rest, ts2) = parse_pat_cons (adv ts1) in
+     (PCon ("::", Some (PTuple [p; rest]), pos_of ts1), ts2))
+  else (p, ts1)
+
+and parse_pat_app ts =
+  match tk ts with
+  | UIDENT c ->
+    let ts1 = adv ts in
+    let has_arg =
+      starts_pat_atom ts1 || (match tk ts1 with UIDENT _ -> true | _ -> false)
+    in
+    if has_arg then
+      (let (a, ts2) = parse_pat_atom ts1 in (PCon (c, Some a, pos_of ts), ts2))
+    else (PCon (c, None, pos_of ts), ts1)
+  | _ -> parse_pat_atom ts
+
+and parse_pat_atom ts =
+  let ts1 = adv ts in
+  match tk ts with
+  | UNDERSCORE -> (PWild, ts1)
+  | IDENT s -> (PVar s, ts1)
+  | UIDENT c -> (PCon (c, None, pos_of ts), ts1)
+  | INT n -> (PInt n, ts1)
+  | OP "-" -> (
+    match tk ts1 with
+    | INT n -> (PInt (0 - n), adv ts1)
+    | _ -> err (adv ts1) "`-` işaretinden sonra sayı bekleniyordu")
+  | STR s -> (PStr s, ts1)
+  | CHAR c ->
+    if tk ts1 = DOT && peek_at ts1 1 = DOT then
+      (let ts2 = adv (adv ts1) in
+       match tk ts2 with
+       | CHAR d ->
+         let ts3 = adv ts2 in
+         if d < c then err ts3 "karakter aralığının başı sonundan büyük olamaz"
+         else (PCharRange (c, d), ts3)
+       | _ -> err (adv ts2) "aralığın sonunda karakter sabiti bekleniyordu")
+    else (PChar c, ts1)
+  | TRUE -> (PBool true, ts1)
+  | FALSE -> (PBool false, ts1)
+  | LPAREN when tk ts1 = MODULE ->
+    let ts2 = adv ts1 in
+    (match tk ts2 with
+     | UIDENT m ->
+       let ts3 = expect (adv ts2) COLON "`:`" in
+       let (sg, ts4) = parse_pksig ts3 in
+       let ts5 = expect ts4 RPAREN "`)`" in
+       (pkg_marker m sg (pos_of ts), ts5)
+     | _ -> err (adv ts2) "modül adı bekleniyordu")
+  | LPAREN ->
+    if tk ts1 = RPAREN then (PUnit, adv ts1)
+    else
+      (let (p, ts2) = parse_pattern ts1 in
+       let (p2, ts3) =
+         if tk ts2 = COLON then
+           (let (t, ts4) = parse_type (adv ts2) in (PAnnot (p, t), ts4))
+         else (p, ts2)
+       in
+       let ts5 = expect ts3 RPAREN "`)`" in
+       (p2, ts5))
+  | LBRACKET ->
+    let ps = pos_of ts in
+    let nil = PCon ("[]", None, ps) in
+    let build elems = List.fold_left (fun acc e -> PCon ("::", Some (PTuple [e; acc]), ps)) nil elems in
+    if tk ts1 = RBRACKET then (nil, adv ts1)
+    else
+      (let rec loop ts acc =
+         let (p, ts2) = parse_pat_cons ts in
+         let acc2 = p :: acc in
+         if tk ts2 = SEMI then
+           (if tk (adv ts2) = RBRACKET then (acc2, adv ts2) else loop (adv ts2) acc2)
+         else (acc2, ts2)
+       in
+       let (elems, ts2) = loop ts1 [] in
+       let ts3 = expect ts2 RBRACKET "`]`" in
+       (build elems, ts3))
+  | LBRACE ->
+    let rec loop ts acc =
+      let (acc2, ts2) =
+        (match tk ts with
+         | UNDERSCORE -> (acc, adv ts)
+         | IDENT f ->
+           let ts2 = adv ts in
+           if tk ts2 = EQ then
+             (let (p, ts3) = parse_pattern (adv ts2) in ((f, p) :: acc, ts3))
+           else ((f, PVar f) :: acc, ts2)
+         | t -> err ts ("alan adı bekleniyordu ama " ^ token_text t ^ " bulundu"))
+      in
+      if tk ts2 = SEMI then
+        (if tk (adv ts2) = RBRACE then (acc2, adv ts2) else loop (adv ts2) acc2)
+      else (acc2, ts2)
+    in
+    let (fields, ts2) = loop ts1 [] in
+    let ts3 = expect ts2 RBRACE "`}`" in
+    if fields = [] then err ts3 "boş kayıt deseni"
+    else (PRecord (List.rev fields, pos_of ts), ts3)
+  | other -> err_back ts ("desen bekleniyordu ama " ^ token_text other ^ " bulundu")
+
+(* ------------------------------------------------------------ ifadeler *)
+
+let rec parse_expr ts =
+  let (e, ts1) = parse_nonseq ts in
+  if tk ts1 = SEMI then
+    (if starts_expr (adv ts1) then
+       (let (rest, ts2) = parse_expr (adv ts1) in
+        (mk (Seq (e, rest)) (pos_e e), ts2))
+     else (e, ts1))
+  else (e, ts1)
+
+and parse_nonseq ts =
+  let ps = pos_of ts in
+  match tk ts with
+  | LET when peek_at ts 1 = OPEN -> (
+    let ts3 = adv (adv ts) in
+    match tk ts3 with
+    | UIDENT p ->
+      let ts4 = expect (adv ts3) IN "`in`" in
+      let (body, ts5) = parse_expr ts4 in
+      (mk (LetOpen (p, body)) ps, ts5)
+    | _ -> err (adv ts3) "modül adı bekleniyordu")
+  | LET when peek_at ts 1 = MODULE -> (
+    let ts2 = adv (adv ts) in
+    match tk ts2 with
+    | UIDENT x ->
+      let ts3 = expect (adv ts2) EQ "`=`" in
+      (match tk ts3 with
+       | UIDENT p ->
+         let ts4 = expect (adv ts3) IN "`in`" in
+         let (body, ts5) = parse_expr ts4 in
+         (mk (LetModAlias (x, p, body)) ps, ts5)
+       | _ ->
+         let (e1, sg, ts4) = parse_val_modexpr ts3 in
+         let ts5 = expect ts4 IN "`in`" in
+         let (body, ts6) = parse_expr ts5 in
+         (mk (LetModVal (x, e1, sg, body)) ps, ts6))
+    | _ -> err (adv ts2) "modül adı bekleniyordu")
+  | LET ->
+    let (rec_, binds, ts1) = parse_let_header ts in
+    let ts2 = expect ts1 IN "`in`" in
+    let (body, ts3) = parse_expr ts2 in
+    (build_let ts3 rec_ binds body ps, ts3)
+  | FUN ->
+    let ts1 = adv ts in
+    let rec params ts acc =
+      if starts_pat_atom ts then
+        (let (p, ts2) = parse_pat_atom ts in params ts2 (p :: acc))
+      else (acc, ts)
+    in
+    let (ps_rev, ts2) = params ts1 [] in
+    if ps_rev = [] then err ts2 "`fun` sonrasında en az bir parametre bekleniyordu"
+    else
+      (let ts3 = expect ts2 ARROW "`->`" in
+       let (body, ts4) = parse_expr ts3 in
+       (List.fold_left (fun b p -> wrap_param p b ps) body ps_rev, ts4))
+  | FUNCTION ->
+    let (arms, ts1) = parse_arms (adv ts) in
+    (mk (Fun (PVar "$f", mk (Match (mk (Var "$f") ps, arms)) ps)) ps, ts1)
+  | MATCH ->
+    let (scrut, ts1) = parse_expr (adv ts) in
+    let ts2 = expect ts1 WITH "`with`" in
+    let (arms, ts3) = parse_arms ts2 in
+    (mk (Match (scrut, arms)) ps, ts3)
+  | TRY ->
+    let (body, ts1) = parse_expr (adv ts) in
+    let ts2 = expect ts1 WITH "`with`" in
+    let (arms, ts3) = parse_arms ts2 in
+    (mk (Try (body, arms)) ps, ts3)
+  | IF ->
+    let (c, ts1) = parse_expr (adv ts) in
+    let ts2 = expect ts1 THEN "`then`" in
+    let (t, ts3) = parse_nonseq ts2 in
+    if tk ts3 = ELSE then
+      (let (f, ts4) = parse_nonseq (adv ts3) in (mk (If (c, t, f)) ps, ts4))
+    else (mk (If (c, t, mk Unit ps)) ps, ts3)
+  | _ -> parse_assign ts
+
+and parse_arms ts =
+  let ts0 = if tk ts = BAR then adv ts else ts in
+  let rec loop ts acc =
+    let (pat, ts1) = parse_pattern ts in
+    let (guard, ts2) =
+      if tk ts1 = WHEN then
+        (let (g, ts) = parse_expr (adv ts1) in (Some g, ts))
+      else (None, ts1)
+    in
+    let ts3 = expect ts2 ARROW "`->`" in
+    let (body, ts4) = parse_expr ts3 in
+    let acc2 = { pat = pat; guard = guard; body = body } :: acc in
+    if tk ts4 = BAR then loop (adv ts4) acc2 else (List.rev acc2, ts4)
+  in
+  loop ts0 []
+
+and parse_assign ts =
+  let (lhs, ts1) = parse_tuple ts in
+  match tk ts1 with
+  | OP ":=" ->
+    let (rhs, ts2) = parse_nonseq (adv ts1) in
+    (app2 ":=" lhs rhs, ts2)
+  | OP "<-" -> (
+    let (rhs, ts2) = parse_nonseq (adv ts1) in
+    match lhs.e with
+    | EField (r, f) -> (mk (ESetField (r, f, rhs)) (pos_e lhs), ts2)
+    | _ -> err ts2 "`<-` işaretinin solunda `kayıt.alan` bekleniyordu")
+  | _ -> (lhs, ts1)
+
+and parse_tuple ts =
+  let (first, ts1) = parse_or ts in
+  if tk ts1 = COMMA then
+    (let rec more ts acc =
+       if tk ts = COMMA then
+         (let (e, ts2) = parse_or (adv ts) in more ts2 (e :: acc))
+       else (mk (Tuple (List.rev acc)) (pos_e first), ts)
+     in
+     more ts1 [first])
+  else (first, ts1)
+
+and parse_or ts =
+  let (lhs, ts1) = parse_and ts in
+  match tk ts1 with
+  | OP "||" ->
+    let (rhs, ts2) = parse_or (adv ts1) in
+    (mk (If (lhs, mk (Bool true) (pos_e lhs), rhs)) (pos_e lhs), ts2)
+  | _ -> (lhs, ts1)
+
+and parse_and ts =
+  let (lhs, ts1) = parse_cmp ts in
+  match tk ts1 with
+  | OP "&&" ->
+    let (rhs, ts2) = parse_and (adv ts1) in
+    (mk (If (lhs, rhs, mk (Bool false) (pos_e lhs))) (pos_e lhs), ts2)
+  | _ -> (lhs, ts1)
+
+and parse_cmp ts =
+  let (lhs, ts1) = parse_concat ts in
+  let rec go lhs ts =
+    let op =
+      (match tk ts with
+       | EQ -> Some "="
+       | OP "<>" -> Some "<>" | OP "<" -> Some "<" | OP ">" -> Some ">"
+       | OP "<=" -> Some "<=" | OP ">=" -> Some ">=" | OP "|>" -> Some "|>"
+       | _ -> None)
+    in
+    match op with
+    | None -> (lhs, ts)
+    | Some op ->
+      let (rhs, ts2) = parse_concat (adv ts) in
+      go (app2 op lhs rhs) ts2
+  in
+  go lhs ts1
+
+and parse_concat ts =
+  let (lhs, ts1) = parse_cons ts in
+  match tk ts1 with
+  | OP "^" ->
+    let (rhs, ts2) = parse_concat (adv ts1) in (app2 "^" lhs rhs, ts2)
+  | OP "@" ->
+    let (rhs, ts2) = parse_concat (adv ts1) in (app2 "@" lhs rhs, ts2)
+  | _ -> (lhs, ts1)
+
+and parse_cons ts =
+  let (lhs, ts1) = parse_add ts in
+  if tk ts1 = COLONCOLON then
+    (let (rhs, ts2) = parse_cons (adv ts1) in (cons_expr lhs rhs, ts2))
+  else (lhs, ts1)
+
+and parse_add ts =
+  let (lhs, ts1) = parse_mul ts in
+  let rec go lhs ts =
+    match tk ts with
+    | OP "+" | OP "-" | OP "+." | OP "-." ->
+      let s = (match tk ts with OP s -> s | _ -> "") in
+      let (rhs, ts2) = parse_mul (adv ts) in
+      go (app2 s lhs rhs) ts2
+    | _ -> (lhs, ts)
+  in
+  go lhs ts1
+
+and parse_mul ts =
+  let (lhs, ts1) = parse_unary ts in
+  let rec go lhs ts =
+    let op =
+      (match tk ts with
+       | STAR -> Some "*"
+       | OP "/" -> Some "/" | OP "mod" -> Some "mod" | OP "*." -> Some "*." | OP "/." -> Some "/."
+       | _ -> None)
+    in
+    match op with
+    | None -> (lhs, ts)
+    | Some op ->
+      let (rhs, ts2) = parse_unary (adv ts) in
+      go (app2 op lhs rhs) ts2
+  in
+  go lhs ts1
+
+and parse_unary ts =
+  let ps = pos_of ts in
+  match tk ts with
+  | OP "-" | OP "-." ->
+    let s = (match tk ts with OP s -> s | _ -> "") in
+    let (e, ts1) = parse_unary (adv ts) in
+    (match e.e with
+     | Int n when s = "-" -> (mk (Int (0 - n)) ps, ts1)
+     | Float f -> (mk (Float ((-1.0) *. f)) ps, ts1)
+     | _ ->
+       let f = if s = "-" then "~-" else "~-." in
+       (mk (App (mk (Var f) ps, e)) ps, ts1))
+  | OP "!" ->
+    let (e, ts1) = parse_unary (adv ts) in
+    (mk (App (mk (Var "!") ps, e)) ps, ts1)
+  | _ -> parse_app ts
+
+and parse_app ts =
+  let (f0, ts0) = parse_atom ts in
+  let rec go f ts =
+    if starts_atom ts then
+      (let (a, ts2) = parse_atom ts in go (mk (App (f, a)) (pos_e f)) ts2)
+    else (f, ts)
+  in
+  go f0 ts0
+
+and parse_atom ts =
+  let (e0, ts0) = parse_atom0 ts in
+  let rec go e ts =
+    if tk ts = DOT then
+      (let ts1 = adv ts in
+       match tk ts1 with
+       | IDENT f -> go (mk (EField (e, f)) (pos_e e)) (adv ts1)
+       | _ -> err (adv ts1) "`.` sonrasında alan adı bekleniyordu")
+    else (e, ts)
+  in
+  go e0 ts0
+
+and parse_record_fields ts =
+  let rec loop ts acc =
+    let ts1 = adv ts in
+    let (acc2, ts2) =
+      (match tk ts with
+       | IDENT f ->
+         if tk ts1 = EQ then
+           (let (v, ts3) = parse_nonseq (adv ts1) in ((f, v) :: acc, ts3))
+         else ((f, mk (Var f) (pos_of ts1)) :: acc, ts1)
+       | _ -> err ts1 "alan adı bekleniyordu")
+    in
+    if tk ts2 = SEMI then
+      (if tk (adv ts2) = RBRACE then (acc2, adv ts2) else loop (adv ts2) acc2)
+    else (acc2, ts2)
+  in
+  let (fields, ts1) = loop ts [] in
+  let ts2 = expect ts1 RBRACE "`}`" in
+  (List.rev fields, ts2)
+
+and parse_atom0 ts =
+  let ps = pos_of ts in
+  let ts1 = adv ts in
+  match tk ts with
+  | LBRACE -> (
+    match (tk ts1, peek_at ts1 1) with
+    | (IDENT _, EQ) | (IDENT _, SEMI) | (IDENT _, RBRACE) ->
+      let (fs, ts2) = parse_record_fields ts1 in
+      (mk (ERecord fs) ps, ts2)
+    | _ ->
+      let (base, ts2) = parse_or ts1 in
+      let ts3 = expect ts2 WITH "`with`" in
+      let (fs, ts4) = parse_record_fields ts3 in
+      (mk (EWith (base, fs)) ps, ts4))
+  | INT n -> (mk (Int n) ps, ts1)
+  | FLOAT f -> (mk (Float f) ps, ts1)
+  | STR s -> (mk (Str s) ps, ts1)
+  | CHAR c -> (mk (Char c) ps, ts1)
+  | TRUE -> (mk (Bool true) ps, ts1)
+  | FALSE -> (mk (Bool false) ps, ts1)
+  | IDENT s -> (mk (Var s) ps, ts1)
+  | UIDENT s -> (mk (Con s) ps, ts1)
+  | BEGIN ->
+    let (e, ts2) = parse_expr ts1 in
+    let ts3 = expect ts2 END "`end`" in
+    (e, ts3)
+  | LPAREN when tk ts1 = MODULE ->
+    let ts2 = adv ts1 in
+    (match tk ts2 with
+     | UIDENT m ->
+       let ts3 = expect (adv ts2) COLON "`:`" in
+       let (sg, ts4) = parse_pksig ts3 in
+       let ts5 = expect ts4 RPAREN "`)`" in
+       (mk (Pack (m, sg)) ps, ts5)
+     | _ -> err (adv ts2) "modül adı bekleniyordu")
+  | LPAREN ->
+    if tk ts1 = RPAREN then (mk Unit ps, adv ts1)
+    else if (match tk ts1 with OP _ | STAR | EQ -> true | _ -> false) && peek_at ts1 1 = RPAREN then
+      (let s = (match tk ts1 with OP s -> s | STAR -> "*" | _ -> "=") in
+       (mk (Var s) ps, adv (adv ts1)))
+    else
+      (let (e, ts2) = parse_expr ts1 in
+       let (e2, ts3) =
+         if tk ts2 = COLON then
+           (let (t, ts4) = parse_type (adv ts2) in (mk (Annot (e, t)) ps, ts4))
+         else (e, ts2)
+       in
+       let ts5 = expect ts3 RPAREN "`)`" in
+       (e2, ts5))
+  | LBRACKET ->
+    let nil = mk (Con "[]") ps in
+    let build elems = List.fold_left (fun acc e -> cons_expr e acc) nil elems in
+    if tk ts1 = RBRACKET then (nil, adv ts1)
+    else
+      (let rec loop ts acc =
+         let (e, ts2) = parse_nonseq ts in
+         let acc2 = e :: acc in
+         if tk ts2 = SEMI then
+           (if tk (adv ts2) = RBRACKET then (acc2, adv ts2) else loop (adv ts2) acc2)
+         else (acc2, ts2)
+       in
+       let (elems, ts2) = loop ts1 [] in
+       let ts3 = expect ts2 RBRACKET "`]`" in
+       (build elems, ts3))
+  | other -> err_back ts ("ifade bekleniyordu ama " ^ token_text other ^ " bulundu")
+
+(* ------------------------------------------------------------ let *)
+
+and parse_let_header ts =
+  let ts1 = adv ts in
+  let rec_ = tk ts1 = REC in
+  let ts2 = if rec_ then adv ts1 else ts1 in
+  let (p0, e0, ts3) = parse_binding ts2 rec_ in
+  let b0 = (p0, e0, ts3) in
+  if rec_ then
+    (let rec more ts acc =
+       if tk ts = AND then
+         (let (p, e, ts2) = parse_binding (adv ts) true in more ts2 ((p, e, ts2) :: acc))
+       else (List.rev acc, ts)
+     in
+     let (binds, ts4) = more ts3 [b0] in
+     (true, binds, ts4))
+  else if tk ts3 = AND then err ts3 "`let ... and ...` yalnızca `let rec` ile desteklenir"
+  else (false, [b0], ts3)
+
+(* (desen, gövde, kalan) *)
+and parse_binding ts rec_ =
+  let save = ts in
+  let ps = pos_of ts in
+  let name_rest =
+    (match tk ts with
+     | IDENT s -> Some (s, adv ts)
+     | _ -> if is_op_paren ts then Some (take_op_paren ts) else None)
+  in
+  let result =
+    (match name_rest with
+     | Some (name, ts1) ->
+       let rec params ts acc =
+         if starts_pat_atom ts then
+           (let (p, ts2) = parse_pat_atom ts in params ts2 (p :: acc))
+         else (acc, ts)
+       in
+       let (prms, ts2) = params ts1 [] in
+       let (locabs, ts3) =
+         if tk ts2 = COLON && peek_at ts2 1 = TYPE then
+           (let rec names ts acc =
+              (match tk ts with
+               | IDENT v -> names (adv ts) (v :: acc)
+               | DOT -> (List.rev acc, adv ts)
+               | _ -> err ts "`type a b. T` biçiminde yerel soyut tip adları bekleniyordu")
+            in
+            let (ns, ts4) = names (adv (adv ts2)) [] in
+            let (t, ts5) = parse_type ts4 in
+            (Some (ns, t), ts5))
+         else (None, ts2)
+       in
+       let (ret, ts4) =
+         if locabs = None && tk ts3 = COLON then
+           (let (t, ts) = parse_type (adv ts3) in (Some t, ts))
+         else (None, ts3)
+       in
+       if tk ts4 = EQ then
+         (let (body0, ts5) = parse_expr (adv ts4) in
+          let body1 =
+            (match (locabs, ret) with
+             | (Some (ns, t), _) -> mk (LocAbs (ns, t, body0)) ps
+             | (None, Some t) -> mk (Annot (body0, t)) ps
+             | (None, None) -> body0)
+          in
+          let body2 = List.fold_left (fun b p -> wrap_param p b ps) body1 prms in
+          Some (PVar name, body2, ts5))
+       else None
+     | None -> None)
+  in
+  match result with
+  | Some r -> r
+  | None ->
+    if rec_ then err save "`let rec` için bir isim bekleniyordu"
+    else
+      (let (p, ts1) = parse_pattern save in
+       let ts2 = expect ts1 EQ "`=`" in
+       let (body, ts3) = parse_expr ts2 in
+       (p, body, ts3))
+
+and rec_binds ts binds =
+  List.map
+    (fun (p, e, _) ->
+      match p with
+      | PVar x -> (x, e)
+      | _ -> err ts "`let rec` yalnızca isimler bağlayabilir")
+    binds
+
+and build_let ts rec_ binds body ps =
+  if rec_ then mk (LetRec (rec_binds ts binds, body)) ps
+  else
+    (match binds with
+     | (p, e, _) :: _ ->
+       (match pkg_marker_of p with
+        | Some (m, sg, _) -> mk (LetModVal (m, e, Some sg, body)) ps
+        | None -> mk (Let (p, e, body)) ps)
+     | [] -> err ts "iç hata")
+
+(* `(val e : S)` ya da `(val e)` *)
+and parse_val_modexpr ts =
+  let ts1 = expect ts LPAREN "`(`" in
+  let ts2 = expect ts1 VAL "`val`" in
+  let (e, ts3) = parse_expr ts2 in
+  if tk ts3 = COLON then
+    (let (sg, ts4) = parse_pksig (adv ts3) in
+     let ts5 = expect ts4 RPAREN "`)`" in
+     (e, Some sg, ts5))
+  else
+    (let ts5 = expect ts3 RPAREN "`)`" in
+     (e, None, ts5))
+
+(* ------------------------------------------------------------ tip bildirimleri *)
+
+let parse_type_decl_gen ts sig_ =
+  let (tl, tc) = pos_of ts in
+  let ts1 = adv ts in
+  let anon = ref 0 in
+  let anon_name () = anon := !anon + 1; "_" ^ string_of_int (!anon) in
+  let (params, ts2) =
+    (match tk ts1 with
+     | TYVAR v -> ([v], adv ts1)
+     | UNDERSCORE -> ([anon_name ()], adv ts1)
+     | LPAREN ->
+       let rec loop ts acc =
+         let ts' = adv ts in
+         let acc2 =
+           (match tk ts with
+            | TYVAR v -> v :: acc
+            | UNDERSCORE -> anon_name () :: acc
+            | _ -> err ts' "tip parametresi ('a gibi) bekleniyordu")
+         in
+         if tk ts' = COMMA then loop (adv ts') acc2 else (List.rev acc2, ts')
+       in
+       let (ps, ts3) = loop (adv ts1) [] in
+       (ps, expect ts3 RPAREN "`)`")
+     | _ -> ([], ts1))
+  in
+  let tname_ts = adv ts2 in
+  let tname = (match tk ts2 with IDENT s -> s | _ -> err tname_ts "tip adı bekleniyordu") in
+  let abstract = sig_ && tk tname_ts <> EQ in
+  let ts3 = if abstract then tname_ts else expect tname_ts EQ "`=`" in
+  let (tbody, ts4) =
+    if abstract then (Alias (TEVar "_"), ts3)
+    else
+      (match tk ts3 with
+       | BAR | UIDENT _ ->
+         let ts4 = if tk ts3 = BAR then adv ts3 else ts3 in
+         let rec loop ts ctors gctors =
+           let ts' = adv ts in
+           let c = (match tk ts with UIDENT s -> s | _ -> err ts' "yapıcı adı (büyük harfle başlayan) bekleniyordu") in
+           let (ctors2, gctors2, ts2) =
+             if tk ts' = COLON then
+               (let (te, ts2) = parse_type (adv ts') in
+                let (arg, res) = (match te with TEArrow (a, r) -> (Some a, r) | r -> (None, r)) in
+                (ctors, (c, arg, res) :: gctors, ts2))
+             else
+               (if tk ts' = OF then
+                  (let (t, ts2) = parse_type (adv ts') in ((c, Some t) :: ctors, gctors, ts2))
+                else ((c, None) :: ctors, gctors, ts'))
+           in
+           if tk ts2 = BAR then loop (adv ts2) ctors2 gctors2 else (ctors2, gctors2, ts2)
+         in
+         let (ctors, gctors, ts5) = loop ts4 [] [] in
+         if gctors <> [] then
+           (if ctors <> [] then err ts5 "GADT ve sade yapıcılar aynı tipte karıştırılamaz"
+            else (GVariant (List.rev gctors), ts5))
+         else (Variant (List.rev ctors), ts5)
+       | LBRACE ->
+         let rec loop ts acc =
+           let (mut, ts1) =
+             (match tk ts with IDENT "mutable" -> (true, adv ts) | _ -> (false, ts))
+           in
+           let ts2 = adv ts1 in
+           let f = (match tk ts1 with IDENT s -> s | _ -> err ts2 "alan adı bekleniyordu") in
+           let ts3 = expect ts2 COLON "`:`" in
+           let (t, ts4) = parse_type ts3 in
+           let acc2 = (f, mut, t) :: acc in
+           if tk ts4 = SEMI then
+             (if tk (adv ts4) = RBRACE then (acc2, adv ts4) else loop (adv ts4) acc2)
+           else (acc2, ts4)
+         in
+         let (fields, ts5) = loop (adv ts3) [] in
+         let ts6 = expect ts5 RBRACE "`}`" in
+         (Record (List.rev fields), ts6)
+       | _ -> let (t, ts5) = parse_type ts3 in (Alias t, ts5))
+  in
+  ({ tname = tname; params = params; tbody = tbody; tl = tl; tc = tc }, abstract, ts4)
+
+(* karşılıklı özyineleme için `type a = .. and b = ..` kalıpları: tl = -1 *)
+let parse_type_decls ts =
+  let (d0, _, ts1) = parse_type_decl_gen ts false in
+  let rec more ts acc =
+    if tk ts = AND then
+      (let (d, _, ts2) = parse_type_decl_gen ts false in more ts2 (d :: acc))
+    else (List.rev acc, ts)
+  in
+  let (ds, ts2) = more ts1 [d0] in
+  match ds with
+  | [d] -> ([IType d], ts2)
+  | _ ->
+    (List.map (fun d -> IType { d with tbody = Variant []; tl = -1; tc = 0 }) ds
+     @ List.map (fun d -> IType d) ds, ts2)
+
+(* ------------------------------------------------------------ program *)
+
+let rec parse_item ts =
+  match tk ts with
+  | TYPE -> parse_type_decls ts
+  | _ -> let (it, ts1) = parse_item1 ts in ([it], ts1)
+
+and parse_item1 ts =
+  match tk ts with
+  | EXCEPTION ->
+    let ps = pos_of ts in
+    let ts1 = adv ts in
+    let ts2 = adv ts1 in
+    let c = (match tk ts1 with UIDENT s -> s | _ -> err ts2 "istisna adı (büyük harfle başlayan) bekleniyordu") in
+    if tk ts2 = OF then
+      (let (t, ts3) = parse_type (adv ts2) in (IException (c, Some t, ps), ts3))
+    else (IException (c, None, ps), ts2)
+  | MODULE -> parse_module ts
+  | OPEN -> (
+    let ts1 = adv ts in
+    match tk ts1 with
+    | UIDENT p -> (IOpen (p, pos_of ts), adv ts1)
+    | _ -> err (adv ts1) "modül adı bekleniyordu")
+  | INCLUDE -> (
+    let ts1 = adv ts in
+    match tk ts1 with
+    | UIDENT p -> (IInclude (p, pos_of ts), adv ts1)
+    | _ -> err (adv ts1) "modül adı bekleniyordu")
+  | LET when peek_at ts 1 = OPEN || peek_at ts 1 = MODULE ->
+    let (e, ts1) = parse_expr ts in (IExpr e, ts1)
+  | LET ->
+    let ps = pos_of ts in
+    let (rec_, binds, ts1) = parse_let_header ts in
+    if tk ts1 = IN then
+      (let (body, ts2) = parse_expr (adv ts1) in
+       (IExpr (build_let ts2 rec_ binds body ps), ts2))
+    else if rec_ then (ILetRec (rec_binds ts1 binds), ts1)
+    else
+      (match binds with
+       | (p, e, _) :: _ -> (ILet (p, e), ts1)
+       | [] -> err ts1 "iç hata")
+  | _ -> let (e, ts1) = parse_expr ts in (IExpr e, ts1)
+
+and parse_module ts =
+  let mpos = pos_of ts in
+  let ts1 = adv ts in
+  if tk ts1 = TYPE then
+    (let ts2 = adv ts1 in
+     let ts3 = adv ts2 in
+     let name = (match tk ts2 with UIDENT n -> n | _ -> err ts3 "modül tipi adı bekleniyordu") in
+     let ts4 = expect ts3 EQ "`=`" in
+     let (sg, ts5) = parse_sigexpr ts4 in
+     (IModType (name, sg, mpos), ts5))
+  else
+    (let ts2 = adv ts1 in
+     let name = (match tk ts1 with UIDENT n -> n | _ -> err ts2 "modül adı bekleniyordu") in
+     let rec params ts acc =
+       if tk ts = LPAREN then
+         (let ts1 = adv ts in
+          let ts2 = adv ts1 in
+          let x = (match tk ts1 with UIDENT n -> n | _ -> err ts2 "functor parametre adı bekleniyordu") in
+          let ts3 = expect ts2 COLON "`:`" in
+          let (sg, ts4) = parse_sigexpr ts3 in
+          let ts5 = expect ts4 RPAREN "`)`" in
+          params ts5 ((x, Some sg) :: acc))
+       else (List.rev acc, ts)
+     in
+     let (prms, ts3) = params ts2 [] in
+     let (msig, ts4) =
+       if tk ts3 = COLON then
+         (let (sg, ts) = parse_sigexpr (adv ts3) in (Some sg, ts))
+       else (None, ts3)
+     in
+     let ts5 = expect ts4 EQ "`=`" in
+     let (body, ts6) = parse_modexpr ts5 in
+     (IModule { mname = name; mparams = prms; msig = msig; mbody = body; mpl = fst mpos; mpc = snd mpos }, ts6))
+
+and parse_modexpr ts =
+  let (mel, mec) = pos_of ts in
+  let mk_m d = { m = d; mel = mel; mec = mec } in
+  match tk ts with
+  | STRUCT ->
+    let rec loop ts acc =
+      if tk ts = END then (List.rev acc, ts)
+      else
+        (let rec skip ts = if tk ts = SEMISEMI then skip (adv ts) else ts in
+         let ts1 = skip ts in
+         if tk ts1 = END then (List.rev acc, ts1)
+         else if tk ts1 = EOF then err ts1 "`end` bekleniyordu"
+         else
+           (let (its, ts2) = parse_item ts1 in
+            let acc2 =
+              List.fold_left
+                (fun a it ->
+                  match it with
+                  | IExpr e ->
+                    err_at (pos_e e) "modül gövdesinde çıplak ifade olamaz; `let _ = ...` kullanın"
+                  | _ -> it :: a)
+                acc its
+            in
+            loop ts2 acc2))
+    in
+    let (items, ts1) = loop (adv ts) [] in
+    let ts2 = expect ts1 END "`end`" in
+    (mk_m (MStruct items), ts2)
+  | LPAREN when peek_at ts 1 = VAL ->
+    let (e, sg, ts1) = parse_val_modexpr ts in
+    (mk_m (MVal (e, sg)), ts1)
+  | UIDENT p ->
+    let rec apps base ts =
+      if tk ts = LPAREN then
+        (let (arg, ts2) = parse_modexpr (adv ts) in
+         let ts3 = expect ts2 RPAREN "`)`" in
+         apps (mk_m (MApp (base, arg))) ts3)
+      else (base, ts)
+    in
+    apps (mk_m (MPath p)) (adv ts)
+  | LPAREN ->
+    let (me, ts1) = parse_modexpr (adv ts) in
+    let (me2, ts2) =
+      if tk ts1 = COLON then
+        (let (sg, ts) = parse_sigexpr (adv ts1) in (mk_m (MConstraint (me, sg)), ts))
+      else (me, ts1)
+    in
+    let ts3 = expect ts2 RPAREN "`)`" in
+    (me2, ts3)
+  | t -> err ts ("modül ifadesi bekleniyordu ama " ^ token_text t ^ " bulundu")
+
+(* `S with type 'a t = ... and type u = ...` *)
+and parse_with ts base =
+  let (cs, ts1) = parse_with_cs ts in
+  if cs = [] then (base, ts1) else (SigWith (base, cs), ts1)
+
+and parse_sigexpr ts =
+  match tk ts with
+  | SIG ->
+    let rec loop ts acc =
+      if tk ts = END then (List.rev acc, ts)
+      else if tk ts = EOF then err ts "`end` bekleniyordu"
+      else
+        (let ts1 = adv ts in
+         let ps = pos_of ts in
+         match tk ts with
+         | VAL ->
+           let ts2 = adv ts1 in
+           let (name, ts3) =
+             (match tk ts1 with
+              | IDENT s -> (s, ts2)
+              | LPAREN ->
+                let s = (match tk ts2 with OP s -> s | STAR -> "*" | EQ -> "=" | _ -> err (adv ts2) "işleç bekleniyordu") in
+                let ts3 = expect (adv ts2) RPAREN "`)`" in
+                (s, ts3)
+              | _ -> err ts2 "değer adı bekleniyordu")
+           in
+           let ts4 = expect ts3 COLON "`:`" in
+           let (t, ts5) = parse_type ts4 in
+           loop ts5 (SVal (name, t, ps) :: acc)
+         | TYPE ->
+           let (d, abs, ts2) = parse_type_decl_gen ts true in
+           loop ts2 (SType (d, abs) :: acc)
+         | EXCEPTION -> (
+           let ts2 = adv ts1 in
+           match tk ts1 with
+           | UIDENT s ->
+             if tk ts2 = OF then
+               (let (t, ts3) = parse_type (adv ts2) in loop ts3 (SExn (s, Some t, ps) :: acc))
+             else loop ts2 (SExn (s, None, ps) :: acc)
+           | _ -> err ts2 "istisna adı bekleniyordu")
+         | INCLUDE -> (
+           let ts2 = adv ts1 in
+           match tk ts1 with
+           | UIDENT s -> loop ts2 (SInclude s :: acc)
+           | _ -> err ts2 "modül tipi adı bekleniyordu")
+         | MODULE -> (
+           let ts2 = adv ts1 in
+           match tk ts1 with
+           | UIDENT s ->
+             let ts3 = expect ts2 COLON "`:`" in
+             let (sg, ts4) = parse_sigexpr ts3 in
+             loop ts4 (SMod (s, sg) :: acc)
+           | _ -> err ts2 "modül adı bekleniyordu")
+         | t ->
+           err ts
+             ("imza öğesi (val/type/exception/module) bekleniyordu ama " ^ token_text t ^ " bulundu"))
+    in
+    let (items, ts1) = loop (adv ts) [] in
+    let ts2 = expect ts1 END "`end`" in
+    parse_with ts2 (SigBody items)
+  | UIDENT p -> parse_with (adv ts) (SigPath p)
+  | t -> err ts ("imza bekleniyordu ama " ^ token_text t ^ " bulundu")
+
+let rec rev_append l acc = match l with [] -> acc | x :: r -> rev_append r (x :: acc)
+
+let rec nth_opt l k =
+  match l with [] -> None | x :: r -> if k = 0 then Some x else nth_opt r (k - 1)
+
+let parse_program src =
+  let toks = lex src in
+  let n = List.length toks in
+  (* EOF'tan önceki tokenın konumu *)
+  eof_prev := (match nth_opt toks (n - 2) with Some (_, l, c) -> (l, c) | None -> (1, 1));
+  let rec skip ts = if tk ts = SEMISEMI then skip (adv ts) else ts in
+  let rec loop ts acc =
+    let ts1 = skip ts in
+    if tk ts1 = EOF then List.rev acc
+    else
+      (let (its, ts2) = parse_item ts1 in
+       let acc2 = rev_append its acc in
+       match tk ts2 with
+       | SEMISEMI | EOF | LET | TYPE | EXCEPTION | MODULE | OPEN | INCLUDE -> loop ts2 acc2
+       | t ->
+         err ts2
+           ("beklenmeyen " ^ token_text t ^ "; bir önceki tanımın sonunda `;;` eksik olabilir"))
+  in
+  loop toks []

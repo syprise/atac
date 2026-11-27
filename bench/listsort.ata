@@ -1,0 +1,11 @@
+let rec gen n seed acc = if n = 0 then acc else gen (n - 1) ((seed * 1103515245 + 12345) mod 1000003) (seed :: acc)
+let () =
+  let xs = gen 200000 42 [] in
+  let s = List.sort compare xs in
+  let ys = List.map (fun x -> x * 2) s in
+  let zs = List.filter (fun x -> x mod 3 = 0) ys in
+  let total = List.fold_left (fun a x -> a + x) 0 zs in
+  print_int (List.length s); print_newline ();
+  print_int (List.length zs); print_newline ();
+  print_int total; print_newline ();
+  print_int (List.hd s); print_newline ()

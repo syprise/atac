@@ -1,0 +1,7 @@
+(* kısıtlı paket tipi kısıtsız ile karışmaz; `Sub.t` kısıtlıyken int, açmada X.Sub.t = int olduğundan yanlış kullanım *)
+module type S = sig module Sub : sig type t val v : t end end
+module M = struct module Sub = struct type t = int let v = 1 end end
+let f (x : (module S with type Sub.t = int)) =
+  let module X = (val x : S with type Sub.t = int) in
+  X.Sub.v ^ "s"
+let _ = f (module M : S with type Sub.t = int)

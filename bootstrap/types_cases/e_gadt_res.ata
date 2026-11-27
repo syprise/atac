@@ -1,0 +1,2 @@
+type _ t = A : int -> int
+let x = 1

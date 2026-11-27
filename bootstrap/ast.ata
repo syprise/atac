@@ -1,0 +1,96 @@
+(* Atac AST'si (src/syntax.ml'in Atac karşılığı). Konum: (satır, sütun) yerine l ve c alanları. *)
+
+type texpr =
+  | TEVar of string
+  | TECon of string * texpr list
+  | TEArrow of texpr * texpr
+  | TETuple of texpr list
+  | TEPack of string * (string * string list * texpr) list
+
+type pat =
+  | PWild
+  | PVar of string
+  | PInt of int
+  | PStr of string
+  | PChar of int
+  | PCharRange of int * int
+  | PBool of bool
+  | PUnit
+  | PTuple of pat list
+  | PCon of string * pat option * (int * int)
+  | PAnnot of pat * texpr
+  | PAs of pat * string
+  | POr of pat * pat
+  | PRecord of (string * pat) list * (int * int)
+
+type expr = { e : expr_desc; l : int; c : int }
+and expr_desc =
+  | Int of int
+  | Float of float
+  | Str of string
+  | Char of int
+  | Bool of bool
+  | Unit
+  | Var of string
+  | Con of string
+  | Tuple of expr list
+  | App of expr * expr
+  | Fun of pat * expr
+  | Let of pat * expr * expr
+  | LetRec of (string * expr) list * expr
+  | If of expr * expr * expr
+  | Match of expr * arm list
+  | Seq of expr * expr
+  | Annot of expr * texpr
+  | Try of expr * arm list
+  | ERecord of (string * expr) list
+  | EField of expr * string
+  | EWith of expr * (string * expr) list
+  | ESetField of expr * string * expr
+  | LetOpen of string * expr
+  | LocAbs of string list * texpr * expr
+  | Pack of string * (string * (string * string list * texpr) list)
+  | LetModVal of string * expr * (string * (string * string list * texpr) list) option * expr
+  | LetModAlias of string * string * expr
+and arm = { pat : pat; guard : expr option; body : expr }
+
+type type_body =
+  | Variant of (string * texpr option) list
+  | GVariant of (string * texpr option * texpr) list
+  | Alias of texpr
+  | Record of (string * bool * texpr) list
+
+type type_decl = { tname : string; params : string list; tbody : type_body; tl : int; tc : int }
+
+type item =
+  | IModule of module_decl
+  | IModType of string * sigexpr * (int * int)
+  | IOpen of string * (int * int)
+  | IInclude of string * (int * int)
+  | ICoerce of string option * string * texpr * texpr * (int * int)
+  | IExpr of expr
+  | ILet of pat * expr
+  | ILetRec of (string * expr) list
+  | IType of type_decl
+  | IException of string * texpr option * (int * int)
+and module_decl =
+  { mname : string; mparams : (string * sigexpr option) list; msig : sigexpr option; mbody : modexpr;
+    mpl : int; mpc : int }
+and modexpr = { m : modexpr_desc; mel : int; mec : int }
+and modexpr_desc =
+  | MStruct of item list
+  | MPath of string
+  | MApp of modexpr * modexpr
+  | MConstraint of modexpr * sigexpr
+  | MVal of expr * (string * (string * string list * texpr) list) option
+and sigexpr =
+  | SigPath of string
+  | SigBody of sig_item list
+  | SigWith of sigexpr * (string * string list * texpr) list
+and sig_item =
+  | SVal of string * texpr * (int * int)
+  | SType of type_decl * bool
+  | STypeR of type_decl
+  | SExn of string * texpr option * (int * int)
+  | SMod of string * sigexpr
+  | SInclude of string

@@ -1,0 +1,5 @@
+(* İşlev değerleri karşılaştırılamaz: yakalanamayan çalışma zamanı hatası *)
+let b x = if x then "t" else "f"
+let () = print_endline "once"
+let () = try print_endline (b ((fun x -> x) = (fun x -> x))) with _ -> print_endline "yakalandi"
+let () = print_endline "burası çalışmaz"

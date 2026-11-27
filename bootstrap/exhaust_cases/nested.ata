@@ -1,0 +1,16 @@
+type t = A | B | C
+let n1 (a, b, c) = match (a, b, c) with (A, A, A) -> 1 | (B, _, _) -> 2 | (_, B, _) -> 3
+let n2 (a, b) = match (a, b) with (A, _) | (_, A) -> 1 | (B, B) -> 2
+let n3 (a, b) = match (a, b) with (A, A) | (B, B) | (C, C) -> 1 | (A, B) | (B, A) -> 2
+let n4 x = match x with ((A | B), (A | B)) -> 1 | (C, _) -> 2
+let n5 x = match x with ((a, b), c) -> 1
+let n6 x = match x with ([], _) -> 0 | (_, []) -> 1 | (_ :: _, _ :: _) -> 2
+let n7 x = match x with ([A], _) -> 0 | ([], B) -> 1
+let n8 x = match x with (Some A, Some B) -> 0 | (None, _) -> 1 | (_, None) -> 2
+let n9 x = match x with Ok (Some A) -> 0 | Error (A, _) -> 1
+let n10 x = match x with (1, "a") -> 0 | (_, "b") -> 1 | (2, _) -> 2
+let n11 (x : int * (string * char)) = match x with (1, ("a", 'c')) -> 0 | (_, (_, 'd')) -> 1
+let n12 x = match x with ((), (), ()) -> 0
+let n13 x = match x with (true, (A | B)) -> 0 | (false, C) -> 1
+let n14 x = match x with [A; B] | [B; A] -> 0 | [C] -> 1
+let n15 x = match x with _ :: _ :: _ :: _ -> 0 | _ :: _ -> 1 | [] -> 2 | [_; _; _] -> 3

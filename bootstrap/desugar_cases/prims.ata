@@ -1,0 +1,46 @@
+let a = print_string "x"
+let b = print_endline "y"
+let c = string_of_int 3
+let d = 1 + 2
+let e = (+) 1
+let f = (+)
+let g = (fun x -> x + 1) 2
+let h = List.length [1; 2]
+let i = String.length "abc"
+let j = String.sub "abcdef" 1 2
+let k = String.sub "abcdef" 1
+let l = let p = print_string in p "x"
+let m = fst (1, 2)
+let n = 1 + 2 * 3 - 4 / 2 mod 3
+let o = 1 < 2 && 2 > 1 || 3 = 3
+let p = "a" ^ "b" ^ "c"
+let q = not true
+let r = ref 0
+let s = (!r) + 1
+let () = r := 5
+let t = ignore 1
+let u = compare 1 2
+let v = float_of_int 3 +. 1.5 *. 2.0
+let w = (-1) + (- 2)
+let x = 1.5e10
+let y = 3.14
+let z = 0.1 +. 0.2
+let print_string = fun s -> s
+let a2 = print_string "shadowed"
+let b2 = Char.code 'a'
+let c2 = Char.chr 65
+let d2 = String.concat ", " ["a"; "b"]
+let e2 = String.get "abc" 1
+let f2 = Sys.args ()
+let g2 = (|>) 1 (fun x -> x)
+let h2 = 1 |> string_of_int |> print_string
+let i2 = [1; 2] @ [3]
+let j2 = Some 1
+let k2 = max 1 2
+let l2 x = x + 1 + 2
+let m2 = "esc\n\t\"\\ü"
+let n2 = '\n'
+let o2 = 'ü'
+let p2 = 1_000
+let q2 = 255
+let r2 = [1.0; 2.5; 1e-5; 1e100]

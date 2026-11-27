@@ -1,0 +1,1 @@
+let f = try (let rec x = 1 in x) with _ -> (let rec y = 2 in y)

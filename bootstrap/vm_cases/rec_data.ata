@@ -1,0 +1,22 @@
+type shape = Circle of float | Rect of float * float | Named of { n : int }
+type tree = Leaf | Node of tree * int * tree
+let rec insert t x = match t with
+  | Leaf -> Node (Leaf, x, Leaf)
+  | Node (l, v, r) -> if x < v then Node (insert l x, v, r) else Node (l, v, insert r x)
+let rec to_list t = match t with Leaf -> [] | Node (l, v, r) -> to_list l @ [v] @ to_list r
+let () = print_endline (String.concat " " (List.map string_of_int (to_list (List.fold_left insert Leaf [5; 2; 8; 1; 9; 3]))))
+type cell = { mutable v : int; name : string }
+let c = { v = 1; name = "c" }
+let c2 = { c with v = 10 }
+let () = c.v <- c.v + 5; print_int (c.v + c2.v); print_newline ()
+let area s = match s with Circle r -> 3.0 *. r *. r | Rect (w, h) -> w *. h | Named _ -> 0.0
+let () = print_endline (string_of_float (area (Circle 2.0) +. area (Rect (2.0, 3.5))))
+let rec even n = if n = 0 then true else odd (n - 1) and odd n = if n = 0 then false else even (n - 1)
+let () = print_endline (if even 10 then "even" else "odd")
+let () = let (a, b) = (1, 2) in let [x; y] = [a; b] in print_int (x + y); print_newline ()
+let (p, q) = (10, "s")
+let { v = vv; name = nn } = c
+let () = print_endline (string_of_int p ^ q ^ string_of_int vv ^ nn)
+let counter = let n = ref 0 in fun () -> n := !n + 1; !n
+let () = ignore (counter ()); ignore (counter ()); print_int (counter ()); print_newline ()
+let () = let [a; b] = [1; 2; 3] in print_int a

@@ -1,0 +1,14 @@
+module type ORD = sig type t val cmp : t -> t -> int end
+module type SET = sig type elt type t val empty : t val add : elt -> t -> t end
+module Make (O : ORD) : SET with type elt = O.t = struct
+  type elt = O.t
+  type t = elt list
+  let empty = []
+  let add x s = x :: s
+end
+module I = struct type t = int let cmp a b = a - b end
+module S1 = Make (I)
+module I2 = struct type t = int let cmp a b = a end
+module S2 = Make (I2)
+module S3 : SET = Make (I)
+let z = S1.add 1 S1.empty

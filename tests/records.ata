@@ -1,0 +1,22 @@
+type point = { x : int; y : int }
+type 'a box = { mutable v : 'a; tag : string }
+type person = { name : string; age : int; mutable score : float }
+
+let p = { x = 1; y = 2 }
+let q = { p with y = 10 }
+let norm1 pt = pt.x + pt.y
+let b = { v = 5; tag = "five" }
+let _ = b.v <- b.v + 1
+let pb = { v = "hi"; tag = "s" }
+let incr_all (b : int box) = b.v <- b.v + 1; b.v
+let who = { name = "Ada"; age = 36; score = 1.5 }
+let desc { name; age; _ } = name ^ ":" ^ string_of_int age
+let origin = function { x = 0; y = 0 } -> true | _ -> false
+let swap { x; y } = { x = y; y = x }
+let _ = print_endline (desc who)
+let _ = print_int (norm1 q + b.v + incr_all b); print_newline ()
+let _ = who.score <- who.score +. 1.0
+let eq = p = { x = 1; y = 2 }
+let pt_x = (swap p).x
+let id_box b = b
+let _ = print_endline (if eq then "eq" else "ne"); print_int pt_x; print_newline ()

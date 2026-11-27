@@ -1,0 +1,11 @@
+(* C arka ucu sürücüsü (tek başına): `atac birleşik.ata dosya.ata` -> OCaml'daki `atac --emit-c dosya.ata` ile aynı C metni.
+   Birleşik dosya = lexer ... bytecode(+bytecode_main kırpılmış) ... runtime_c_str.ata + emit_c.ata + bu dosya (vm gerekmez
+   ama atac_tam.ata zaten hepsini içerir; kullanıcı yolu `atac_tam.ata --emit-c`). Prelude gömülüdür (prelude_str.ata), herhangi bir dizinden çalışır. `--no-prune` = ATAC_NO_PRUNE=1. *)
+
+let ecm_main () =
+  match Sys.args () with
+  | "--no-prune" :: path :: _ -> print_string (ec_run (read_file path) true)
+  | path :: _ -> print_string (ec_run (read_file path) false)
+  | [] -> print_endline "kullanım: atac birleşik.ata [--no-prune] dosya.ata"
+
+let () = ecm_main ()

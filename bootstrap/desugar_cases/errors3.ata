@@ -1,0 +1,1 @@
+let a = (let rec x = 1 in fun y -> y) (let rec z = 2 in z)

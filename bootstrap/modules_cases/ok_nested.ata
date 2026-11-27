@@ -1,0 +1,26 @@
+module Outer = struct
+  type color = Red | Green | Blue of int
+  type pt = { x : int; mutable y : int }
+  exception Oops of string
+  let base = 10
+  module Inner = struct
+    let f a = a + base
+    type 'a box = Box of 'a
+    let wrap x = Box x
+    module Deep = struct let g = f let rec h n = if n = 0 then 0 else h (n - 1) and k n = h n end
+  end
+  let use = Inner.Deep.g 3
+  let mk () = { x = 1; y = 2 }
+  let sw (p : pt) = p.y <- p.x; { p with x = 3 }
+  let isred c = match c with Red -> true | Blue _ -> false | _ -> false
+end
+module Alias = Outer.Inner
+module Alias2 = Alias.Deep
+let a = Alias2.g 1
+let b = Outer.Inner.wrap 3
+let c = match Outer.mk () with { x; y } -> x + y
+let d = try raise (Outer.Oops "x") with Outer.Oops s -> s | _ -> "o"
+open Outer
+let e = isred Red
+let f = let open Inner in f 3
+let g = Inner.Box 3

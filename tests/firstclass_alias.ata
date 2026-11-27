@@ -1,0 +1,37 @@
+(* yerel modül takma adı: let module X = M in ... *)
+module Shape = struct
+  module Util = struct
+    let double x = x * 2
+    type t = int
+    let zero : t = 0
+  end
+  let name = "shape"
+end
+let () =
+  let module U = Shape.Util in
+  print_int (U.double 21); print_newline ();
+  let (z : U.t) = U.zero in
+  print_int z; print_newline ()
+
+(* iç içe takma adlar ve gölgeleme *)
+module A = struct let f () = "A.f" end
+module B = struct let f () = "B.f" end
+let () =
+  let module X = A in
+  print_endline (X.f ());
+  let module X = B in
+  print_endline (X.f ());
+  let module Y = X in
+  print_endline (Y.f ())
+
+(* takma ad `let open` ile ve paketten açılan modülle birlikte *)
+module type SHOW = sig type t val v : t val show : t -> string end
+module IntShow = struct type t = int let v = 5 let show = string_of_int end
+let () =
+  let m = (module IntShow : SHOW) in
+  let module P = (val m : SHOW) in
+  let module Q = P in
+  print_endline (Q.show Q.v)
+let () = let module L = List in print_int (L.length [ 1; 2; 3 ]); print_newline ()
+let f x = let module S = String in S.length x
+let () = print_int (f "abc"); print_newline ()

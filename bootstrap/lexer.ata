@@ -1,0 +1,281 @@
+(* Atac lexer'ı, Atac ile yazılmış (bootstrap 1. adım).
+   Girdi: kaynak metni; çıktı: (token, satır, sütun) listesi. OCaml'daki src/lexer.ml ile aynı
+   davranışı gösterir; `atac bootstrap/lexer.ata dosya.ata` token dökümünü yazar ve
+   `atac --tokens dosya.ata` çıktısıyla birebir aynı olmalıdır. *)
+
+type token =
+  | INT of int
+  | FLOAT of float
+  | STR of string
+  | CHAR of int
+  | IDENT of string
+  | UIDENT of string
+  | TYVAR of string
+  | OP of string
+  | LET | REC | IN | FUN | FUNCTION | MATCH | WITH | IF | THEN | ELSE
+  | TYPE | OF | AND | TRUE | FALSE | WHEN | BEGIN | END | TRY | EXCEPTION
+  | MODULE | STRUCT | SIG | OPEN | VAL | INCLUDE | AS
+  | LBRACE | RBRACE | DOT
+  | LPAREN | RPAREN | LBRACKET | RBRACKET | COMMA | SEMI | SEMISEMI
+  | COLONCOLON | COLON | ARROW | BAR | EQ | UNDERSCORE | STAR
+  | EOF
+
+exception Lex_error of string * int * int
+
+let is_digit c = c >= '0' && c <= '9'
+let is_lower c = (c >= 'a' && c <= 'z') || c = '_' || Char.code c >= 128
+let is_upper c = c >= 'A' && c <= 'Z'
+let is_alpha c = (is_lower c && c <> '_') || is_upper c
+let is_ident_char c = is_lower c || is_upper c || is_digit c || c = '\''
+let is_op_char c =
+  match c with
+  | '+' | '-' | '*' | '/' | '<' | '>' | '=' | '!' | '@' | '^' | '&' | '|' | ':' | '%' | '~' -> true
+  | _ -> false
+
+let keyword s =
+  match s with
+  | "_" -> UNDERSCORE | "let" -> LET | "rec" -> REC | "in" -> IN
+  | "fun" -> FUN | "function" -> FUNCTION | "match" -> MATCH | "with" -> WITH
+  | "if" -> IF | "then" -> THEN | "else" -> ELSE | "type" -> TYPE
+  | "of" -> OF | "and" -> AND | "true" -> TRUE | "false" -> FALSE
+  | "try" -> TRY | "exception" -> EXCEPTION
+  | "module" -> MODULE | "struct" -> STRUCT | "sig" -> SIG | "open" -> OPEN
+  | "val" -> VAL | "include" -> INCLUDE | "as" -> AS
+  | "when" -> WHEN | "begin" -> BEGIN | "end" -> END
+  | "mod" -> OP "mod"
+  | _ -> IDENT s
+
+(* Ters sırada toplanmış karakter listesinden metin *)
+let text_of_rev cs = String.of_list (List.rev cs)
+
+(* Tüm basamakları (ve atlanan `_`) tüket; ters sırada birikim, kalan, sütun döner *)
+let rec digits cs col acc =
+  match cs with
+  | d :: r when is_digit d -> digits r (col + 1) (d :: acc)
+  | _ -> (acc, cs, col)
+
+let rec digits_us cs col acc =
+  match cs with
+  | d :: r when is_digit d -> digits_us r (col + 1) (d :: acc)
+  | '_' :: r -> digits_us r (col + 1) acc
+  | _ -> (acc, cs, col)
+
+let rec take_ident cs col acc =
+  match cs with
+  | c :: r when is_ident_char c -> take_ident r (col + 1) (c :: acc)
+  | _ -> (acc, cs, col)
+
+let rec take_ops cs col acc =
+  match cs with
+  | c :: r when is_op_char c -> take_ops r (col + 1) (c :: acc)
+  | _ -> (acc, cs, col)
+
+(* İç içe yorum: (kalan, satır, sütun) *)
+let rec skip_comment cs line col depth sl sc =
+  match cs with
+  | '(' :: '*' :: r -> skip_comment r line (col + 2) (depth + 1) sl sc
+  | '*' :: ')' :: r ->
+    if depth = 1 then (r, line, col + 2)
+    else skip_comment r line (col + 2) (depth - 1) sl sc
+  | '\n' :: r -> skip_comment r (line + 1) 1 depth sl sc
+  | _ :: r -> skip_comment r line (col + 1) depth sl sc
+  | [] -> raise (Lex_error ("yorum kapatılmamış: `*)` bekleniyordu", sl, sc))
+
+(* `'` bir karakter sabiti mi başlatıyor ('a', '\n', 'ğ'), yoksa tip değişkeni mi ('a)? *)
+let char_literal_ahead cs =
+  match cs with
+  | '\'' :: '\\' :: _ -> true
+  | '\'' :: _ :: '\'' :: _ -> true
+  | _ -> false
+
+(* Niteli isimler: List.map, Shape.Util.double ... ; (metin, UIDENT mi, kalan, sütun) *)
+let rec take_path cs col acc =
+  let (rs, rest, col1) = take_ident cs col [] in
+  let last_upper = (match List.rev rs with c :: _ -> is_upper c | [] -> false) in
+  match rest with
+  | '.' :: d :: _ when is_alpha d -> take_path (List.tl rest) (col1 + 1) ('.' :: (rs @ acc))
+  | _ -> (rs @ acc, last_upper, rest, col1)
+
+let escape_of o =
+  match o with
+  | 'n' -> Some 10 | 't' -> Some 9 | 'r' -> Some 13 | '0' -> Some 0
+  | '\\' -> Some 92 | '\'' -> Some 39 | '"' -> Some 34
+  | _ -> None
+
+(* Çok baytlı UTF-8 değil, kod noktası listesi üzerinde çalıştığımız için karakter tek öğedir. *)
+let lex_char_literal cs line col =
+  (* cs `'` ile başlıyor *)
+  match cs with
+  | _ :: '\\' :: o :: r -> (
+    match escape_of o with
+    | Some code -> (
+      match r with
+      | '\'' :: r2 -> (CHAR code, r2, col + 4)
+      | _ -> raise (Lex_error ("karakter sabiti `'` ile kapanmalı", line, col)))
+    | None ->
+      raise (Lex_error ("bilinmeyen kaçış dizisi: \\" ^ Char.to_string o, line, col)))
+  | _ :: ch :: r -> (
+    match r with
+    | '\'' :: r2 -> (CHAR (Char.code ch), r2, col + 3)
+    | _ -> raise (Lex_error ("karakter sabiti `'` ile kapanmalı", line, col)))
+  | _ -> raise (Lex_error ("karakter sabiti `'` ile kapanmalı", line, col))
+
+(* Dizgi: (token, kalan, satır, sütun); sl/sc dizginin başlangıcı *)
+let rec lex_string cs line col acc sl sc =
+  match cs with
+  | [] -> raise (Lex_error ("dizgi kapatılmamış", sl, sc))
+  | '"' :: r -> (STR (text_of_rev acc), r, line, col + 1)
+  | '\\' :: [] -> raise (Lex_error ("dizgi kapatılmamış", sl, sc))
+  | '\\' :: o :: r -> (
+    match o with
+    | 'n' -> lex_string r line (col + 2) ('\n' :: acc) sl sc
+    | 't' -> lex_string r line (col + 2) ('\t' :: acc) sl sc
+    | 'r' -> lex_string r line (col + 2) ('\r' :: acc) sl sc
+    | '\\' -> lex_string r line (col + 2) ('\\' :: acc) sl sc
+    | '"' -> lex_string r line (col + 2) ('"' :: acc) sl sc
+    | _ -> raise (Lex_error ("bilinmeyen kaçış dizisi: \\" ^ Char.to_string o, sl, sc)))
+  | '\n' :: r -> lex_string r (line + 1) 1 ('\n' :: acc) sl sc
+  | c :: r -> lex_string r line (col + 1) (c :: acc) sl sc
+
+(* Sayı: (token, kalan, sütun) *)
+let lex_number cs line col =
+  let (ip, r1, c1) = digits_us cs col [] in
+  let has_frac = (match r1 with '.' :: d :: _ -> is_digit d | _ -> false) in
+  let (a2, r2, c2) =
+    if has_frac then
+      (match r1 with
+       | _ :: r -> digits r (c1 + 1) ('.' :: ip)
+       | [] -> (ip, r1, c1))
+    else (ip, r1, c1)
+  in
+  let has_exp =
+    (match r2 with
+     | ('e' | 'E') :: d :: _ when is_digit d -> true
+     | ('e' | 'E') :: sg :: d :: _ when (sg = '+' || sg = '-') && is_digit d -> true
+     | _ -> false)
+  in
+  let (a3, r3, c3) =
+    if has_exp then
+      (match r2 with
+       | _ :: sg :: r when sg = '+' || sg = '-' -> (
+         match r with
+         | d :: _ when is_digit d -> digits r (c2 + 2) (sg :: 'e' :: a2)
+         | _ -> (a2, r2, c2))
+       | _ :: r -> digits r (c2 + 1) ('e' :: a2)
+       | [] -> (a2, r2, c2))
+    else (a2, r2, c2)
+  in
+  let text = text_of_rev a3 in
+  if has_frac || has_exp then (FLOAT (float_of_string text), r3, c3)
+  else
+    (match (try Some (int_of_string text) with Failure _ -> None) with
+     | Some v -> (INT v, r3, c3)
+     | None -> raise (Lex_error ("tamsayı çok büyük: " ^ text, line, col)))
+
+let rec lex_loop cs line col acc =
+  match cs with
+  | [] -> List.rev ((EOF, line, col) :: acc)
+  | (' ' | '\t' | '\r') :: r -> lex_loop r line (col + 1) acc
+  | '\n' :: r -> lex_loop r (line + 1) 1 acc
+  | '(' :: '*' :: r ->
+    let (r2, l2, c2) = skip_comment r line (col + 2) 1 line col in
+    lex_loop r2 l2 c2 acc
+  | c :: _ when is_digit c ->
+    let (tok, r2, c2) = lex_number cs line col in
+    lex_loop r2 line c2 ((tok, line, col) :: acc)
+  | c :: _ when is_lower c ->
+    let (rs, r2, c2) = take_ident cs col [] in
+    lex_loop r2 line c2 ((keyword (text_of_rev rs), line, col) :: acc)
+  | c :: _ when is_upper c ->
+    let (rs, last_upper, r2, c2) = take_path cs col [] in
+    let s = text_of_rev rs in
+    lex_loop r2 line c2 (((if last_upper then UIDENT s else IDENT s), line, col) :: acc)
+  | '\'' :: _ when char_literal_ahead cs ->
+    let (tok, r2, c2) = lex_char_literal cs line col in
+    lex_loop r2 line c2 ((tok, line, col) :: acc)
+  | '\'' :: r ->
+    let (rs, r2, c2) = take_ident r (col + 1) [] in
+    if rs = [] then raise (Lex_error ("karakter sabitleri desteklenmiyor", line, col))
+    else lex_loop r2 line c2 ((TYVAR (text_of_rev rs), line, col) :: acc)
+  | '"' :: r ->
+    let (tok, r2, l2, c2) = lex_string r line (col + 1) [] line col in
+    lex_loop r2 l2 c2 ((tok, line, col) :: acc)
+  | '(' :: r -> lex_loop r line (col + 1) ((LPAREN, line, col) :: acc)
+  | ')' :: r -> lex_loop r line (col + 1) ((RPAREN, line, col) :: acc)
+  | '[' :: r -> lex_loop r line (col + 1) ((LBRACKET, line, col) :: acc)
+  | ']' :: r -> lex_loop r line (col + 1) ((RBRACKET, line, col) :: acc)
+  | '{' :: r -> lex_loop r line (col + 1) ((LBRACE, line, col) :: acc)
+  | '}' :: r -> lex_loop r line (col + 1) ((RBRACE, line, col) :: acc)
+  | '.' :: r -> lex_loop r line (col + 1) ((DOT, line, col) :: acc)
+  | ',' :: r -> lex_loop r line (col + 1) ((COMMA, line, col) :: acc)
+  | ';' :: ';' :: r -> lex_loop r line (col + 2) ((SEMISEMI, line, col) :: acc)
+  | ';' :: r -> lex_loop r line (col + 1) ((SEMI, line, col) :: acc)
+  | c :: _ when is_op_char c ->
+    let (rs, r2, c2) = take_ops cs col [] in
+    let s = text_of_rev rs in
+    let (s2, r3, c3) =
+      (match r2 with
+       | '.' :: r when s = "+" || s = "-" || s = "*" || s = "/" -> (s ^ ".", r, c2 + 1)
+       | _ -> (s, r2, c2))
+    in
+    let tok =
+      (match s2 with
+       | "=" -> EQ
+       | "|" -> BAR
+       | "->" -> ARROW
+       | "::" -> COLONCOLON
+       | ":" -> COLON
+       | "*" -> STAR
+       | _ -> OP s2)
+    in
+    lex_loop r3 line c3 ((tok, line, col) :: acc)
+  | c :: _ -> raise (Lex_error ("beklenmeyen karakter: `" ^ Char.to_string c ^ "`", line, col))
+
+let lex src = lex_loop (String.to_list src) 1 1 []
+
+(* ---------------------------------------------------------------- döküm *)
+
+let dump_escape s =
+  let rec go cs acc =
+    match cs with
+    | [] -> text_of_rev acc
+    | '\\' :: r -> go r ('\\' :: '\\' :: acc)
+    | '"' :: r -> go r ('"' :: '\\' :: acc)
+    | '\n' :: r -> go r ('n' :: '\\' :: acc)
+    | '\t' :: r -> go r ('t' :: '\\' :: acc)
+    | '\r' :: r -> go r ('r' :: '\\' :: acc)
+    | c :: r -> go r (c :: acc)
+  in
+  go (String.to_list s) []
+
+let dump_token t =
+  match t with
+  | INT n -> "INT " ^ string_of_int n
+  | FLOAT f -> "FLOAT " ^ string_of_float f
+  | STR s -> "STR \"" ^ dump_escape s ^ "\""
+  | CHAR c -> "CHAR " ^ string_of_int c
+  | IDENT s -> "IDENT " ^ s
+  | UIDENT s -> "UIDENT " ^ s
+  | TYVAR s -> "TYVAR " ^ s
+  | OP s -> "OP " ^ s
+  | LET -> "LET" | REC -> "REC" | IN -> "IN" | FUN -> "FUN" | FUNCTION -> "FUNCTION"
+  | MATCH -> "MATCH" | WITH -> "WITH" | IF -> "IF" | THEN -> "THEN" | ELSE -> "ELSE"
+  | TYPE -> "TYPE" | OF -> "OF" | AND -> "AND" | TRUE -> "TRUE" | FALSE -> "FALSE"
+  | WHEN -> "WHEN" | BEGIN -> "BEGIN" | END -> "END" | TRY -> "TRY"
+  | EXCEPTION -> "EXCEPTION" | MODULE -> "MODULE" | STRUCT -> "STRUCT" | SIG -> "SIG"
+  | OPEN -> "OPEN" | VAL -> "VAL" | INCLUDE -> "INCLUDE" | AS -> "AS"
+  | LBRACE -> "LBRACE" | RBRACE -> "RBRACE" | DOT -> "DOT"
+  | LPAREN -> "LPAREN" | RPAREN -> "RPAREN" | LBRACKET -> "LBRACKET" | RBRACKET -> "RBRACKET"
+  | COMMA -> "COMMA" | SEMI -> "SEMI" | SEMISEMI -> "SEMISEMI"
+  | COLONCOLON -> "COLONCOLON" | COLON -> "COLON" | ARROW -> "ARROW" | BAR -> "BAR"
+  | EQ -> "EQ" | UNDERSCORE -> "UNDERSCORE" | STAR -> "STAR" | EOF -> "EOF"
+
+let dump src =
+  try
+    let toks = lex src in
+    String.concat ""
+      (List.map
+         (fun (t, l, c) -> string_of_int l ^ ":" ^ string_of_int c ^ " " ^ dump_token t ^ "\n")
+         toks)
+  with Lex_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+

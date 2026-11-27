@@ -1,0 +1,80 @@
+(* Bayt kodu tipleri (src/kernel.ml'deki `code`/`instr`/`opd`/`loc`'un Atac karşılığı). Hem bytecode.ata (üretici)
+   hem vm.ata (yürütücü) bunu kullanır; dosyanın SAHİBİ yok, tüm değişiklikler eklemeli yapılmalı.
+   Biçim: src/dump_bytecode.ml'deki başlık yorumu (OCaml dökümü) ile bire bir. Yerleşik işlevler ad (string) ile anılır.
+   Not: OCaml'daki `wrap` zinciri sonunda sahibi olan koda döner (döngü). Burada kod değişmez dizisi değil, `bc_up`
+   (yukarı başvuru) ile temsil edilir: `bc_ref` bir kodu ya doğrudan taşır ya da `n` seviye yukarıdaki çevreleyen koda başvurur. *)
+
+type bvalue =
+  | BInt of int
+  | BFloat of float
+  | BBool of bool
+  | BStr of string
+  | BChar of int
+  | BUnit
+  | BTuple of bvalue list
+  | BCon of string * int * bvalue option
+  | BConFn of string * int
+  | BPrim of string
+
+type bloc = BLSlot of int | BLCap of int | BLDead
+
+type bopd = BOStk | BOLoc of int | BOCap of int | BOConst of bvalue | BOGlobal of int
+
+type bcode = { bc_name : string; bc_nparams : int; bc_maxstack : int; bc_instrs : binstr list; bc_wrap : bref option }
+
+(* kod başvurusu: gömülü kod ya da `(up n)` *)
+and bref = BCode of bcode | BUp of int
+
+and binstr =
+  | BIConst of bvalue
+  | BILocal of int
+  | BICap of int
+  | BIGlobal of int
+  | BIPop
+  | BISlide of int
+  | BIDrop of int
+  | BICon of string * int
+  | BITuple of int
+  | BIClosure of bref * bloc list
+  | BIMkRec of (bref * bloc list) list
+  | BICall
+  | BITailCall
+  | BIRet
+  | BIPrim1 of string
+  | BIPrim2 of string
+  | BIArith of int * string * bopd * bopd
+  | BIJmpCmp of int * string * bopd * bopd * int
+  | BIPap of bref
+  | BIEnter of bref * int * int
+  | BICallN of int * bopd
+  | BITailCallN of int * bopd
+  | BICallO of bopd
+  | BITailCallO of bopd
+  | BIJmp of int
+  | BIJmpNot of int
+  | BIRecord of string list
+  | BIField of int
+  | BISetField of int
+  | BIWithCopy
+  | BIWithSet of int
+  | BIMatch
+  | BISwitch of int list * int
+  | BIReserve of int
+  | BIStoreSlot of int
+  | BIDup
+  | BIPTag of int * int
+  | BIPArgStore of int
+  | BIPNthStore of int * int
+  | BIPFieldStore of int * int
+  | BIPArg
+  | BIPNth of int
+  | BIPField of int
+  | BIPInt of int * int
+  | BIPStr of string * int
+  | BIPChar of int * int
+  | BIPCharRange of int * int * int
+  | BIPBool of bool * int
+  | BIFail of string
+  | BITry of int
+  | BIPopTry
+  | BIReraise

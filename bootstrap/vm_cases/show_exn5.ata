@@ -1,0 +1,2 @@
+exception S of string option list
+let () = raise (S [Some "x"; None])

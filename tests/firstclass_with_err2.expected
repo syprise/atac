@@ -1,0 +1,3 @@
+Tip hatası (satır 5, sütun 25): Bu ifadenin tipi `(module SHOW with type t = int)` ama `(module SHOW)` bekleniyordu
+  let q : (module SHOW) = p
+                          ^

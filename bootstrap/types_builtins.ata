@@ -1,0 +1,3 @@
+(* Yerleşik imza listesi (ad, imza dizgisi): bootstrap/prims.ata'dan türetilir (önkoşul: prims.ata önce gelir). *)
+
+let builtin_sigs = List.map (fun (n, sg, _) -> (n, sg)) prims

@@ -1,0 +1,1039 @@
+(* C arka ucu (src/emit_c.ml'in Atac karşılığı): bayt kodu (bcode.ata, bytecode.ata çıktısı) -> tek dosyalık C programı.
+   `atac_tam.ata --emit-c dosya.ata`, `main.exe --emit-c dosya.ata` ile BAYT BAYT aynı metni üretir.
+   Önkoşul: lexer ... bytecode.ata, kernel.ata, desugar*.ata, types*, modules, parser (atac_main.ata ile aynı birleşik dosya) ve
+   runtime_c_str.ata (`ec_rt_a`, `ec_rt_b`: src/runtime_{a,b,c}.c metinleri; gen_runtime.sh üretir).
+   Farklar / tasarım notları:
+   - Atac'ta dizi/Hashtbl/Buffer/Printf yok: dizgi tabloları `ec_tn` (özet değeriyle ikili trie + kova listesi), tam sayı
+     anahtarlı kümeler `ec_it` (kalıcı trie), "Buffer" = ters dizgi listesi (sonda tek `String.concat`).
+   - OCaml'da kod birimlerinin kimliği fiziksel eşitlikle (`==`) tutulur; burada `BCode` her görüldüğünde yeni kimlik alır,
+     `BUp n` (OCaml'daki wrap döngüsü) çevreleyen kodlar yığınından (`ei_st`) çözülür. Kimlik sırası OCaml'daki kayıt sırasıyla aynıdır.
+   - Atlamalar yalnızca ileri olduğundan yığın derinlikleri (depth dizisi) tek geçişte, hedef -> derinlik haritasıyla tutulur.
+   - `ATAC_NO_PRUNE` ortam değişkeni Atac'ta okunamaz; yerine `--emit-c --no-prune` bayrağı vardır (ec_run'ın ikinci argümanı). *)
+
+(* ---------------------------------------------------------------- yardımcılar *)
+
+let ec_i n = string_of_int n
+let ec_cat l = String.concat "" l
+
+type 'a ec_res = EcOk of 'a | EcErr of string
+
+let ec_iteri f l =
+  let rec go i l = match l with [] -> () | x :: r -> (f i x; go (i + 1) r) in
+  go 0 l
+
+(* dizgi anahtarlı tablo: özet değerine göre ikili trie, her düğümde (anahtar, değer) kovası *)
+type 'a ec_tn = { mutable tn_items : (string * 'a) list; mutable tn_l : 'a ec_tn option; mutable tn_r : 'a ec_tn option }
+
+let ec_tn_new () = { tn_items = []; tn_l = None; tn_r = None }
+
+let rec ec_assoc k l =
+  match l with
+  | [] -> None
+  | (a, v) :: r -> if a = k then Some v else ec_assoc k r
+
+let rec ec_tn_find n h k =
+  if h = 0 then ec_assoc k n.tn_items
+  else
+    (match (if h mod 2 = 0 then n.tn_l else n.tn_r) with
+     | None -> None
+     | Some c -> ec_tn_find c (h / 2) k)
+
+let rec ec_tn_add n h k v =
+  if h = 0 then n.tn_items <- (k, v) :: n.tn_items
+  else if h mod 2 = 0 then
+    (match n.tn_l with
+     | Some c -> ec_tn_add c (h / 2) k v
+     | None -> let c = ec_tn_new () in (n.tn_l <- Some c; ec_tn_add c (h / 2) k v))
+  else
+    (match n.tn_r with
+     | Some c -> ec_tn_add c (h / 2) k v
+     | None -> let c = ec_tn_new () in (n.tn_r <- Some c; ec_tn_add c (h / 2) k v))
+
+let rec ec_hash_go cs h =
+  match cs with
+  | [] -> h
+  | c :: r -> ec_hash_go r ((h * 31 + Char.code c) mod 1073741823)
+
+let ec_hash s = ec_hash_go (String.to_list s) 7
+
+let ec_tbl_find t k = ec_tn_find t (ec_hash k) k
+let ec_tbl_add t k v = ec_tn_add t (ec_hash k) k v
+
+(* tam sayı anahtarlı kalıcı trie (k >= 0) *)
+type 'a ec_it = EcItNil | EcItNode of 'a option * 'a ec_it * 'a ec_it
+
+let rec ec_it_find t k =
+  match t with
+  | EcItNil -> None
+  | EcItNode (v, l, r) -> if k = 0 then v else if k mod 2 = 0 then ec_it_find l (k / 2) else ec_it_find r (k / 2)
+
+let rec ec_it_add t k v =
+  match t with
+  | EcItNil -> ec_it_add (EcItNode (None, EcItNil, EcItNil)) k v
+  | EcItNode (o, l, r) ->
+    if k = 0 then EcItNode (Some v, l, r)
+    else if k mod 2 = 0 then EcItNode (o, ec_it_add l (k / 2) v, r)
+    else EcItNode (o, l, ec_it_add r (k / 2) v)
+
+(* ---------------------------------------------------------------- sayı/dizgi biçimleri *)
+
+let ec_hexd d = String.sub "0123456789abcdef" d 1
+
+let rec ec_hex_go n acc = if n = 0 then acc else ec_hex_go (n / 16) (ec_hexd (n mod 16) :: acc)
+
+let ec_hex n = if n = 0 then "0" else String.concat "" (ec_hex_go n [])
+
+let ec_pad8 s =
+  let l = String.length s in
+  if l >= 8 then s else String.make (8 - l) '0' ^ s
+
+(* 64 bitlik işaretsiz değer: hi/lo 32 bitlik yarılar; "0x%LxULL" *)
+let ec_u64 hi lo = "0x" ^ (if hi = 0 then ec_hex lo else ec_hex hi ^ ec_pad8 (ec_hex lo)) ^ "ULL"
+
+(* (n lsl 1) lor 1, 64 bit sarma; n 63 bitlik işaretli *)
+let ec_tag_int n =
+  let b = 2147483648 in
+  if n >= 0 then ec_u64 (n / b) (2 * (n mod b) + 1)
+  else
+    (let q = (n + 1) / b - 1 in
+     let r = n - q * b in
+     ec_u64 (q + 4294967296) (2 * r + 1))
+
+let rec ec_pow2f_go k acc = if k = 0 then acc else ec_pow2f_go (k - 1) (acc *. 2.0)
+
+let rec ec_norm m e =
+  if m >= 2.0 then ec_norm (m /. 2.0) (e + 1)
+  else if m < 1.0 then ec_norm (m *. 2.0) (e - 1)
+  else (m, e)
+
+(* IEEE 754 çift duyarlı bit deseni (hi, lo); NaN için OCaml'ın `nan`ı *)
+let ec_float_bits f =
+  if f <> f then (2146959360, 1)
+  else
+    (let neg = if f = 0.0 then 1.0 /. f < 0.0 else f < 0.0 in
+     let a = if neg then 0.0 -. f else f in
+     let sgn = if neg then 2147483648 else 0 in
+     if a = 0.0 then (sgn, 0)
+     else if a = 1.0 /. 0.0 then (sgn + 2146435072, 0)
+     else
+       (let (m, e) = ec_norm a 0 in
+        let be = e + 1023 in
+        if be >= 1 then
+          (let frac = int_of_float ((m -. 1.0) *. 4503599627370496.0) in
+           (sgn + be * 1048576 + frac / 4294967296, frac mod 4294967296))
+        else
+          (let frac = int_of_float (a *. ec_pow2f_go 537 1.0 *. ec_pow2f_go 537 1.0) in
+           (sgn + frac / 4294967296, frac mod 4294967296))))
+
+let ec_bytes_of_code c =
+  if c < 128 then [c]
+  else if c < 2048 then [192 + c / 64; 128 + c mod 64]
+  else if c < 65536 then [224 + c / 4096; 128 + (c / 64) mod 64; 128 + c mod 64]
+  else [240 + c / 262144; 128 + (c / 4096) mod 64; 128 + (c / 64) mod 64; 128 + c mod 64]
+
+let ec_octal b = "\\" ^ ec_i (b / 64) ^ ec_i ((b / 8) mod 8) ^ ec_i (b mod 8)
+
+(* UTF-8 bayt sayısı (OCaml'daki String.length) *)
+let ec_blen s =
+  let rec go cs n =
+    match cs with
+    | [] -> n
+    | c :: r -> let k = Char.code c in go r (n + (if k < 128 then 1 else if k < 2048 then 2 else if k < 65536 then 3 else 4))
+  in
+  go (String.to_list s) 0
+
+(* C dizgi sabiti için kaçış: bayt bayt; yazdırılabilir ASCII (" \ ? hariç) olduğu gibi, gerisi \ooo *)
+let ec_c_escape s =
+  let rec go cs acc =
+    match cs with
+    | [] -> String.concat "" (List.rev acc)
+    | ch :: r ->
+      let c = Char.code ch in
+      if c >= 32 && c < 127 && c <> 34 && c <> 92 && c <> 63 then go r (Char.to_string ch :: acc)
+      else if c < 128 then go r (ec_octal c :: acc)
+      else go r (List.fold_left (fun a b -> ec_octal b :: a) acc (ec_bytes_of_code c))
+  in
+  go (String.to_list s) []
+
+(* Eval.base_name: büyük harfle başlayan adlarda son noktadan sonrası *)
+let ec_base_name s =
+  match String.to_list s with
+  | c :: _ ->
+    if c >= 'A' && c <= 'Z' then
+      (let rec go cs cur =
+         match cs with
+         | [] -> cur
+         | x :: r -> if x = '.' then go r [] else go r (x :: cur)
+       in
+       let rest = go (String.to_list s) [] in
+       if List.length rest = List.length (String.to_list s) then s else String.of_list (List.rev rest))
+    else s
+  | [] -> s
+
+(* ---------------------------------------------------------------- yerleşik adları *)
+
+let ec_prim_ids =
+  [ ("+", "add"); ("-", "sub"); ("*", "mul"); ("/", "div"); ("mod", "mod"); ("~-", "neg");
+    ("+.", "fadd"); ("-.", "fsub"); ("*.", "fmul"); ("/.", "fdiv"); ("~-.", "fneg"); ("sqrt", "sqrt");
+    ("^", "cat"); ("=", "eq"); ("<>", "ne"); ("<", "lt"); (">", "gt"); ("<=", "le"); (">=", "ge");
+    ("compare", "compare"); ("not", "not"); ("print_string", "print_string"); ("print_endline", "print_endline");
+    ("print_int", "print_int"); ("print_float", "print_float"); ("print_newline", "print_newline");
+    ("string_of_int", "string_of_int"); ("string_of_float", "string_of_float");
+    ("int_of_string", "int_of_string"); ("float_of_int", "float_of_int"); ("int_of_float", "int_of_float");
+    ("Char.code", "char_code"); ("Char.chr", "char_chr"); ("Char.to_string", "char_to_string");
+    ("print_char", "print_char"); ("String.get", "str_get"); ("String.make", "str_make");
+    ("String.length", "str_length"); ("String.sub", "str_sub"); ("String.concat", "str_concat");
+    ("float_of_string", "float_of_string"); ("read_file", "read_file"); ("Sys.args", "sys_args");
+    ("String.to_list", "str_to_list"); ("String.of_list", "str_of_list"); ("ref", "ref"); ("!", "deref");
+    (":=", "assign"); ("raise", "raise"); ("failwith", "failwith"); ("exit", "exit");
+    ("write_file", "write_file"); ("Obj.magic", "obj_magic"); ("Sys.command", "sys_command") ]
+
+let ec_prim_id p =
+  match ec_assoc p ec_prim_ids with
+  | Some i -> i
+  | None -> failwith ("emit-c: bilinmeyen yerleşik: " ^ p)
+
+(* ---------------------------------------------------------------- tablolar *)
+
+let ec_ci_tbl : int ec_tn = ec_tn_new ()
+let ec_ci_list : (string * int) list ref = ref []
+let ec_ci_n = ref 0
+
+let ec_ci_of nm tag =
+  let nm = ec_base_name nm in
+  let key = nm ^ "\n" ^ ec_i tag in
+  match ec_tbl_find ec_ci_tbl key with
+  | Some i -> i
+  | None ->
+    let i = !ec_ci_n in
+    (ec_ci_n := i + 1;
+     ec_tbl_add ec_ci_tbl key i;
+     ec_ci_list := (nm, tag) :: !ec_ci_list;
+     i)
+
+let ec_ri_tbl : int ec_tn = ec_tn_new ()
+let ec_ri_list : string list list ref = ref []
+let ec_ri_n = ref 0
+
+let ec_ri_of names =
+  let l = List.map ec_base_name names in
+  let key = String.concat "\n" l in
+  match ec_tbl_find ec_ri_tbl key with
+  | Some i -> i
+  | None ->
+    let i = !ec_ri_n in
+    (ec_ri_n := i + 1;
+     ec_tbl_add ec_ri_tbl key i;
+     ec_ri_list := l :: !ec_ri_list;
+     i)
+
+(* sabitler ("consts" tamponu): ters dizgi listesi *)
+let ec_consts : string list ref = ref []
+let ec_nconst = ref 0
+let ec_str_tbl : string ec_tn = ec_tn_new ()
+
+let ec_fresh pre =
+  ec_nconst := !ec_nconst + 1;
+  pre ^ "_" ^ ec_i (!ec_nconst)
+
+let ec_cpush s = ec_consts := s :: !ec_consts
+
+let ec_str_const s =
+  match ec_tbl_find ec_str_tbl s with
+  | Some e -> e
+  | None ->
+    let nm = ec_fresh "str" in
+    let len = ec_blen s in
+    (ec_cpush (ec_cat ["static struct { uint64_t h; uint64_t len; char s["; ec_i (len + 1); "]; } "; nm;
+                       " = { MKH(K_STR | H_STATIC, 0, 0), "; ec_i len; ", \""; ec_c_escape s; "\" };\n"]);
+     let e = "((Val)&" ^ nm ^ ")" in
+     (ec_tbl_add ec_str_tbl s e; e))
+
+let ec_static_obj pre kind aux words =
+  let nm = ec_fresh pre in
+  let n = List.length words in
+  (ec_cpush (ec_cat ["static struct { uint64_t h; Val w["; ec_i n; "]; } "; nm; " = { MKH("; kind; " | H_STATIC, ";
+                     ec_i aux; ", "; ec_i n; "), { "; String.concat ", " words; " } };\n"]);
+   "((Val)&" ^ nm ^ ")")
+
+(* soldan sağa sıralı map (yan etkili işlevler için) *)
+let rec ec_map_seq f l =
+  match l with
+  | [] -> []
+  | x :: r -> let y = f x in y :: ec_map_seq f r
+
+let rec ec_const_val v =
+  match v with
+  | BInt n -> ec_tag_int n
+  | BBool b -> if b then "V_TRUE" else "V_FALSE"
+  | BUnit -> "V_UNIT"
+  | BChar c -> "CHAR(" ^ ec_i c ^ ")"
+  | BStr s -> ec_str_const s
+  | BFloat f -> let (hi, lo) = ec_float_bits f in ec_static_obj "flt" "K_FLOAT" 0 [ec_u64 hi lo]
+  | BTuple vs -> let ws = ec_map_seq ec_const_val vs in ec_static_obj "tup" "K_TUPLE" 0 ws
+  | BCon (c, t, None) -> "NULLCON(" ^ ec_i (ec_ci_of c t) ^ ")"
+  | BCon (c, t, Some a) ->
+    let e = ec_const_val a in
+    let ci = ec_ci_of c t in
+    ec_static_obj "con" "K_CON" t ["INT(" ^ ec_i ci ^ ")"; e]
+  | BConFn (c, t) ->
+    let ci = ec_ci_of c t in
+    ec_static_obj "cfn" "K_CONFN" t ["INT(" ^ ec_i ci ^ ")"]
+  | BPrim p -> ec_static_obj "prm" "K_PRIM" 0 ["INT(PID_" ^ ec_prim_id p ^ ")"]
+
+(* ---------------------------------------------------------------- kod birimleri *)
+
+(* ei_st: bu koddan başlayıp çevreleyen kodlara doğru kimlikler (BUp n -> n. eleman) *)
+type ec_info = { ei_id : int; ei_code : bcode; ei_d0 : int; ei_st : int list; ei_tg : int; mutable ei_wrap : int }
+
+let ec_ncodes = ref 0
+let ec_all : ec_info list ref = ref []
+let ec_qf : ec_info list ref = ref []
+let ec_qb : ec_info list ref = ref []
+
+let ec_new_code c parent_st d0 tg =
+  let id = !ec_ncodes in
+  let ci = { ei_id = id; ei_code = c; ei_d0 = d0; ei_st = id :: parent_st; ei_tg = tg; ei_wrap = (0 - 1) } in
+  (ec_ncodes := id + 1;
+   ec_all := ci :: !ec_all;
+   ec_qb := ci :: !ec_qb;
+   id)
+
+let ec_reg_ref st r =
+  match r with
+  | BCode c -> ec_new_code c st c.bc_nparams (0 - 1)
+  | BUp n -> List.nth st n
+
+let ec_pop () =
+  match !ec_qf with
+  | x :: r -> (ec_qf := r; Some x)
+  | [] ->
+    (match List.rev (!ec_qb) with
+     | [] -> None
+     | x :: r -> (ec_qb := []; ec_qf := r; Some x))
+
+let ec_stubs : (int * int) list ref = ref []
+
+(* n argümanlı yavaş uygulama kalıbı: yuvalar [f; a1..an], sırayla ICall *)
+let ec_apply_stub n =
+  match ec_assoc n (!ec_stubs) with
+  | Some i -> i
+  | None ->
+    let rec calls k = if k > n then [] else BILocal k :: BICall :: calls (k + 1) in
+    let c = { bc_name = "apply" ^ ec_i n; bc_nparams = n + 1; bc_maxstack = n + 6;
+              bc_instrs = [BILocal 0; BILocal 1; BICall] @ calls 2 @ [BIRet]; bc_wrap = None } in
+    let i = ec_new_code c [] (n + 1) (0 - 1) in
+    (ec_stubs := (n, i) :: !ec_stubs; i)
+
+(* Statik olarak bilinen üst düzey işlevler: global -> (kod kimliği, parametre sayısı) (emit_c.ml'deki `known`).
+   Üst düzey kod birimi yayımlanırken (içindeki BIClosure görülünce) doldurulur. *)
+let ec_known : (int * int) ec_it ref = ref EcItNil
+
+(* global g, k argümanla çağrılan bilinen bir işlev mi? -> kod kimliği *)
+let ec_known_fn o k =
+  match o with
+  | BOGlobal g ->
+    (match ec_it_find (!ec_known) g with
+     | Some (x, np) -> if np = k then Some x else None
+     | None -> None)
+  | _ -> None
+
+let ec_is_some o = match o with Some _ -> true | None -> false
+
+let ec_is_call i =
+  match i with
+  | BICall -> true
+  | BITailCall -> true
+  | BICallN _ -> true
+  | BITailCallN _ -> true
+  | BICallO _ -> true
+  | BITailCallO _ -> true
+  | BIEnter _ -> true
+  | _ -> false
+
+let ec_allocs i =
+  match i with
+  | BICon _ -> true
+  | BITuple _ -> true
+  | BIMkRec _ -> true
+  | BIPap _ -> true
+  | BIRecord _ -> true
+  | BIWithCopy -> true
+  | BIPrim1 _ -> true
+  | BIPrim2 _ -> true
+  | BIClosure (_, caps) -> (match caps with [] -> false | _ -> true)
+  | _ -> false
+
+let ec_int_const o = match o with BOConst (BInt _) -> true | _ -> false
+
+let ec_opd_cap o = match o with BOCap _ -> true | _ -> false
+let ec_loc_cap l = match l with BLCap _ -> true | _ -> false
+
+let ec_uses_self_instr i =
+  match i with
+  | BICap _ -> true
+  | BIPap _ -> true
+  | BIEnter _ -> true
+  | BIClosure (_, caps) -> List.exists ec_loc_cap caps
+  | BIMkRec arr -> List.exists (fun (_, caps) -> List.exists ec_loc_cap caps) arr
+  | BIArith (_, _, a, b) -> ec_opd_cap a || ec_opd_cap b
+  | BIJmpCmp (_, _, a, b, _) -> ec_opd_cap a || ec_opd_cap b
+  | BICallN (_, o) -> ec_opd_cap o
+  | BITailCallN (_, o) -> ec_opd_cap o
+  | BICallO o -> ec_opd_cap o
+  | BITailCallO o -> ec_opd_cap o
+  | _ -> false
+
+let ec_body : string list ref = ref []
+
+let ec_fb : string list ref = ref []
+let ec_ents : (int * string) list ref = ref []
+let ec_nent = ref 0
+
+let ec_pr s = ec_fb := s :: !ec_fb
+
+let ec_new_ent label =
+  ec_nent := !ec_nent + 1;
+  ec_ents := (!ec_nent, label) :: !ec_ents;
+  !ec_nent
+
+let ec_new_ent_r () = ec_new_ent ("R" ^ ec_i (!ec_nent + 1))
+
+let ec_s k = "S(" ^ ec_i k ^ ")"
+let ec_env k = "ENV(" ^ ec_i k ^ ")"
+let ec_g k = "G[" ^ ec_i k ^ "]"
+
+let ec_loc_expr l =
+  match l with
+  | BLSlot k -> ec_s k
+  | BLCap k -> ec_env k
+  | BLDead -> "V_UNIT"
+
+let ec_opd_fn name o =
+  match o with
+  | BOLoc j -> ec_s j
+  | BOCap j -> ec_env j
+  | BOConst v -> ec_const_val v
+  | BOGlobal g -> ec_g g
+  | BOStk -> failwith ("emit-c: " ^ name ^ " OStk")
+
+let ec_cop op =
+  match op with
+  | 3 -> "<" | 4 -> "<=" | 5 -> ">" | 6 -> ">=" | 7 -> "==" | _ -> "!="
+
+let ec_rd dd o =
+  match o with
+  | BOStk -> (dd := !dd - 1; ec_s (!dd))
+  | BOLoc k -> ec_s k
+  | BOCap k -> ec_env k
+  | BOConst v -> ec_const_val v
+  | BOGlobal g -> ec_g g
+
+(* bilinen işleve doğrudan C çağrısı (derinlik sayacı sınırı aşılınca dağıtıcıya geri düşer) *)
+let ec_direct_call ci lean d k x ent =
+  let pr = ec_pr in
+  (pr "  if (LIKELY(dd < ATAC_DD_MAX)) {\n";
+   pr "    uint64_t t; Frame *f0 = fsp;\n";
+   (if lean then pr "    PUSH_DFRAME(V_UNIT); self = V_UNIT;\n" else pr "    PUSH_DFRAME(self);\n");
+   pr (ec_cat ["    t = c"; ec_i x; "(0, fp + "; ec_i (d - k); ", fsp, V_UNIT, dd + 1);\n"]);
+   pr "    if (UNLIKELY(t != RT(DIRECT_CID, 0))) { t = drive(t, dd + 1); if (t != RT(DIRECT_CID, 0)) return t; }\n";
+   (if lean then pr "    fsp = f0;\n" else pr "    fsp = f0; self = f0->self;\n");
+   pr "  }\n";
+   (if x = ci.ei_id then pr (ec_cat ["  else { PUSH_FRAME("; ec_i ci.ei_id; ", "; ec_i ent; "); fp += "; ec_i (d - k); "; self = V_UNIT; goto E; }\n"])
+    else pr (ec_cat ["  else { PUSH_FRAME("; ec_i ci.ei_id; ", "; ec_i ent; "); fp += "; ec_i (d - k); "; self = V_UNIT; RETURN_TO("; ec_i x; "); }\n"]));
+   pr (ec_cat ["R"; ec_i ent; ":;\n"]))
+
+(* kendine bilinen kuyruk çağrısı için argümanları S(0..k-1)'e taşır *)
+let ec_move_args d k =
+  let rec go i = if i >= k then () else ((if d - k + i <> i then ec_pr (ec_cat ["  S("; ec_i i; ") = S("; ec_i (d - k + i); ");\n"]) else ()); go (i + 1)) in
+  go 0
+
+(* Bir komutu çevirir; yeni yığın derinliğini (düşmeyen komutlarda -1) döner. *)
+let ec_instr ci lean quiet tgts pc d ins =
+  let x = ec_i ci.ei_id in
+  let lbl t = "C" ^ x ^ "_" ^ ec_i t in
+  let target t dep =
+    if t <= pc then failwith "emit-c: geri atlama desteklenmiyor"
+    else
+      (match ec_it_find (!tgts) t with
+       | None -> tgts := ec_it_add (!tgts) t dep
+       | Some d0 -> if d0 <> dep then failwith ("emit-c: yığın derinliği uyuşmazlığı (kod " ^ ci.ei_code.bc_name ^ " #" ^ x ^ ", pc " ^ ec_i t ^ ")") else ())
+  in
+  let pr = ec_pr in
+  match ins with
+  | BIConst v -> (pr (ec_cat ["  S("; ec_i d; ") = "; ec_const_val v; ";\n"]); d + 1)
+  | BILocal k -> (pr (ec_cat ["  S("; ec_i d; ") = S("; ec_i k; ");\n"]); d + 1)
+  | BICap k -> (pr (ec_cat ["  S("; ec_i d; ") = ENV("; ec_i k; ");\n"]); d + 1)
+  | BIGlobal g -> (pr (ec_cat ["  S("; ec_i d; ") = G["; ec_i g; "];\n"]); d + 1)
+  | BIPop -> d - 1
+  | BISlide k -> (pr (ec_cat ["  S("; ec_i (d - 1 - k); ") = S("; ec_i (d - 1); ");\n"]); d - k)
+  | BIDrop k -> d - k
+  | BICon (cn, t) ->
+    (pr (ec_cat ["  S("; ec_i (d - 1); ") = mk_con("; ec_i (ec_ci_of cn t); ", S("; ec_i (d - 1); "));\n"]); d)
+  | BITuple k ->
+    (pr (ec_cat ["  S("; ec_i (d - k); ") = mk_tuple("; ec_i k; ", &S("; ec_i (d - k); "));\n"]); d - k + 1)
+  | BIClosure (cd, caps) ->
+    let id = ec_reg_ref ci.ei_st cd in
+    let nc = List.length caps in
+    (if ci.ei_tg >= 0 && nc = 0 then
+       (match cd with
+        | BCode c -> ec_known := ec_it_add (!ec_known) ci.ei_tg (id, c.bc_nparams)
+        | BUp _ -> ())
+     else ());
+    ((if nc = 0 then
+        pr (ec_cat ["  S("; ec_i d; ") = "; ec_static_obj "clo" "K_CLOS" 0 ["INT(" ^ ec_i id ^ ")"]; ";\n"])
+      else
+        (pr (ec_cat ["  { Obj *o = mk_clos_raw("; ec_i id; ", "; ec_i nc; ");"]);
+         ec_iteri (fun j l -> pr (ec_cat [" o->w["; ec_i (j + 1); "] = "; ec_loc_expr l; ";"])) caps;
+         pr (ec_cat [" S("; ec_i d; ") = (Val)o; }\n"])));
+     d + 1)
+  | BIMkRec arr ->
+    let m = List.length arr in
+    (pr "  {";
+     ec_iteri
+       (fun i (cd, caps) ->
+         let id = ec_reg_ref ci.ei_st cd in
+         pr (ec_cat [" Obj *o"; ec_i i; " = mk_clos_raw("; ec_i id; ", "; ec_i (List.length caps); "); S("; ec_i (d + i);
+                     ") = (Val)o"; ec_i i; ";"]))
+       arr;
+     ec_iteri
+       (fun i (_, caps) ->
+         ec_iteri (fun j l -> pr (ec_cat [" o"; ec_i i; "->w["; ec_i (j + 1); "] = "; ec_loc_expr l; ";"])) caps)
+       arr;
+     pr " }\n";
+     d + m)
+  | BICall ->
+    let ent = ec_new_ent_r () in
+    let e = ec_i ent in
+    (pr (ec_cat ["  { Val f = S("; ec_i (d - 2); "), a = S("; ec_i (d - 1); ");\n"]);
+     pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
+     pr (ec_cat ["      if (LIKELY(CODEINFO[cid].np == 1)) { PUSH_FRAME("; x; ", "; e; "); fp += "; ec_i (d - 2);
+                 "; fp[0] = a; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
+     pr (ec_cat ["      S("; ec_i (d - 2); ") = pap_of(f, a); }\n"]);
+     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 2); ") = r; } }\n"]);
+     pr (ec_cat ["R"; e; ":;\n"]);
+     d - 1)
+  | BITailCall ->
+    (pr (ec_cat ["  { Val f = S("; ec_i (d - 2); "), a = S("; ec_i (d - 1); ");\n"]);
+     pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
+     pr (ec_cat ["      if (LIKELY(CODEINFO[cid].np == 1)) { S(0) = a; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
+     pr (ec_cat ["      S("; ec_i (d - 2); ") = pap_of(f, a); }\n"]);
+     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 2); ") = r; } }\n"]);
+     d - 1)
+  | BIRet ->
+    (pr (ec_cat ["  { Val v = S("; ec_i (d - 1); "); uint64_t r; fp[0] = v; fsp--; r = fsp->ret;\n"]);
+     pr "    if (r != RT(DIRECT_CID, 0)) { g_fp = fsp->fp; g_self = fsp->self; g_fsp = fsp; }\n";
+     pr "    return r; }\n";
+     (0 - 1))
+  | BIPrim1 p ->
+    (pr (ec_cat ["  { Val r = p_"; ec_prim_id p; "(&S("; ec_i (d - 1); ")); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 1); ") = r; }\n"]);
+     d)
+  | BIPrim2 p ->
+    (pr (ec_cat ["  { Val r = p_"; ec_prim_id p; "(&S("; ec_i (d - 2); ")); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 2); ") = r; }\n"]);
+     d - 1)
+  | BIArith (op, p, oa, ob) ->
+    let dd = ref d in
+    let eb = ec_rd dd ob in
+    let ea = ec_rd dd oa in
+    (pr (ec_cat ["  { Val a = "; ea; ", b = "; eb; ", r;\n"]);
+     (if op = 0 then pr "    r = a + b - 1;\n"
+      else if op = 1 then pr "    r = a - b + 1;\n"
+      else if op = 2 then pr "    r = (a - 1) * (Val)TO_INT(b) + 1;\n"
+      else if ec_int_const oa || ec_int_const ob then
+        pr (ec_cat ["    r = BOOL((int64_t)a "; ec_cop op; " (int64_t)b);\n"])
+      else
+        (pr (ec_cat ["    if (LIKELY(a & b & 1)) r = BOOL((int64_t)a "; ec_cop op; " (int64_t)b);\n"]);
+         pr (ec_cat ["    else { Val t[2] = { a, b }; r = p_"; ec_prim_id p; "(t); if (UNLIKELY(!r)) goto L_raise; }\n"])));
+     pr (ec_cat ["    S("; ec_i (!dd); ") = r; }\n"]);
+     !dd + 1)
+  | BIJmpCmp (op, p, oa, ob, t) ->
+    let dd = ref d in
+    let eb = ec_rd dd ob in
+    let ea = ec_rd dd oa in
+    let cop = ec_cop op in
+    (target t (!dd);
+     pr (ec_cat ["  { Val a = "; ea; ", b = "; eb; ";\n"]);
+     (if ec_int_const oa || ec_int_const ob then
+        pr (ec_cat ["    if (!((int64_t)a "; cop; " (int64_t)b)) goto "; lbl t; "; }\n"])
+      else
+        (pr (ec_cat ["    if (LIKELY(a & b & 1)) { if (!((int64_t)a "; cop; " (int64_t)b)) goto "; lbl t; "; }\n"]);
+         pr (ec_cat ["    else { Val t2[2] = { a, b }; Val r = p_"; ec_prim_id p;
+                     "(t2); if (UNLIKELY(!r)) goto L_raise; if (r != V_TRUE) goto "; lbl t; "; } }\n"])));
+     !dd)
+  | BIPap cd ->
+    let id = ec_reg_ref ci.ei_st cd in
+    (pr (ec_cat ["  { size_t n = HSIZE(OBJ(self)->h) - 1; Obj *o = mk_clos_raw("; ec_i id; ", n + 1);\n"]);
+     pr "    for (size_t i = 0; i < n; i++) o->w[1 + i] = OBJ(self)->w[1 + i];\n";
+     pr (ec_cat ["    o->w[1 + n] = S(0); S("; ec_i d; ") = (Val)o; }\n"]);
+     d + 1)
+  | BIEnter (dc, k, m) ->
+    let id = ec_reg_ref ci.ei_st dc in
+    (pr "  { Val x = S(0);";
+     (let rec go i = if i > k - 2 then () else (pr (ec_cat [" S("; ec_i i; ") = ENV("; ec_i (m + i); ");"]); go (i + 1)) in go 0);
+     pr (ec_cat [" S("; ec_i (k - 1); ") = x; }\n"]);
+     pr (ec_cat ["  RETURN_TO("; ec_i id; ");\n"]);
+     (0 - 1))
+  | BICallN (k, o) when ec_is_some (ec_known_fn o k) ->
+    let x2 = (match ec_known_fn o k with Some v -> v | None -> 0) in
+    let ent = ec_new_ent_r () in
+    (ec_direct_call ci lean d k x2 ent;
+     d - k + 1)
+  | BITailCallN (k, o) when ec_is_some (ec_known_fn o k) ->
+    let x2 = (match ec_known_fn o k with Some v -> v | None -> 0) in
+    (ec_move_args d k;
+     (if x2 = ci.ei_id then pr (ec_cat ["  goto "; (if quiet then "B" else "P"); ";\n"])
+      else pr (ec_cat ["  self = V_UNIT; RETURN_TO("; ec_i x2; ");\n"]));
+     (0 - 1))
+  | BICallO o when ec_is_some (ec_known_fn o 1) ->
+    let x2 = (match ec_known_fn o 1 with Some v -> v | None -> 0) in
+    let ent = ec_new_ent_r () in
+    (ec_direct_call ci lean d 1 x2 ent;
+     d)
+  | BITailCallO o when ec_is_some (ec_known_fn o 1) ->
+    let x2 = (match ec_known_fn o 1 with Some v -> v | None -> 0) in
+    ((if d - 1 <> 0 then pr (ec_cat ["  S(0) = S("; ec_i (d - 1); ");\n"]) else ());
+     (if x2 = ci.ei_id then pr (ec_cat ["  goto "; (if quiet then "B" else "P"); ";\n"])
+      else pr (ec_cat ["  self = V_UNIT; RETURN_TO("; ec_i x2; ");\n"]));
+     (0 - 1))
+  | BICallN (k, o) ->
+    let ent = ec_new_ent_r () in
+    let e = ec_i ent in
+    let stub = ec_apply_stub k in
+    let fe = ec_opd_fn "ICallN" o in
+    (pr (ec_cat ["  { Val f = "; fe; ";\n"]);
+     pr (ec_cat ["    if (LIKELY(IS_CLOS(f) && CODEINFO[CLOS_CID(f)].np == "; ec_i k; ")) { int cid = CLOS_CID(f); PUSH_FRAME("; x; ", "; e;
+                 "); fp += "; ec_i (d - k); "; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
+     pr (ec_cat ["    memmove(&S("; ec_i (d - k + 1); "), &S("; ec_i (d - k); "), "; ec_i k; " * sizeof(Val)); S("; ec_i (d - k);
+                 ") = f; PUSH_FRAME("; x; ", "; e; "); fp += "; ec_i (d - k); "; self = V_UNIT; RETURN_TO("; ec_i stub; "); }\n"]);
+     pr (ec_cat ["R"; e; ":;\n"]);
+     d - k + 1)
+  | BITailCallN (k, o) ->
+    let stub = ec_apply_stub k in
+    let fe = ec_opd_fn "ITailCallN" o in
+    (pr (ec_cat ["  { Val f = "; fe; ";\n"]);
+     pr (ec_cat ["    if (LIKELY(IS_CLOS(f) && CODEINFO[CLOS_CID(f)].np == "; ec_i k; ")) { int cid = CLOS_CID(f); memmove(&S(0), &S(";
+                 ec_i (d - k); "), "; ec_i k; " * sizeof(Val)); self = f; GOTO_CODE(cid, "; x; "); }\n"]);
+     pr (ec_cat ["    memmove(&S(1), &S("; ec_i (d - k); "), "; ec_i k; " * sizeof(Val)); S(0) = f; self = V_UNIT; RETURN_TO(";
+                 ec_i stub; "); }\n"]);
+     (0 - 1))
+  | BICallO o ->
+    let ent = ec_new_ent_r () in
+    let e = ec_i ent in
+    let fe = ec_opd_fn "ICallO" o in
+    (pr (ec_cat ["  { Val f = "; fe; ", a = S("; ec_i (d - 1); ");\n"]);
+     pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
+     pr (ec_cat ["      if (LIKELY(CODEINFO[cid].np == 1)) { PUSH_FRAME("; x; ", "; e; "); fp += "; ec_i (d - 1); "; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
+     pr (ec_cat ["      S("; ec_i (d - 1); ") = pap_of(f, a); }\n"]);
+     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 1); ") = r; } }\n"]);
+     pr (ec_cat ["R"; e; ":;\n"]);
+     d)
+  | BITailCallO o ->
+    let fe = ec_opd_fn "ITailCallO" o in
+    (pr (ec_cat ["  { Val f = "; fe; ", a = S("; ec_i (d - 1); ");\n"]);
+     pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
+     pr (ec_cat ["      if (LIKELY(CODEINFO[cid].np == 1)) { S(0) = a; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
+     pr (ec_cat ["      S("; ec_i (d - 1); ") = pap_of(f, a); }\n"]);
+     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 1); ") = r; } }\n"]);
+     d)
+  | BIJmp t -> (target t d; pr (ec_cat ["  goto "; lbl t; ";\n"]); (0 - 1))
+  | BIJmpNot t ->
+    (target t (d - 1);
+     pr (ec_cat ["  if (S("; ec_i (d - 1); ") != V_TRUE) goto "; lbl t; ";\n"]);
+     d - 1)
+  | BIRecord names ->
+    let k = List.length names in
+    (pr (ec_cat ["  { Obj *o = alloc_words("; ec_i (k + 2); "); o->h = MKH(K_RECORD, 0, "; ec_i (k + 1); "); o->w[0] = INT("; ec_i (ec_ri_of names); ");\n"]);
+     pr (ec_cat ["    for (int i = 0; i < "; ec_i k; "; i++) o->w[1 + i] = S("; ec_i (d - k); " + i); S("; ec_i (d - k); ") = (Val)o; }\n"]);
+     d - k + 1)
+  | BIField i -> (pr (ec_cat ["  S("; ec_i (d - 1); ") = REC_F(S("; ec_i (d - 1); "), "; ec_i i; ");\n"]); d)
+  | BISetField i ->
+    (pr (ec_cat ["  REC_F(S("; ec_i (d - 2); "), "; ec_i i; ") = S("; ec_i (d - 1); "); S("; ec_i (d - 2); ") = V_UNIT;\n"]);
+     d - 1)
+  | BIWithCopy ->
+    (pr (ec_cat ["  { Obj *s = OBJ(S("; ec_i (d - 1); ")); size_t nw = 1 + HSIZE(s->h); Obj *o = alloc_words(nw); memcpy(o, s, nw * sizeof(Val)); S(";
+                 ec_i (d - 1); ") = (Val)o; }\n"]);
+     d)
+  | BIWithSet i ->
+    (pr (ec_cat ["  REC_F(S("; ec_i (d - 2); "), "; ec_i i; ") = S("; ec_i (d - 1); ");\n"]);
+     d - 1)
+  | BIMatch -> failwith "emit-c: IMatch desteklenmiyor"
+  | BISwitch (tbl, def) ->
+    (List.iter (fun t -> target t d) tbl;
+     target def d;
+     pr (ec_cat ["  switch (CON_TAG(S("; ec_i (d - 1); "))) {"]);
+     ec_iteri (fun tg t -> pr (ec_cat [" case "; ec_i tg; ": goto "; lbl t; ";"])) tbl;
+     pr (ec_cat [" default: goto "; lbl def; "; }\n"]);
+     (0 - 1))
+  | BIReserve k ->
+    ((let rec go i = if i >= k then () else (pr (ec_cat ["  S("; ec_i (d + i); ") = V_UNIT;\n"]); go (i + 1)) in go 0);
+     d + k)
+  | BIStoreSlot k -> (pr (ec_cat ["  S("; ec_i k; ") = S("; ec_i (d - 1); ");\n"]); d - 1)
+  | BIDup -> (pr (ec_cat ["  S("; ec_i d; ") = S("; ec_i (d - 1); ");\n"]); d + 1)
+  | BIPTag (tag, t) ->
+    (target t d;
+     pr (ec_cat ["  if (CON_TAG(S("; ec_i (d - 1); ")) != "; ec_i tag; ") goto "; lbl t; ";\n"]);
+     d)
+  | BIPArgStore k -> (pr (ec_cat ["  S("; ec_i k; ") = CON_ARG(S("; ec_i (d - 1); "));\n"]); d - 1)
+  | BIPNthStore (i, k) -> (pr (ec_cat ["  S("; ec_i k; ") = TUP(S("; ec_i (d - 1); "), "; ec_i i; ");\n"]); d)
+  | BIPFieldStore (i, k) -> (pr (ec_cat ["  S("; ec_i k; ") = REC_F(S("; ec_i (d - 1); "), "; ec_i i; ");\n"]); d)
+  | BIPArg -> (pr (ec_cat ["  S("; ec_i (d - 1); ") = CON_ARG(S("; ec_i (d - 1); "));\n"]); d)
+  | BIPNth i -> (pr (ec_cat ["  S("; ec_i d; ") = TUP(S("; ec_i (d - 1); "), "; ec_i i; ");\n"]); d + 1)
+  | BIPField i -> (pr (ec_cat ["  S("; ec_i d; ") = REC_F(S("; ec_i (d - 1); "), "; ec_i i; ");\n"]); d + 1)
+  | BIPInt (k, t) ->
+    (target t d;
+     pr (ec_cat ["  if (S("; ec_i (d - 1); ") != "; ec_tag_int k; ") goto "; lbl t; ";\n"]);
+     d)
+  | BIPStr (s, t) ->
+    (target t d;
+     pr (ec_cat ["  if (!str_eq(S("; ec_i (d - 1); "), "; ec_str_const s; ")) goto "; lbl t; ";\n"]);
+     d)
+  | BIPChar (c, t) ->
+    (target t d;
+     pr (ec_cat ["  if (S("; ec_i (d - 1); ") != CHAR("; ec_i c; ")) goto "; lbl t; ";\n"]);
+     d)
+  | BIPCharRange (a, b, t) ->
+    (target t d;
+     pr (ec_cat ["  { Val v = S("; ec_i (d - 1); "); if (!IS_CHAR(v) || CHAR_CP(v) < "; ec_i a; " || CHAR_CP(v) > "; ec_i b; ") goto "; lbl t; "; }\n"]);
+     d)
+  | BIPBool (b, t) ->
+    (target t d;
+     pr (ec_cat ["  if (S("; ec_i (d - 1); ") != "; (if b then "V_TRUE" else "V_FALSE"); ") goto "; lbl t; ";\n"]);
+     d)
+  | BIFail m ->
+    (pr (ec_cat ["  rt_fail(\""; ec_c_escape m; "\"); goto L_raise;\n"]);
+     (0 - 1))
+  | BITry h ->
+    (target h (d + 2);
+     let ent = ec_new_ent (lbl h) in
+     pr (ec_cat ["  push_handler(fsp, fp + "; ec_i d; ", fp, self, RT("; x; ", "; ec_i ent; "), dd);\n"]);
+     d)
+  | BIPopTry -> (pr "  hs_n--;\n"; d)
+  | BIReraise ->
+    (pr (ec_cat ["  set_reraise(S("; ec_i (d - 2); "), S("; ec_i (d - 1); ")); goto L_raise;\n"]);
+     (0 - 1))
+
+let ec_emit_code ci =
+  let c = ci.ei_code in
+  let x = ec_i ci.ei_id in
+  let tgts = ref EcItNil in
+  (ec_fb := [];
+   ec_ents := [];
+   ec_nent := 0;
+   (match c.bc_wrap with
+    | Some w -> ci.ei_wrap <- ec_reg_ref ci.ei_st w
+    | None -> ());
+   let leaf = not (List.exists ec_is_call c.bc_instrs) in
+    let self_tail i =
+      (match i with
+       | BITailCallN (k, o) -> (match ec_known_fn o k with Some v -> v = ci.ei_id | None -> false)
+       | BITailCallO o -> (match ec_known_fn o 1 with Some v -> v = ci.ei_id | None -> false)
+       | _ -> false)
+    in
+    let lean = not (List.exists ec_uses_self_instr c.bc_instrs) in
+    let quiet = List.for_all (fun i -> (not (ec_allocs i)) && ((not (ec_is_call i)) || self_tail i)) c.bc_instrs in
+    ec_pr (ec_cat ["E: /* "; c.bc_name; " */\n"]);
+    ec_pr (ec_cat ["  if (UNLIKELY(fp + "; ec_i (c.bc_maxstack + 16); " > STK_END)) goto L_stackovf;\n"]);
+    (if not leaf then
+       (ec_pr "P:;\n";
+        ec_pr (ec_cat ["  if (UNLIKELY(gc_flag)) { g_fp = fp; g_fsp = fsp; g_self = self; gc_collect(fp + "; ec_i ci.ei_d0;
+                       ", fsp); self = g_self; }\n"]);
+        ec_pr "B:;\n")
+     else ());
+   (let rec loop pc ins cur =
+      match ins with
+      | [] -> ()
+      | i :: rest ->
+        let pend = ec_it_find (!tgts) pc in
+        let d =
+          (match pend with
+           | Some td -> (if cur >= 0 && cur <> td then failwith ("emit-c: yığın derinliği uyuşmazlığı (kod " ^ c.bc_name ^ " #" ^ x ^ ", pc " ^ ec_i pc ^ ")") else ()); td
+           | None -> cur)
+        in
+        let ncur =
+          if d >= 0 then
+            ((match pend with Some _ -> ec_pr (ec_cat ["C"; x; "_"; ec_i pc; ":;\n"]) | None -> ());
+             ec_instr ci lean quiet tgts pc d i)
+          else (0 - 1)
+        in
+        loop (pc + 1) rest ncur
+    in
+    loop 0 c.bc_instrs ci.ei_d0);
+   ec_pr "L_raise:\n  g_fp = fp; g_fsp = fsp; g_self = self;\n  return do_raise();\n";
+   ec_pr "L_stackovf:\n  stack_overflow();\n  return 0;\n";
+   ec_body := ec_cat ["static uint64_t c"; x; "(uint32_t entry, Val *fp, Frame *fsp, Val self, int dd) {\n  switch (entry) {\n"] :: !ec_body;
+   List.iter (fun (e, l) -> ec_body := ec_cat ["  case "; ec_i e; ": goto "; l; ";\n"] :: !ec_body) (List.rev (!ec_ents));
+   ec_body := "  default: break;\n  }\n" :: !ec_body;
+   ec_body := String.concat "" (List.rev (!ec_fb)) :: !ec_body;
+   ec_body := "}\n\n" :: !ec_body)
+
+(* ---------------------------------------------------------------- desenler (üst düzey let) *)
+
+let ec_pat_fns : string list ref = ref []
+let ec_npat = ref 0
+
+let rec ec_gen_pat p v =
+  match p with
+  | KPWild -> "1"
+  | KPUnit -> "1"
+  | KPVar k -> ec_cat ["(slots["; ec_i k; "] = "; v; ", 1)"]
+  | KPInt n -> ec_cat ["("; v; " == "; ec_tag_int n; ")"]
+  | KPStr s -> ec_cat ["str_eq("; v; ", "; ec_str_const s; ")"]
+  | KPChar x -> ec_cat ["("; v; " == CHAR("; ec_i x; "))"]
+  | KPCharRange (x, y) ->
+    ec_cat ["(IS_CHAR("; v; ") && CHAR_CP("; v; ") >= "; ec_i x; " && CHAR_CP("; v; ") <= "; ec_i y; ")"]
+  | KPBool b -> ec_cat ["("; v; " == "; (if b then "V_TRUE" else "V_FALSE"); ")"]
+  | KPTuple ps ->
+    let parts = ec_map_seq (fun (i, sp) -> ec_gen_pat sp (ec_cat ["TUP("; v; ", "; ec_i i; ")"])) (List.mapi (fun i sp -> (i, sp)) ps) in
+    "(" ^ String.concat " && " (parts @ ["1"]) ^ ")"
+  | KPCon (_, tag, None) -> ec_cat ["(CON_TAG("; v; ") == "; ec_i tag; ")"]
+  | KPCon (_, tag, Some sp) ->
+    let sub = ec_gen_pat sp (ec_cat ["CON_ARG("; v; ")"]) in
+    ec_cat ["(CON_TAG("; v; ") == "; ec_i tag; " && "; sub; ")"]
+  | KPRecord fs ->
+    let parts = ec_map_seq (fun (i, sp) -> ec_gen_pat sp (ec_cat ["REC_F("; v; ", "; ec_i i; ")"])) fs in
+    "(" ^ String.concat " && " (parts @ ["1"]) ^ ")"
+  | KPAs (sp, k) ->
+    let sub = ec_gen_pat sp v in
+    ec_cat ["((slots["; ec_i k; "] = "; v; ", 1) && "; sub; ")"]
+  | KPOr (l, r) ->
+    (* OCaml, sprintf'in bağımsız değişkenlerini sağdan sola değerlendirir: önce sağ kol *)
+    let rs = ec_gen_pat r v in
+    let ls = ec_gen_pat l v in
+    ec_cat ["("; ls; " || "; rs; ")"]
+
+let ec_pat_fn p =
+  ec_npat := !ec_npat + 1;
+  let nm = "pat_" ^ ec_i (!ec_npat) in
+  let body = ec_gen_pat p "v" in
+  (ec_pat_fns := ec_cat ["static int "; nm; "(Val v, Val *slots) { return "; body; "; }\n"] :: !ec_pat_fns;
+   nm)
+
+(* ---------------------------------------------------------------- budama (ölü prelude öğeleri) *)
+
+let ec_needed : bool ec_it ref = ref EcItNil
+
+let ec_mark g = ec_needed := ec_it_add (!ec_needed) g true
+
+let ec_is_needed g = match ec_it_find (!ec_needed) g with Some _ -> true | None -> false
+
+let rec ec_iter_g f e =
+  let go = ec_iter_g f in
+  let arm a = ((match a.ka_guard with Some g -> go g | None -> ()); go a.ka_body) in
+  match e with
+  | KGlobal g -> f g
+  | KConst _ -> ()
+  | KLocal _ -> ()
+  | KCon0 _ -> ()
+  | KConFn _ -> ()
+  | KConApp (_, _, a) -> go a
+  | KFun a -> go a
+  | KPrim1 (_, a) -> go a
+  | KField (a, _) -> go a
+  | KTuple es -> List.iter go es
+  | KRecord (_, es) -> List.iter go es
+  | KApp (a, b) -> (go a; go b)
+  | KPrim2 (_, a, b) -> (go a; go b)
+  | KLet (a, b) -> (go a; go b)
+  | KSeq (a, b) -> (go a; go b)
+  | KSetField (a, _, b) -> (go a; go b)
+  | KLetRec (rs, b) -> (List.iter go rs; go b)
+  | KIf (c, t, e2) -> (go c; go t; go e2)
+  | KMatch (s, arms, _) -> (go s; List.iter arm arms)
+  | KWith (r, fs) -> (go r; List.iter (fun (_, y) -> go y) fs)
+  | KTry (b, arms) -> (go b; List.iter arm arms)
+
+let rec ec_pure_expr e =
+  match e with
+  | KFun _ -> true
+  | KConst _ -> true
+  | KCon0 _ -> true
+  | KConFn _ -> true
+  | KGlobal _ -> true
+  | KTuple es -> List.for_all ec_pure_expr es
+  | KConApp (_, _, a) -> ec_pure_expr a
+  | _ -> false
+
+let ec_item_defs it =
+  match it with
+  | KILet (_, _, _, binds) -> List.map (fun (_, g) -> g) binds
+  | KILetRec binds -> List.map (fun (_, g, _) -> g) binds
+  | _ -> []
+
+let ec_item_iter_uses f it =
+  match it with
+  | KIExpr e -> ec_iter_g f e
+  | KILet (e, _, _, _) -> ec_iter_g f e
+  | KILetRec binds -> List.iter (fun (_, _, e) -> ec_iter_g f e) binds
+  | _ -> ()
+
+let ec_item_pure it =
+  match it with
+  | KILet (e, KPVar _, _, _) -> ec_pure_expr e
+  | KILet (e, KPWild, _, _) -> ec_pure_expr e
+  | KILetRec _ -> true
+  | KIType _ -> true
+  | KIException _ -> true
+  | _ -> false
+
+let ec_prune prelude target =
+  (List.iter (ec_item_iter_uses ec_mark) target;
+   let kept =
+     List.fold_left
+       (fun acc it ->
+         if (not (ec_item_pure it)) || List.exists ec_is_needed (ec_item_defs it) then
+           (ec_item_iter_uses ec_mark it; it :: acc)
+         else acc)
+       [] (List.rev prelude)
+   in
+   kept @ target)
+
+(* ---------------------------------------------------------------- boru hattı *)
+
+let rec ec_line_at cs k cur =
+  match cs with
+  | [] -> if k = 0 then Some (String.of_list (List.rev cur)) else None
+  | c :: r ->
+    if c = '\n' then (if k = 0 then Some (String.of_list (List.rev cur)) else ec_line_at r (k - 1) [])
+    else if k = 0 then ec_line_at r k (c :: cur)
+    else ec_line_at r k []
+
+let ec_report src kind msg l c =
+  let head = ec_cat [kind; " (satır "; ec_i l; ", sütun "; ec_i c; "): "; msg; "\n"] in
+  match ec_line_at (String.to_list src) (l - 1) [] with
+  | Some line -> head ^ ec_cat ["  "; line; "\n  "; String.make (max 0 (c - 1)) ' '; "^\n"]
+  | None -> head
+
+(* (prelude kernel öğeleri, hedef kernel öğeleri, hata metni) *)
+let ec_collect src =
+  List.iter (fun (n, ar) -> ds_add_prim n ar) ds_prim_table;
+  let (st, pitems) = types_init_items (prelude_src) in
+  let prelude = List.rev (List.fold_left (fun acc it -> ds_desugar_item it :: acc) [] pitems) in
+  let items = ref [] in
+  let err = ref None in
+  let step item =
+    match (try (let _ = check_item st item in EcOk ()) with
+           | Type_error (m, l, c) -> EcErr (ec_report src "Tip hatası" m l c)) with
+    | EcErr e -> Some e
+    | EcOk _ ->
+      (match (try EcOk (ds_desugar_item item) with
+              | Compile_error (m, (l, c)) -> EcErr (ec_report src "Derleme hatası" m l c)) with
+       | EcErr e -> Some e
+       | EcOk k -> (items := k :: !items; None))
+  in
+  let rec go l =
+    match l with
+    | [] -> ()
+    | item :: r -> (match step item with Some e -> err := Some e | None -> go r)
+  in
+  (match (try EcOk (parse_program src) with
+          | Lex_error (m, l, c) -> EcErr (ec_report src "Sözdizimi hatası" m l c)
+          | Parse_error (m, l, c) -> EcErr (ec_report src "Sözdizimi hatası" m l c)) with
+   | EcErr e -> err := Some e
+   | EcOk pitems2 ->
+     (match (try EcOk (elab_program pitems2) with
+             | Compile_error (m, (l, c)) -> EcErr (ec_report src "Modül hatası" m l c)) with
+      | EcErr e -> err := Some e
+      | EcOk pitems3 -> go pitems3));
+  (prelude, List.rev (!items), !err)
+
+let ec_ctor_ci nm =
+  match ds_assoc_opt nm (!ds_ctors) with
+  | Some (tag, _) -> ec_ci_of nm tag
+  | None -> ec_ci_of nm 0
+
+(* kernel öğeleri -> C metni *)
+let ec_gen items err =
+  let ci_nil = ec_ci_of "[]" 0 in
+  let ci_cons = ec_ci_of "::" 1 in
+  let ci_fail = ec_ctor_ci "Failure" in
+  let ci_inv = ec_ctor_ci "Invalid_argument" in
+  let ci_mf = ec_ctor_ci "Match_failure" in
+  let ci_dz = ec_ctor_ci "Division_by_zero" in
+  let drv : string list ref = ref [] in
+  let dp s = drv := s :: !drv in
+  let run_top g e =
+    let id = ec_new_code (bg_compile_toplevel e) [] 0 g in
+    dp (ec_cat ["  g_fp = STK; g_fsp = FR; hs_n = 0; g_self = V_UNIT;\n  g_fsp->fp = STK; g_fsp->self = V_UNIT; g_fsp->ret = RT(HALT_CID, 0); g_fsp++;\n  run_from(RT("; ec_i id; ", 0));\n"])
+  in
+  (List.iter (fun (g, (name, _)) -> dp (ec_cat ["  G["; ec_i g; "] = "; ec_const_val (BPrim name); ";\n"])) (List.rev (!ds_prim_slots));
+   List.iter
+     (fun item ->
+       match item with
+       | KIExpr e -> run_top (0 - 1) e
+       | KILet (e, p, n, binds) ->
+         (let g1 =
+            (match (e, p, binds) with
+             | (KFun _, KPVar _, [(_, g)]) -> g
+             | _ -> 0 - 1)
+          in
+          run_top g1 e;
+          let pf = ec_pat_fn p in
+          let ns = ec_i (max n 1) in
+          dp (ec_cat ["  { Val slots["; ns; "]; for (int i = 0; i < "; ns; "; i++) slots[i] = V_UNIT;\n"]);
+          dp (ec_cat ["    if (!"; pf; "(STK[0], slots)) { rt_fail(\"Match_failure: let deseni değerle eşleşmedi\"); do_raise(); }\n"]);
+          ec_iteri (fun i (_, g) -> dp (ec_cat ["    G["; ec_i g; "] = slots["; ec_i i; "];\n"])) binds;
+          dp "  }\n")
+       | KILetRec binds ->
+         List.iter
+           (fun (_, g, f) ->
+             match f with
+             | KFun _ -> (run_top g f; dp (ec_cat ["  G["; ec_i g; "] = STK[0];\n"]))
+             | _ -> failwith "emit-c: let rec sağ tarafı fonksiyon değil")
+           binds
+       | KIType _ -> ()
+       | KIException _ -> ())
+     items;
+   (match err with
+    | Some m -> dp (ec_cat ["  rt_fatal_msg(\""; ec_c_escape m; "\");\n"])
+    | None -> ());
+   dp "  fflush(stdout);\n  return 0;\n";
+   (let rec drain () = match ec_pop () with None -> () | Some ci -> (ec_emit_code ci; drain ()) in drain ());
+   let codes = List.rev (!ec_all) in
+   let out : string list ref = ref [] in
+   let po s = out := s :: !out in
+   (po ec_rt_a;
+    po "\n/* ---- üretilen tablolar ---- */\n";
+    po "static const ConInfo CITAB[] = {\n";
+    List.iter (fun (nm, tag) -> po (ec_cat ["  { \""; ec_c_escape nm; "\", "; ec_i tag; " },\n"])) (List.rev (!ec_ci_list));
+    po "};\n";
+    po (ec_cat ["#define CI_NIL "; ec_i ci_nil; "\n#define CI_CONS "; ec_i ci_cons; "\n#define CI_FAILURE "; ec_i ci_fail;
+                "\n#define CI_INVALID_ARG "; ec_i ci_inv; "\n"]);
+    po (ec_cat ["#define CI_MATCH_FAILURE "; ec_i ci_mf; "\n#define CI_DIVZERO "; ec_i ci_dz; "\n"]);
+    ec_iteri
+      (fun i l ->
+        po (ec_cat ["static const char *const RI_"; ec_i i; "[] = { ";
+                    String.concat ", " (List.map (fun s -> "\"" ^ ec_c_escape s ^ "\"") l); " };\n"]))
+      (List.rev (!ec_ri_list));
+    (let rec names i = if i >= !ec_ri_n then [] else ("RI_" ^ ec_i i) :: names (i + 1) in
+     po (ec_cat ["static const char *const *const RITAB[] = { ";
+                 String.concat ", " (names 0 @ (if !ec_ri_n = 0 then ["0"] else [])); " };\n"]));
+    po "static const struct { int np; int wrap; } CODEINFO[] = {\n";
+    List.iter (fun ci -> po (ec_cat ["  { "; ec_i ci.ei_code.bc_nparams; ", "; ec_i ci.ei_wrap; " },\n"])) codes;
+    po "};\n";
+    po "\n/* ---- sabitler ---- */\n";
+    po (String.concat "" (List.rev (!ec_consts)));
+    po ec_rt_b;
+    po "\n/* ---- üst düzey desenler ---- */\n";
+    po (String.concat "" (List.rev (!ec_pat_fns)));
+    po "\n/* ---- program ---- */\n";
+    po (ec_cat ["#define HALT_CID "; ec_i (!ec_ncodes); "\n#define DIRECT_CID "; ec_i (!ec_ncodes + 1); "\n"]);
+    List.iter (fun ci -> po (ec_cat ["static uint64_t c"; ec_i ci.ei_id; "(uint32_t entry, Val *fp, Frame *fsp, Val self, int dd);\n"])) codes;
+    po "static uint64_t drive(uint64_t t, int L);\n";
+    po (String.concat "" (List.rev (!ec_body)));
+    po "static uint64_t (*const FN[])(uint32_t, Val *, Frame *, Val, int) = {\n";
+    List.iter (fun ci -> po (ec_cat ["  c"; ec_i ci.ei_id; ",\n"])) codes;
+    po "  0 };\n";
+    po "static uint64_t drive(uint64_t t, int L) {\n  for (;;) {\n    if (t == RT(DIRECT_CID, 0)) return t;\n    if (UNLIKELY(g_unw != G_NOUNW)) { if (g_unw < L) return t; g_unw = G_NOUNW; }\n    t = FN[(uint32_t)(t >> 32)]((uint32_t)t, g_fp, g_fsp, g_self, L);\n  }\n}\n";
+    po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, 0);\n  }\n}\n\n";
+    po "static int vm_main(void) {\n";
+    po (String.concat "" (List.rev (!drv)));
+    po "}\n";
+    po (ec_cat ["\nint main(int argc, char **argv) {\n  rt_init(argc, argv, "; ec_i (!ds_nglobals + 1);
+                ");\n  int r = vm_main();\n  fflush(stdout);\n  return r;\n}\n"]);
+    String.concat "" (List.rev (!out))))
+
+(* kaynak metin -> C metni (noprune: ölü prelude öğeleri ayıklanmaz) *)
+let ec_run src noprune =
+  let (prelude, target, err) = ec_collect src in
+  let items = if noprune then prelude @ target else ec_prune prelude target in
+  ec_gen items err

@@ -1,0 +1,3 @@
+1Tip hatası (satır 9, sütun 27): Bu ifadenin tipi `('a, zero) vec` ama `('a, 'b succ) vec` bekleniyordu
+  let () = print_int (vhead Nil)
+                            ^

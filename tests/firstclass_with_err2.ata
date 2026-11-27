@@ -1,0 +1,5 @@
+(* kısıtlı ve kısıtsız paket tipleri farklıdır *)
+module type SHOW = sig type t val v : t val show : t -> string end
+module IntShow = struct type t = int let v = 42 let show = string_of_int end
+let p = (module IntShow : SHOW with type t = int)
+let q : (module SHOW) = p

@@ -1,0 +1,31 @@
+module type BASE = sig type t val f : t -> t exception E of int val x : int end
+module type EXT = sig include BASE val g : t -> int type u = A | B of int end
+module type SW = sig type 'a t type k val mk : 'a -> 'a t end
+module type SW2 = SW with type k = int with type 'a t = 'a list
+module type SW3 = sig type 'a t type k val mk : 'a -> 'a t end with type k = string and type 'a t = 'a option
+module Impl = struct
+  type t = int
+  let f x = x + 1
+  exception E of int
+  let x = 5
+  let g (a : t) = a
+  type u = A | B of int
+  module Sub = struct let q = 1 end
+end
+module S1 : EXT = Impl
+module S2 : sig val x : int module Sub : sig val q : int end end = Impl
+module M3 : SW2 = struct type 'a t = 'a list type k = int let mk x = [x] end
+module M4 : SW3 = struct type 'a t = 'a option type k = string let mk x = Some x end
+module M5 : sig type r = { a : int; b : string } type v = X | Y of r val mkr : int -> r end = struct
+  type r = { a : int; b : string }
+  type v = X | Y of r
+  let mkr i = { a = i; b = "s" }
+end
+let t1 = M5.mkr 1
+let t2 = match t1 with { a; b } -> a
+let t3 = M5.Y t1
+let t4 = S1.g
+module M6 : sig type t = int val z : t end = struct type t = int let z = 3 end
+module M7 : sig type a type b = a list val z : b end = struct type a = int type b = a list let z = [1] end
+module M8 : sig type t = Foo | Bar of int end = struct type t = Foo | Bar of int end
+let t5 = M8.Bar 3

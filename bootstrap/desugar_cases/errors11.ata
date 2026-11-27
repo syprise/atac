@@ -1,0 +1,2 @@
+type r = { a : int }
+let a = { a = (let rec x = 1 in x) }

@@ -1,0 +1,2 @@
+module M : sig val a : int end = struct let a = 1 end
+module K = struct module L : sig val a : Missing.t end = struct let a = M.a end end

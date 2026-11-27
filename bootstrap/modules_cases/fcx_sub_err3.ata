@@ -1,0 +1,9 @@
+(* iki paketin alt modüllerindeki soyut tipler karışmaz *)
+module type S = sig module Sub : sig type t val z : t end end
+module A = struct module Sub = struct type t = int let z = 0 end end
+module B = struct module Sub = struct type t = string let z = "" end end
+let mix (a : (module S)) (b : (module S)) =
+  let module X = (val a : S) in
+  let module Y = (val b : S) in
+  if true then X.Sub.z else Y.Sub.z
+let _ = mix (module A : S) (module B : S)

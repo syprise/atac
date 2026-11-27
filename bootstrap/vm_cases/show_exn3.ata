@@ -1,0 +1,2 @@
+exception Nest of int option * (int * char)
+let () = raise (Nest (Some (-1), (2, '\n')))

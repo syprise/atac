@@ -1,0 +1,1 @@
+let a = let module X = Nope in X.f ()

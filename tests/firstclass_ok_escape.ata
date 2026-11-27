@@ -1,0 +1,14 @@
+(* kaçmayan kullanımlar: sonuç soyut tipe bağlı değil *)
+module type SHOW = sig type t val v : t val show : t -> string end
+module IntShow = struct type t = int let v = 42 let show = string_of_int end
+let a (m : (module SHOW)) = let module M = (val m : SHOW) in M.show M.v
+let b (m : (module SHOW)) = let module M = (val m : SHOW) in String.length (M.show M.v)
+let c (m : (module SHOW)) =
+  let module M = (val m : SHOW) in
+  let f = fun x -> M.show x in
+  let pair = (M.v, M.v) in
+  f (fst pair)
+let () = print_endline (a (module IntShow : SHOW)); print_int (b (module IntShow : SHOW)); print_endline (c (module IntShow : SHOW))
+type any = Any : 'a * ('a -> string) -> any
+let anys = [ Any (1, string_of_int); Any ("s", (fun s -> s)) ]
+let () = List.iter (fun (Any (x, show)) -> print_endline (show x)) anys

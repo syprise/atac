@@ -1,0 +1,42 @@
+(* Üretilen paket kodu kullanıcının gölgelediği adlardan etkilenmez: Some/None/option/unit/raise/Obj.magic *)
+module type S = sig
+  type 'a t
+  exception E of int
+  exception Z
+  val fail : int -> 'a
+  val mk : 'a -> 'a t
+  val get : 'a t -> 'a
+end
+module M = struct
+  type 'a t = 'a list
+  exception E of int
+  exception Z
+  let fail n = if n = 0 then raise Z else raise (E n)
+  let mk x = [ x ]
+  let get l = List.hd l
+end
+(* gölgeleme: ad ve yapıcılar başka anlamda *)
+type 'a option = Nothing | Just of 'a | Some of int * string | None
+type unit = Done
+module Obj = struct let magic x = x + 1 end
+let raise _ = "gölge raise"
+let p = (module M : S)
+let run (m : (module S)) n =
+  let module X = (val m : S) in
+  let r =
+    try X.fail n with
+    | X.E k when k > 5 -> -k
+    | X.E k -> k
+    | X.Z -> 0
+  in
+  let s =
+    match (try X.fail n with e -> e) with
+    | X.E k -> "E" ^ string_of_int k
+    | X.Z -> "Z"
+    | _ -> "?"
+  in
+  (r, s, X.get (X.mk 42))
+let () =
+  List.iter
+    (fun n -> let (r, s, g) = run p n in print_endline (string_of_int r ^ s ^ string_of_int g))
+    [ 0; 3; 9 ]

@@ -1,0 +1,2 @@
+module type S = sig include Nope end
+module M : S = struct end

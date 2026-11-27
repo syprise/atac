@@ -1,0 +1,17 @@
+let rec f x = if x = 0 then 0 else g (x - 1)
+and g x = if x = 0 then 1 else f (x - 1)
+let rec fact n = if n <= 1 then 1 else n * fact (n - 1)
+let a = let rec even n = n = 0 || odd (n - 1) and odd n = n <> 0 && even (n - 1) in even 10
+let b = let rec go acc = function [] -> acc | x :: t -> go (acc + x) t in go 0 [1; 2; 3]
+let c =
+  let x = 1 in
+  let rec f y = x + y + g y
+  and g z = f z
+  in f 2
+let rec map f = function [] -> [] | x :: t -> let y = f x in y :: map f t
+let rec fib = fun n -> if n < 2 then n else fib (n - 1) + fib (n - 2)
+let d = let rec h : int -> int = fun x -> x in h 1
+let e = let rec k (a, b) = a + b and l (Some x) = x in k (1, 2)
+let rec (+++) a b = a @ b
+let rec loop () = loop ()
+let rec a1 x = b1 x and b1 x = c1 x and c1 x = a1 x

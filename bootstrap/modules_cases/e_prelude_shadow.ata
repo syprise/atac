@@ -1,0 +1,3 @@
+module List = struct let length = 3 end
+let a = List.length
+let b = List.map

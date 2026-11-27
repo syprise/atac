@@ -1,0 +1,2 @@
+module M = struct type t = int end
+module N = struct exception Ex of M.zz end

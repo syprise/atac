@@ -1,0 +1,12 @@
+let rec ev n = if n = 0 then true else od (n - 1) and od n = if n = 0 then false else ev (n - 1)
+type tree = Leaf | Node of tree * int * tree and forest = Nil | Cons of tree * forest
+type ('a, 'b) pair = P of 'a * 'b
+type _ g = GI : int -> int g | GB : bool -> bool g
+let (x, y) = (1, 2)
+let f = function (a, b) | (b, a) when a > 0 -> a | _ -> 0
+let h : type a. a -> a = fun x -> x
+let _ = 3 + 4; ()
+let k = let z = 1 in let w = z in match [z; w] with [] -> 0 | [a] | [a; _] -> a | a :: _ :: _ -> a
+let r = { contents = 1 }
+let s = Some 1
+let t = (fun { contents = c } -> c) r

@@ -1,0 +1,3 @@
+Tip hatası (satır 8, sütun 29): Bu ifadenin tipi `varoluşsal` ama `varoluşsal` bekleniyordu
+    if true then X.Sub.z else Y.Sub.z
+                              ^

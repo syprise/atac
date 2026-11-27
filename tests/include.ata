@@ -1,0 +1,14 @@
+module type BASE = sig val f : int -> int end
+module type EXT = sig include BASE val g : int -> int end
+module A = struct let f x = x + 1 type t = P | Q end
+module B : EXT = struct include A let g x = f (f x) end
+let _ = print_int (B.g 1 + B.f 1); print_newline ()
+module C = struct include B let h = g end
+let _ = print_int (C.h 0)
+let classify = function
+  | 'a'..'z' -> "lower"
+  | 'A'..'Z' -> "upper"
+  | '0'..'9' -> "digit"
+  | _ -> "other"
+let _ = List.iter (fun c -> print_endline (classify c)) ['q'; 'Q'; '5'; '-']
+let f = function 'a'..'m' -> 1 | 'n'..'z' -> 2

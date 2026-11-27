@@ -1,0 +1,5 @@
+module type A = sig type t val v : t val f : t -> int end
+let use1 (m : (module A)) (n : (module A)) =
+  let module X = (val m : A) in
+  let module Y = (val n : A) in
+  X.f Y.v

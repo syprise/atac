@@ -1,0 +1,3 @@
+(* parametreli soyut tip (`type 'a t`) paket imzasında: yalnızca paket tipinin kendisi kullanılıyor *)
+module type BOX = sig type 'a t val empty : int t end
+let f (m : (module BOX)) = m

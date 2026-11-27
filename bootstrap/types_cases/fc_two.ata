@@ -1,0 +1,11 @@
+module type SHOW = sig type t val v : t val show : t -> string end
+module type CMP = sig type t val a : t val b : t val lt : t -> t -> bool end
+module I = struct type t = int let v = 7 let show = string_of_int let a = 1 let b = 2 let lt x y = x < y end
+let s1 = (module I : SHOW)
+let s2 = (module I : CMP)
+let both (x : (module SHOW)) (y : (module CMP)) =
+  let module X = (val x : SHOW) in
+  let module Y = (val y : CMP) in
+  X.show X.v ^ (if Y.lt Y.a Y.b then "<" else ">")
+let r = both s1 s2
+let ids = List.map (fun (m : (module SHOW)) -> let module M = (val m : SHOW) in M.show M.v) [s1; s1]

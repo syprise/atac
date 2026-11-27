@@ -1,0 +1,9 @@
+type _ e = I : int -> int e | B : bool -> bool e | Add : int e * int e -> int e
+let rec ev : type a. a e -> a = function
+  | I n -> n
+  | B b -> b
+  | Add (a, b) -> ev a + ev b
+let g1 : type a. a e -> int = fun x -> match x with I n -> n
+let g2 : type a. a e -> int = fun x -> match x with I n -> n | I m -> m
+let g3 (x : int e) = match x with I n -> n | Add (_, _) -> 0
+let g4 (o : int e option) = match o with Some (I n) -> n | None -> 0

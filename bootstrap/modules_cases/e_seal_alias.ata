@@ -1,0 +1,1 @@
+module M : sig type t = Q.u val z : int end = struct type t = int let z = 1 end

@@ -1,0 +1,2 @@
+module A = struct let y = 2 end
+let a = let module X = A in X.nope

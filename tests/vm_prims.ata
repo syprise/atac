@@ -1,0 +1,155 @@
+(* Yerleşikler ve kenar durumlar: yerel kodla VM çıktısının birebir aynı olması için kapsamlı bir deneme *)
+let p s = print_endline s
+let pi n = print_endline (string_of_int n)
+
+(* 63 bit sarma, bölme, mod *)
+let big = 4611686018427387903
+let () = pi big; pi (big + 1); pi (0 - big - 2); pi (big * 2); pi (big * big)
+let () = pi (7 / 2); pi (-7 / 2); pi (7 / (-2)); pi (-7 / (-2)); pi (7 mod 3); pi (-7 mod 3); pi (7 mod (-3))
+let () = pi (-(big) - 1); pi ((0 - big - 1) / (-1)); pi (-5)
+let () = pi (abs (-3)); pi (min 3 4); pi (max 3 4); pi (succ 9); pi (pred 9)
+let () = try pi (1 / 0) with Division_by_zero -> p "dz"
+let () = try pi (1 mod 0) with Division_by_zero -> p "dz2"
+
+(* int_of_string / float_of_string *)
+let try_int s = try pi (int_of_string s) with Failure m -> p ("fail:" ^ m)
+let () = List.iter try_int ["12"; " 12 "; "-12"; "+5"; "0x1F"; "0b101"; "0o17"; "1_000"; "abc"; ""; "9223372036854775807";
+  "4611686018427387903"; "4611686018427387904"; "-4611686018427387904"; "-4611686018427387905"; "0x7fffffffffffffff";
+  "0xffffffffffffffff"; "0u12"; "12a"; "--1"; "_1"; "1__2"; "0x"; "-0"; "\t7\n"]
+let tf s = try p (string_of_float (float_of_string s)) with Failure m -> p ("fail:" ^ m)
+let () = List.iter tf ["1.5"; "1e10"; "-0.0"; "nan"; "inf"; "-inf"; "1_0.5"; "abc"; ""; " 2.5 "; "0x1p3"; ".5"; "5."; "1e400"; "1e-400"]
+
+(* float biçimleme *)
+let () = List.iter (fun f -> p (string_of_float f))
+  [0.0; 1.0; -1.0; 0.1; 0.1 +. 0.2; 1.0 /. 3.0; 100.0; 1e15; 1e16; 1e17; 1.5e-5; 123456789.123456789; 2.0 *. 3.14159; sqrt 2.0; -0.0;
+   1.0 /. 0.0; -1.0 /. 0.0; 0.0 /. 0.0; 5e-324; 1.7976931348623157e308]
+let () = print_float 3.25; print_newline ()
+let () = pi (int_of_float 3.99); pi (int_of_float (-3.99)); p (string_of_float (float_of_int 7))
+let () = pi (int_of_float 1e30); pi (int_of_float (0.0 /. 0.0))
+
+(* karşılaştırma *)
+let b x = if x then "t" else "f"
+let () = p (b (1 < 2) ^ b (2 < 1) ^ b (1 = 1) ^ b (1 <> 1) ^ b (2 >= 2) ^ b (2 <= 1))
+let () = p (b (1.5 < 2.5) ^ b ("a" < "b") ^ b ("abc" < "abd") ^ b ("ab" < "abc") ^ b ("b" > "abc") ^ b ('a' < 'b'))
+let () = p (b ((1, "x") = (1, "x")) ^ b ((1, "x") < (1, "y")) ^ b ([1;2;3] = [1;2;3]) ^ b ([1;2] < [1;2;3]) ^ b ([2] > [1;5]))
+let () = p (b (Some 3 > None) ^ b (None = None) ^ b (Some 1 < Some 2) ^ b (Some (Some 1) = Some (Some 1)))
+let () = pi (compare 1 2); pi (compare 2 1); pi (compare 3 3); pi (compare "b" "a"); pi (compare [1] [1; 2])
+let nan = 0.0 /. 0.0
+let () = p (b (nan = nan) ^ b (nan < 1.0) ^ b (1.0 < nan) ^ b (compare nan nan = 0) ^ b (nan <> nan))
+let () = p (b (true > false) ^ b (() = ()) ^ b ('z' > 'a'))
+type r = { a : int; b : string }
+let () = p (b ({ a = 1; b = "x" } = { a = 1; b = "x" }) ^ b ({ a = 1; b = "x" } < { a = 1; b = "y" }))
+let () = p (b (ref 1 = ref 1) ^ b (ref 1 < ref 2))
+
+(* karakterler ve UTF-8 dizgiler *)
+let s = "Merhaba dünya ğüşiöç İ"
+let () = pi (String.length s); p (String.sub s 8 5); p (String.sub s 0 0)
+let () = p (Char.to_string (String.get s 9)); pi (Char.code (String.get s 9)); pi (Char.code 'a')
+let () = p (String.make 3 'x' ^ String.make 2 (Char.chr 287)); p (String.make 0 'a')
+let () = print_char 'q'; print_char (Char.chr 8364); print_newline ()
+let () = List.iter (fun c -> pi (Char.code c)) (String.to_list "aç€😀")
+let () = p (String.of_list (String.to_list s)); p (String.of_list ['a'; 'ğ'; '€'])
+let () = p (String.concat ", " ["a"; "b"; "c"]); p (String.concat "" []); p (String.concat "-" ["x"])
+let () = try ignore (String.get s 100) with Invalid_argument m -> p m
+let () = try ignore (String.get s (-1)) with Invalid_argument m -> p m
+let () = try ignore (String.sub s 20 10) with Invalid_argument m -> p m
+let () = try ignore (String.sub s (-1) 1) with Invalid_argument m -> p m
+let () = try ignore (String.make (-1) 'a') with Invalid_argument m -> p m
+let () = try ignore (Char.chr (-1)) with Invalid_argument m -> p m
+let () = try ignore (Char.chr 55296) with Invalid_argument m -> p m
+let () = try ignore (Char.chr 1114112) with Invalid_argument m -> p m
+let () = p ("a" ^ "" ^ "bc")
+let () = p (String.concat "|" (List.map (fun c -> Char.to_string c) ['a'; 'b']))
+
+(* ref *)
+let r = ref 0
+let () = r := !r + 5; r := !r * 2; pi (!r)
+let () = let rs = ref "x" in rs := !rs ^ "y"; p (!rs)
+
+(* kalıp eşleme *)
+let cls c = match c with 'a'..'f' -> "hex" | 'g'..'z' -> "low" | '0'..'9' -> "dig" | _ -> "other"
+let () = List.iter (fun c -> p (cls c)) ['a'; 'h'; '5'; '?'; 'ğ']
+let sw s = match s with "bir" -> 1 | "iki" -> 2 | "" -> 0 | _ -> -1
+let () = pi (sw "bir"); pi (sw "iki"); pi (sw ""); pi (sw "üç")
+let rec ev = function [] -> 0 | (x, y) :: t -> (match x, y with 0, _ -> 100 | _, 0 -> 200 | a, b when a = b -> 300 | a, b -> a * b) + ev t
+let () = pi (ev [(0, 1); (1, 0); (2, 2); (3, 4)])
+let () = match (1, "a", [Some 2; None]) with (1, "a", [Some n; None]) -> pi n | _ -> p "no"
+let t = (1, 2) :: (3, 4) :: []
+let () = (match t with [(a, b); (c, d)] as l -> pi (a + b + c + d + List.length l) | _ -> ())
+let () = (match [1; 2; 3] with x :: (y :: _ as rest) -> pi (x + y + List.length rest) | _ -> ())
+let () = (match 5 with 1 | 2 | 3 -> p "small" | 4 | 5 -> p "mid" | _ -> p "big")
+let () = (match { a = 7; b = "z" } with { a = 7; b = s } -> p s | _ -> p "no")
+let () = (match true, false with true, true -> p "tt" | true, false -> p "tf" | _ -> p "other")
+let () = (match () with () -> p "unit")
+
+(* istisnalar *)
+exception E1
+exception E2 of int * string
+exception E3 of string list
+let () = try raise (E2 (3, "x")) with E2 (n, s) -> pi n; p s
+let () = try raise E1 with E2 _ -> p "wrong" | E1 -> p "e1"
+let () = try (try raise E1 with E2 _ -> p "inner") with E1 -> p "outer"
+let () = try failwith "boom" with Failure m -> p m
+let () = try invalid_arg "bad" with Invalid_argument m -> p m
+let () = try ignore (List.hd []) with Failure m -> p m
+let () = try ignore (int_of_string "zz") with Failure m -> p m
+let () = try raise Not_found with Not_found -> p "nf"
+let () = try (match 1 with 2 -> ()) with Match_failure m -> p m
+let () = try ignore (read_file "/nonexistent/file") with Failure m -> p m
+let rec deep n = if n = 0 then raise (E3 ["a"; "b"]) else 1 + deep (n - 1)
+let () = try pi (deep 10000) with E3 l -> p (String.concat "," l)
+let f x = try if x > 0 then raise E1 else x with E1 -> -1
+let () = pi (f 1); pi (f 0)
+let () = (try (try raise E1 with E1 -> raise (E2 (1, "re"))) with E2 (n, s) -> p (s ^ string_of_int n))
+let () = (try (try failwith "a" with Division_by_zero -> p "x") with Failure m -> p ("o" ^ m))
+let () = (try (let _ = 1 / 0 in ()) with e -> p "any")
+
+(* closures, kısmi uygulama, yüksek mertebe *)
+let adder n = fun x -> fun y -> fun z -> n + x + y + z
+let () = pi (adder 1 2 3 4); let a2 = adder 10 20 in pi (a2 30 40); let a3 = a2 1 in pi (a3 2)
+let () = pi ((fun a b c d -> a * b + c * d) 2 3 4 5)
+let () = pi (List.fold_left (fun acc f -> f acc) 1 [(fun x -> x + 1); (fun x -> x * 10); (+) 5])
+let cmp2 = compare
+let () = pi (cmp2 1 2)
+let mp = List.map (( * ) 2)
+let () = p (String.concat " " (List.map string_of_int (mp [1; 2; 3])))
+let () = p (String.concat " " (List.map (String.make 2) ['a'; 'b']))
+let () = p (String.concat " " (List.map (fun f -> f "x") [String.length |> (fun g -> fun s -> string_of_int (g s)); (^) "p"]))
+let pr_prims = [print_string; print_endline]
+let () = (List.nth pr_prims 1) "via-list"
+let () = List.iter (fun f -> f 1) [(fun x -> pi x); pi]
+let rec fact n = if n <= 1 then 1 else n * fact (n - 1)
+let () = pi (fact 20); pi (fact 25)
+let rec fibs n = let rec go a b i = if i = n then a else go b (a + b) (i + 1) in go 0 1 0
+let () = pi (fibs 80)
+let compose f g x = f (g x)
+let () = pi ((compose (fun x -> x + 1) (fun x -> x * 2)) 20)
+let rec ev2 n = if n = 0 then true else od2 (n - 1) and od2 n = if n = 0 then false else ev2 (n - 1)
+let () = p (b (ev2 100000))
+
+(* kayıtlar *)
+type pt = { mutable x : int; mutable y : int; name : string }
+let pt = { x = 1; y = 2; name = "p" }
+let () = pt.x <- 10; pt.y <- pt.y + pt.x; pi (pt.x + pt.y)
+let pt2 = { pt with x = 99 }
+let () = pi pt.x; pi pt2.x; p pt2.name
+type big = { f1 : int; f2 : int; f3 : int; f4 : int; f5 : int }
+let bg = { f1 = 1; f2 = 2; f3 = 3; f4 = 4; f5 = 5 }
+let () = pi (let { f1; f3; f5; _ } = bg in f1 + f3 + f5)
+let () = let bg2 = { bg with f2 = 20; f4 = 40 } in pi (bg2.f1 + bg2.f2 + bg2.f3 + bg2.f4 + bg2.f5)
+
+(* değişken tipler *)
+type shape = Circle of float | Rect of float * float | Tri of float * float | Unit
+type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree
+let rec ins x t = match t with Leaf -> Node (Leaf, x, Leaf) | Node (l, v, r) -> if x < v then Node (ins x l, v, r) else if x > v then Node (l, v, ins x r) else t
+let rec toL t = match t with Leaf -> [] | Node (l, v, r) -> toL l @ [v] @ toL r
+let () = p (String.concat "," (List.map string_of_int (toL (List.fold_left (fun t x -> ins x t) Leaf [5; 3; 8; 1; 4; 7; 9; 2; 6]))))
+let area = function Circle r -> 3.0 *. r *. r | Rect (w, h) -> w *. h | Unit -> 1.0 | Tri (bs, h) -> 0.5 *. bs *. h
+let () = List.iter (fun s -> p (string_of_float (area s))) [Circle 1.0; Rect (2.0, 3.0); Unit; Tri (2.0, 3.0)]
+let () = p (String.concat ";" (List.sort compare ["pear"; "apple"; "fig"; "banana"]))
+let () = pi (List.length (List.sort (fun a b -> compare b a) (List.init 1000 (fun i -> (i * 7919) mod 1000))))
+
+(* argümanlar ve çıkış *)
+let () = pi (List.length (Sys.args ()))
+let () = p (String.concat "|" (Sys.args ()))
+

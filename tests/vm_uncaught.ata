@@ -1,0 +1,6 @@
+(* Yakalanmayan istisna: stderr'e yazılır, çıkış kodu 1 *)
+exception E2 of int * string
+type t = A | B of int option | C of (float * char) list
+let () = print_string "bitmeden once"
+let () = raise (E2 (-5, "q\"x\n"))
+let () = print_endline "burası çalışmaz"

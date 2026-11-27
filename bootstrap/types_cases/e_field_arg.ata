@@ -1,0 +1,2 @@
+type p = { x : int }
+let f r = r.x + r.y

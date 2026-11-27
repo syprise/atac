@@ -1,0 +1,72 @@
+(* Çok yapıcılı yorumlayıcı döngüsü + ağaç gezme: karar ağacı (ISwitch) ölçümü *)
+type ex =
+  | Num of int
+  | Var of int
+  | Add of ex * ex
+  | Sub of ex * ex
+  | Mul of ex * ex
+  | Neg of ex
+  | If of ex * ex * ex
+  | Let of ex * ex
+
+type op = Push of int | Load of int | OAdd | OSub | OMul | ONeg | Dup | Pop | Swap | Nop | Inc | Dec | Sq | Dbl | Neg1 | Id
+  | Inc | Dec | Sq | Dbl | Neg1 | Id
+
+let rec eval env e =
+  match e with
+  | Num n -> n
+  | Var i -> List.nth env i
+  | Add (Num 0, b) -> eval env b
+  | Add (a, b) -> eval env a + eval env b
+  | Sub (a, Num 0) -> eval env a
+  | Sub (a, b) -> eval env a - eval env b
+  | Mul (Num 1, b) -> eval env b
+  | Mul (a, b) -> eval env a * eval env b
+  | Neg (Neg a) -> eval env a
+  | Neg a -> 0 - eval env a
+  | If (c, t, f) -> if eval env c <> 0 then eval env t else eval env f
+  | Let (a, b) -> eval (eval env a :: env) b
+
+let rec build d =
+  if d = 0 then (if d mod 2 = 0 then Num 3 else Var 0)
+  else
+    match d mod 7 with
+    | 0 -> Add (build (d - 1), Num 1)
+    | 1 -> Sub (build (d - 1), build (d - 1))
+    | 2 -> Mul (Num 1, build (d - 1))
+    | 3 -> Neg (Neg (build (d - 1)))
+    | 4 -> If (Var 0, build (d - 1), Num 2)
+    | 5 -> Let (Num d, Add (Var 0, build (d - 1)))
+    | _ -> Add (Num 0, build (d - 1))
+
+(* yığın makinesi yorumlayıcı döngüsü: kuyruk özyinelemeli, çoklu eşleme (kod, yığın) *)
+let rec run code st acc =
+  match code, st with
+  | [], _ -> acc
+  | Push n :: r, _ -> run r (n :: st) acc
+  | Load k :: r, _ -> run r (k :: st) acc
+  | OAdd :: r, a :: b :: s -> run r ((a + b) mod 65536 :: s) acc
+  | OSub :: r, a :: b :: s -> run r ((b - a) mod 65536 :: s) acc
+  | OMul :: r, a :: b :: s -> run r ((a * b) mod 65536 :: s) acc
+  | ONeg :: r, a :: s -> run r ((0 - a) mod 65536 :: s) acc
+  | Dup :: r, a :: s -> run r (a :: a :: s) acc
+  | Pop :: r, _ :: s -> run r s (acc + 1)
+  | Swap :: r, a :: b :: s -> run r (b :: a :: s) acc
+  | Nop :: r, _ -> run r st acc
+  | Inc :: r, a :: s -> run r ((a + 1) mod 65536 :: s) acc
+  | Dec :: r, a :: s -> run r ((a - 1) mod 65536 :: s) acc
+  | Sq :: r, a :: s -> run r ((a * a) mod 65536 :: s) acc
+  | Dbl :: r, a :: s -> run r ((a + a) mod 65536 :: s) acc
+  | Neg1 :: r, a :: s -> run r ((0 - a - 1) mod 65536 :: s) acc
+  | Id :: r, _ -> run r st acc
+  | _ :: r, _ -> run r st (acc + 7)
+
+let prog =
+  [Push 1; Push 2; OAdd; Dup; OMul; Push 3; OSub; Nop; Dup; Swap; OAdd; ONeg; Load 5; OAdd; Pop; Push 9; Nop; Dup; OMul; Pop; Push 4; Inc; Dec; Sq; Dbl; Neg1; Id; Pop]
+
+let rec rep n f acc = if n = 0 then acc else rep (n - 1) f (acc + f n)
+
+let () =
+  let t = build 40 in
+  print_endline (string_of_int (rep 20000 (fun i -> eval [i mod 4; 1] t mod 256) 0));
+  print_endline (string_of_int (rep 400000 (fun i -> run prog [i] 0 mod 256) 0))

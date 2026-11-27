@@ -1,0 +1,10 @@
+module type S = sig type t val v : t val show : t -> string end
+module M = struct type t = int let v = 1 let show = string_of_int end
+let f (m : (module S)) = let module X = (val m) in X.show X.v
+let g = let module X = (val (module M : S)) in X.show X.v
+let h = let module X = (val ((module M : S) : (module S))) in X.show X.v
+let k : (module S) = (module M : S)
+let l = let module X = (val k) in X.show X.v
+let m1 = (module M : S)
+let n = let m = (module M : S) in let module X = (val m) in X.show X.v
+let rec r (x : (module S)) n = if n = 0 then 0 else (let module Y = (val x) in String.length (Y.show Y.v)) + r x (n - 1)

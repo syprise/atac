@@ -1,0 +1,4 @@
+(* `with type` imzada olmayan bir tipi kısıtlayamaz *)
+module type SHOW = sig type t val v : t end
+module M = struct type t = int let v = 1 end
+let bad = (module M : SHOW with type u = int)

@@ -1,0 +1,4 @@
+(* genel GADT varoluşsallarında da: açılan tip kol sonucunda geçemez *)
+type any = Any : 'a * ('a -> string) -> any
+let ok a = match a with Any (x, show) -> show x
+let bad a = match a with Any (x, _) -> x

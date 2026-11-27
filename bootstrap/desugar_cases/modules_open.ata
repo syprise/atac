@@ -1,0 +1,34 @@
+module M = struct
+  type t = A | B of int
+  let x = 1
+  let f = function A -> 0 | B n -> n
+  exception E of t
+  type r = { fa : int; fb : t }
+  let mk () = { fa = 1; fb = A }
+end
+open M
+let a = f (B 2)
+let b = x + 1
+let c = M.f M.A
+let d = let open M in f A
+let e = try raise (E A) with E t -> f t
+let g = (mk ()).fa
+module N = struct
+  module K = struct let y = 5 end
+  let z = K.y + 1
+end
+let h = N.K.y
+let i = N.z
+module F (X : sig val v : int end) = struct let w = X.v + 1 end
+module Arg = struct let v = 3 end
+module G = F (Arg)
+let j = G.w
+module type S = sig type t val make : int -> t val get : t -> int end
+module Impl : S = struct type t = int let make x = x let get x = x end
+let k = Impl.get (Impl.make 4)
+module Inc = struct include M let extra = x + 1 end
+let l = Inc.extra
+let m = List.map (fun x -> x + 1) [1; 2]
+let n = Option.map (fun x -> x) (Some 1)
+let o = String.length "abc"
+let p = let open List in length [1; 2]

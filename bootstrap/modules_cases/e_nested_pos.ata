@@ -1,0 +1,7 @@
+module A = struct
+  module B = struct
+    let x = 1
+    let y = C.z
+    let w = A.nope
+  end
+end

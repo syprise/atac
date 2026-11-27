@@ -1,0 +1,4 @@
+module type S = sig type 'a t val of_list : 'a list -> 'a t end
+module M = struct type 'a t = 'a list let of_list l = l end
+let p = (module M : S with type 'a t = 'a list)
+let q = (module M : S with type t = int)

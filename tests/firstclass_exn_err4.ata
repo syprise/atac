@@ -1,0 +1,7 @@
+(* argümanı olan paket istisnası argümansız desende; yanlış argüman tipi *)
+module type S = sig exception E of int val v : int end
+module M = struct exception E of int let v = 1 end
+let g (m : (module S)) =
+  let module X = (val m : S) in
+  try X.v with X.E -> 0
+let _ = g (module M : S)

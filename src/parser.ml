@@ -1,0 +1,1102 @@
+(* Özyinelemeli iniş ayrıştırıcısı (recursive descent) ve işleç öncelikleri. *)
+
+open Syntax
+open Lexer
+
+type st = { toks : (token * pos) array; mutable i : int }
+
+let peek st = fst st.toks.(st.i)
+
+let peek_at st k =
+  let j = min (st.i + k) (Array.length st.toks - 1) in
+  fst st.toks.(j)
+
+let pos st = snd st.toks.(st.i)
+
+let bump st =
+  let t = peek st in
+  if st.i < Array.length st.toks - 1 then st.i <- st.i + 1;
+  t
+
+let eat st t =
+  if peek st = t then begin ignore (bump st); true end else false
+
+let err st msg = raise (Syntax_error (msg, pos st))
+
+let expect st t what =
+  if peek st = t then ignore (bump st)
+  else
+    err st
+      (Printf.sprintf "%s bekleniyordu ama %s bulundu" what
+         (token_text (peek st)))
+
+let starts_atom st =
+  match peek st with
+  | INT _ | FLOAT _ | STR _ | CHAR _ | IDENT _ | UIDENT _ | TRUE | FALSE | LPAREN
+  | LBRACKET | BEGIN | LBRACE -> true
+  | _ -> false
+
+let starts_expr st =
+  starts_atom st
+  ||
+  match peek st with
+  | LET | FUN | FUNCTION | MATCH | TRY | IF -> true
+  | OP ("-" | "-." | "!") -> true
+  | _ -> false
+
+let starts_pat_atom st =
+  match peek st with
+  | UNDERSCORE | IDENT _ | LPAREN | LBRACKET | LBRACE | INT _ | STR _ | CHAR _ | TRUE | FALSE ->
+    true
+  | _ -> false
+
+(* `(` işleç `)` biçimi mi? *)
+let is_op_paren st =
+  peek st = LPAREN
+  && (match peek_at st 1 with OP _ | STAR | EQ -> true | _ -> false)
+  && peek_at st 2 = RPAREN
+
+let take_op_paren st =
+  ignore (bump st);
+  let s =
+    match bump st with
+    | OP s -> s
+    | STAR -> "*"
+    | EQ -> "="
+    | _ -> assert false
+  in
+  ignore (bump st);
+  sym s
+
+let app2 op a b =
+  let p = a.pos in
+  let f = mk (Var (sym op)) p in
+  mk (App (mk (App (f, a)) p, b)) p
+
+let cons_expr h t =
+  let p = h.pos in
+  mk (App (mk (Con (sym "::")) p, mk (Tuple [ h; t ]) p)) p
+
+(* `(module M : S)` deseni: yalnızca fonksiyon parametresi ve `let` deseni olarak anlamlıdır.
+   Ayrıştırıcı onu `PCon ("(module M)", Some (PAnnot (PWild, TEPack S)))` işaretçisiyle taşır;
+   parametre/let konumlarında hemen açılır, başka yerde kalırsa elaborasyon hata verir. *)
+let pkg_marker m (sg : pksig) ps =
+  PCon (sym ("(module " ^ m ^ ")"), Some (PAnnot (PWild, TEPack (fst sg, snd sg))), ps)
+
+let pkg_marker_of = function
+  | PCon (c, Some (PAnnot (PWild, TEPack (n, cs))), ps)
+    when String.length (name c) > 8 && String.sub (name c) 0 8 = "(module " ->
+    let c = name c in
+    Some (String.sub c 8 (String.length c - 9), ((n, cs) : pksig), ps)
+  | _ -> None
+
+(* `fun p -> b`: p bir paket işaretçisiyse `fun $m -> let module M = (val $m : S) in b` *)
+let wrap_param p b ps =
+  match pkg_marker_of p with
+  | Some (m, sg, mp) ->
+    let v = sym "$m" in
+    mk (Fun (PVar v, mk (LetModVal (m, mk (Var v) mp, Some sg, b)) ps)) ps
+  | None -> mk (Fun (p, b)) ps
+
+(* ------------------------------------------------------------ tip ifadeleri *)
+
+let rec parse_type st =
+  let t = parse_type_tuple st in
+  if eat st ARROW then TEArrow (t, parse_type st) else t
+
+and parse_type_tuple st =
+  let first = parse_type_app st in
+  if peek st = STAR then begin
+    let ts = ref [ first ] in
+    while eat st STAR do
+      ts := parse_type_app st :: !ts
+    done;
+    TETuple (List.rev !ts)
+  end
+  else first
+
+and parse_type_app st =
+  let base = ref (parse_type_atom st) in
+  let go = ref true in
+  while !go do
+    match peek st with
+    | IDENT name ->
+      ignore (bump st);
+      base := TECon (name, [ !base ])
+    | _ -> go := false
+  done;
+  !base
+
+(* `with type 'a t = ... and type u = ...` kısıtları (yoksa boş liste) *)
+and parse_with_cs st : (string * string list * texpr) list =
+  let cs = ref [] in
+  let one () =
+    expect st TYPE "`type`";
+    let params =
+      match peek st with
+      | TYVAR v -> ignore (bump st); [ v ]
+      | LPAREN ->
+        ignore (bump st);
+        let ps = ref [] in
+        let go = ref true in
+        while !go do
+          (match bump st with
+           | TYVAR v -> ps := v :: !ps
+           | _ -> err st "tip parametresi bekleniyordu");
+          if not (eat st COMMA) then go := false
+        done;
+        expect st RPAREN "`)`";
+        List.rev !ps
+      | _ -> []
+    in
+    let n = match bump st with IDENT s -> s | _ -> err st "tip adı bekleniyordu" in
+    expect st EQ "`=`";
+    cs := (n, params, parse_type st) :: !cs
+  in
+  while peek st = WITH do
+    ignore (bump st);
+    one ();
+    while eat st AND do one () done
+  done;
+  List.rev !cs
+
+(* paket imzası: `S` ya da `S with type t = ...` *)
+and parse_pksig st : pksig =
+  let p = match bump st with UIDENT p -> p | _ -> err st "modül tipi adı bekleniyordu" in
+  (p, parse_with_cs st)
+
+and parse_type_atom st =
+  match peek st with
+  | TYVAR v -> ignore (bump st); TEVar v
+  | IDENT n -> ignore (bump st); TECon (n, [])
+  | LPAREN when peek_at st 1 = MODULE ->
+    (* paket tipi: (module S) *)
+    ignore (bump st);
+    ignore (bump st);
+    let sg = parse_pksig st in
+    expect st RPAREN "`)`";
+    TEPack (fst sg, snd sg)
+  | LPAREN ->
+    ignore (bump st);
+    let t = parse_type st in
+    if peek st = COMMA then begin
+      let args = ref [ t ] in
+      while eat st COMMA do
+        args := parse_type st :: !args
+      done;
+      expect st RPAREN "`)`";
+      match bump st with
+      | IDENT n -> TECon (n, List.rev !args)
+      | _ -> err st "tip yapıcısı adı bekleniyordu"
+    end else begin
+      expect st RPAREN "`)`";
+      t
+    end
+  | other ->
+    err st
+      (Printf.sprintf "tip bekleniyordu ama %s bulundu" (token_text other))
+
+let parse_type_string (s : string) : texpr =
+  let st = { toks = Lexer.lex s; i = 0 } in
+  parse_type st
+
+(* ------------------------------------------------------------ desenler *)
+
+let rec parse_pattern st =
+  let p = ref (parse_pat_tuple st) in
+  while peek st = BAR do
+    ignore (bump st);
+    let q = parse_pat_tuple st in
+    p := POr (!p, q)
+  done;
+  while peek st = AS do
+    ignore (bump st);
+    (match bump st with
+     | IDENT s -> p := PAs (!p, sym s)
+     | _ -> err st "`as` sonrasında değişken adı bekleniyordu")
+  done;
+  !p
+
+and parse_pat_tuple st =
+  let first = parse_pat_cons st in
+  if peek st = COMMA then begin
+    let ps = ref [ first ] in
+    while eat st COMMA do
+      ps := parse_pat_cons st :: !ps
+    done;
+    PTuple (List.rev !ps)
+  end
+  else first
+
+and parse_pat_cons st =
+  let p = parse_pat_app st in
+  if peek st = COLONCOLON then begin
+    let ps = pos st in
+    ignore (bump st);
+    let rest = parse_pat_cons st in
+    PCon (sym "::", Some (PTuple [ p; rest ]), ps)
+  end
+  else p
+
+and parse_pat_app st =
+  match peek st with
+  | UIDENT c ->
+    let ps = pos st in
+    ignore (bump st);
+    let arg =
+      if starts_pat_atom st || (match peek st with UIDENT _ -> true | _ -> false)
+      then Some (parse_pat_atom st)
+      else None
+    in
+    PCon (sym c, arg, ps)
+  | _ -> parse_pat_atom st
+
+and parse_pat_atom st =
+  let ps = pos st in
+  match bump st with
+  | UNDERSCORE -> PWild
+  | IDENT s -> PVar (sym s)
+  | UIDENT c -> PCon (sym c, None, ps)
+  | INT n -> PInt n
+  | OP "-" -> (
+    match bump st with
+    | INT n -> PInt (-n)
+    | _ -> err st "`-` işaretinden sonra sayı bekleniyordu")
+  | STR s -> PStr s
+  | CHAR c ->
+    if peek st = DOT && peek_at st 1 = DOT then begin
+      ignore (bump st);
+      ignore (bump st);
+      match bump st with
+      | CHAR d ->
+        if d < c then err st "karakter aralığının başı sonundan büyük olamaz";
+        PCharRange (c, d)
+      | _ -> err st "aralığın sonunda karakter sabiti bekleniyordu"
+    end
+    else PChar c
+  | TRUE -> PBool true
+  | FALSE -> PBool false
+  | LPAREN when peek st = MODULE ->
+    ignore (bump st);
+    let m = match bump st with UIDENT p -> p | _ -> err st "modül adı bekleniyordu" in
+    expect st COLON "`:`";
+    let sg = parse_pksig st in
+    expect st RPAREN "`)`";
+    pkg_marker m sg ps
+  | LPAREN ->
+    if eat st RPAREN then PUnit
+    else begin
+      let p = parse_pattern st in
+      let p = if eat st COLON then PAnnot (p, parse_type st) else p in
+      expect st RPAREN "`)`";
+      p
+    end
+  | LBRACKET ->
+    let elems = ref [] in
+    if not (eat st RBRACKET) then begin
+      let go = ref true in
+      while !go do
+        elems := parse_pat_cons st :: !elems;
+        if not (eat st SEMI) then go := false
+        else if peek st = RBRACKET then go := false
+      done;
+      expect st RBRACKET "`]`"
+    end;
+    List.fold_left
+      (fun acc e -> PCon (sym "::", Some (PTuple [ e; acc ]), ps))
+      (PCon (sym "[]", None, ps))
+      !elems
+  | LBRACE ->
+    let fields = ref [] in
+    let go = ref true in
+    while !go do
+      (match peek st with
+       | UNDERSCORE -> ignore (bump st) (* { x; _ } *)
+       | IDENT f ->
+         ignore (bump st);
+         let p = if eat st EQ then parse_pattern st else PVar (sym f) in
+         fields := (sym f, p) :: !fields
+       | t ->
+         err st
+           (Printf.sprintf "alan adı bekleniyordu ama %s bulundu" (token_text t)));
+      if not (eat st SEMI) then go := false
+      else if peek st = RBRACE then go := false
+    done;
+    expect st RBRACE "`}`";
+    if !fields = [] then err st "boş kayıt deseni";
+    PRecord (List.rev !fields, ps)
+  | other ->
+    st.i <- max 0 (st.i - 1);
+    err st
+      (Printf.sprintf "desen bekleniyordu ama %s bulundu" (token_text other))
+
+(* ------------------------------------------------------------ ifadeler *)
+
+let rec parse_expr st =
+  let e = parse_nonseq st in
+  if peek st = SEMI then begin
+    (* `;` sonrası ifade başlamıyorsa sondaki `;` yok sayılır *)
+    let save = st.i in
+    ignore (bump st);
+    let starts = starts_expr st in
+    st.i <- save;
+    if starts then begin
+      ignore (bump st);
+      let rest = parse_expr st in
+      mk (Seq (e, rest)) e.pos
+    end
+    else e
+  end
+  else e
+
+and parse_nonseq st =
+  let ps = pos st in
+  match peek st with
+  | LET when peek_at st 1 = OPEN -> (
+    ignore (bump st);
+    ignore (bump st);
+    match bump st with
+    | UIDENT p ->
+      expect st IN "`in`";
+      let body = parse_expr st in
+      mk (LetOpen (p, body)) ps
+    | _ -> err st "modül adı bekleniyordu")
+  | LET when peek_at st 1 = MODULE ->
+    (* let module X = (val e : S) in body *)
+    ignore (bump st);
+    ignore (bump st);
+    let x = match bump st with UIDENT n -> n | _ -> err st "modül adı bekleniyordu" in
+    expect st EQ "`=`";
+    (match peek st with
+     | UIDENT p ->
+       ignore (bump st);
+       expect st IN "`in`";
+       let body = parse_expr st in
+       mk (LetModAlias (x, p, body)) ps
+     | _ ->
+       let e1, sg = parse_val_modexpr st in
+       expect st IN "`in`";
+       let body = parse_expr st in
+       mk (LetModVal (x, e1, sg, body)) ps)
+  | LET ->
+    let rec_, binds = parse_let_header st in
+    expect st IN "`in`";
+    let body = parse_expr st in
+    build_let st rec_ binds body ps
+  | FUN ->
+    ignore (bump st);
+    let params = ref [] in
+    while starts_pat_atom st do
+      params := parse_pat_atom st :: !params
+    done;
+    if !params = [] then
+      err st "`fun` sonrasında en az bir parametre bekleniyordu";
+    expect st ARROW "`->`";
+    let body = parse_expr st in
+    List.fold_left (fun b p -> wrap_param p b ps) body !params
+  | FUNCTION ->
+    ignore (bump st);
+    let arms = parse_arms st in
+    let v = sym "$f" in
+    mk (Fun (PVar v, mk (Match (mk (Var v) ps, arms)) ps)) ps
+  | MATCH ->
+    ignore (bump st);
+    let scrut = parse_expr st in
+    expect st WITH "`with`";
+    let arms = parse_arms st in
+    mk (Match (scrut, arms)) ps
+  | TRY ->
+    ignore (bump st);
+    let body = parse_expr st in
+    expect st WITH "`with`";
+    let arms = parse_arms st in
+    mk (Try (body, arms)) ps
+  | IF ->
+    ignore (bump st);
+    let c = parse_expr st in
+    expect st THEN "`then`";
+    let t = parse_nonseq st in
+    if eat st ELSE then begin
+      let f = parse_nonseq st in
+      mk (If (c, t, f)) ps
+    end
+    else mk (If (c, t, mk Unit ps)) ps
+  | _ -> parse_assign st
+
+and parse_arms st =
+  ignore (eat st BAR);
+  let arms = ref [] in
+  let go = ref true in
+  while !go do
+    let pat = parse_pattern st in
+    let guard = if eat st WHEN then Some (parse_expr st) else None in
+    expect st ARROW "`->`";
+    let body = parse_expr st in
+    arms := { pat; guard; body } :: !arms;
+    if not (eat st BAR) then go := false
+  done;
+  List.rev !arms
+
+and parse_assign st =
+  let lhs = parse_tuple st in
+  match peek st with
+  | OP ":=" ->
+    ignore (bump st);
+    let rhs = parse_nonseq st in
+    app2 ":=" lhs rhs
+  | OP "<-" -> (
+    ignore (bump st);
+    let rhs = parse_nonseq st in
+    match lhs.e with
+    | EField (r, f) -> mk (ESetField (r, f, rhs)) lhs.pos
+    | _ -> err st "`<-` işaretinin solunda `kayıt.alan` bekleniyordu")
+  | _ -> lhs
+
+and parse_tuple st =
+  let first = parse_or st in
+  if peek st = COMMA then begin
+    let es = ref [ first ] in
+    while eat st COMMA do
+      es := parse_or st :: !es
+    done;
+    mk (Tuple (List.rev !es)) first.pos
+  end
+  else first
+
+and parse_or st =
+  let lhs = parse_and st in
+  match peek st with
+  | OP "||" ->
+    ignore (bump st);
+    let rhs = parse_or st in
+    mk (If (lhs, mk (Bool true) lhs.pos, rhs)) lhs.pos
+  | _ -> lhs
+
+and parse_and st =
+  let lhs = parse_cmp st in
+  match peek st with
+  | OP "&&" ->
+    ignore (bump st);
+    let rhs = parse_and st in
+    mk (If (lhs, rhs, mk (Bool false) lhs.pos)) lhs.pos
+  | _ -> lhs
+
+and parse_cmp st =
+  let lhs = ref (parse_concat st) in
+  let go = ref true in
+  while !go do
+    let op =
+      match peek st with
+      | EQ -> Some "="
+      | OP (("<>" | "<" | ">" | "<=" | ">=" | "|>") as s) -> Some s
+      | _ -> None
+    in
+    match op with
+    | None -> go := false
+    | Some op ->
+      ignore (bump st);
+      let rhs = parse_concat st in
+      lhs := app2 op !lhs rhs
+  done;
+  !lhs
+
+and parse_concat st =
+  let lhs = parse_cons st in
+  match peek st with
+  | OP (("^" | "@") as s) ->
+    ignore (bump st);
+    let rhs = parse_concat st in
+    app2 s lhs rhs
+  | _ -> lhs
+
+and parse_cons st =
+  let lhs = parse_add st in
+  if peek st = COLONCOLON then begin
+    ignore (bump st);
+    let rhs = parse_cons st in
+    cons_expr lhs rhs
+  end
+  else lhs
+
+and parse_add st =
+  let lhs = ref (parse_mul st) in
+  let go = ref true in
+  while !go do
+    match peek st with
+    | OP (("+" | "-" | "+." | "-.") as s) ->
+      ignore (bump st);
+      let rhs = parse_mul st in
+      lhs := app2 s !lhs rhs
+    | _ -> go := false
+  done;
+  !lhs
+
+and parse_mul st =
+  let lhs = ref (parse_unary st) in
+  let go = ref true in
+  while !go do
+    let op =
+      match peek st with
+      | STAR -> Some "*"
+      | OP (("/" | "mod" | "*." | "/.") as s) -> Some s
+      | _ -> None
+    in
+    match op with
+    | None -> go := false
+    | Some op ->
+      ignore (bump st);
+      let rhs = parse_unary st in
+      lhs := app2 op !lhs rhs
+  done;
+  !lhs
+
+and parse_unary st =
+  let ps = pos st in
+  match peek st with
+  | OP (("-" | "-.") as s) -> (
+    ignore (bump st);
+    let e = parse_unary st in
+    match e.e with
+    | Int n when s = "-" -> mk (Int (-n)) ps
+    | Float f -> mk (Float (-.f)) ps
+    | _ ->
+      let f = if s = "-" then "~-" else "~-." in
+      mk (App (mk (Var (sym f)) ps, e)) ps)
+  | OP "!" ->
+    ignore (bump st);
+    let e = parse_unary st in
+    mk (App (mk (Var (sym "!")) ps, e)) ps
+  | _ -> parse_app st
+
+and parse_app st =
+  let f = ref (parse_atom st) in
+  while starts_atom st do
+    let a = parse_atom st in
+    f := mk (App (!f, a)) !f.pos
+  done;
+  !f
+
+and parse_atom st =
+  let e = ref (parse_atom0 st) in
+  while peek st = DOT do
+    ignore (bump st);
+    match bump st with
+    | IDENT f -> e := mk (EField (!e, sym f)) !e.pos
+    | _ -> err st "`.` sonrasında alan adı bekleniyordu"
+  done;
+  !e
+
+and parse_record_fields st =
+  let fields = ref [] in
+  let go = ref true in
+  while !go do
+    (match bump st with
+     | IDENT f ->
+       let fp = pos st in
+       let v =
+         if eat st EQ then parse_nonseq st else mk (Var (sym f)) fp
+       in
+       fields := (sym f, v) :: !fields
+     | _ -> err st "alan adı bekleniyordu");
+    if not (eat st SEMI) then go := false
+    else if peek st = RBRACE then go := false
+  done;
+  expect st RBRACE "`}`";
+  List.rev !fields
+
+and parse_atom0 st =
+  let ps = pos st in
+  match bump st with
+  | LBRACE -> (
+    match (peek st, peek_at st 1) with
+    | IDENT _, (EQ | SEMI | RBRACE) -> mk (ERecord (parse_record_fields st)) ps
+    | _ ->
+      let base = parse_or st in
+      expect st WITH "`with`";
+      let fs = parse_record_fields st in
+      mk (EWith (base, fs)) ps)
+  | INT n -> mk (Int n) ps
+  | FLOAT f -> mk (Float f) ps
+  | STR s -> mk (Str s) ps
+  | CHAR c -> mk (Char c) ps
+  | TRUE -> mk (Bool true) ps
+  | FALSE -> mk (Bool false) ps
+  | IDENT s -> mk (Var (sym s)) ps
+  | UIDENT s -> mk (Con (sym s)) ps
+  | BEGIN ->
+    let e = parse_expr st in
+    expect st END "`end`";
+    e
+  | LPAREN when peek st = MODULE ->
+    (* paketleme: (module M : S) *)
+    ignore (bump st);
+    let m = match bump st with UIDENT p -> p | _ -> err st "modül adı bekleniyordu" in
+    expect st COLON "`:`";
+    let sg = parse_pksig st in
+    expect st RPAREN "`)`";
+    mk (Pack (m, sg)) ps
+  | LPAREN ->
+    if eat st RPAREN then mk Unit ps
+    else begin
+      match peek st, peek_at st 1 with
+      | (OP _ | STAR | EQ), RPAREN ->
+        let s =
+          match bump st with
+          | OP s -> s
+          | STAR -> "*"
+          | _ -> "="
+        in
+        ignore (bump st);
+        mk (Var (sym s)) ps
+      | _ ->
+        let e = parse_expr st in
+        let e =
+          if eat st COLON then mk (Annot (e, parse_type st)) ps else e
+        in
+        expect st RPAREN "`)`";
+        e
+    end
+  | LBRACKET ->
+    let elems = ref [] in
+    if not (eat st RBRACKET) then begin
+      let go = ref true in
+      while !go do
+        elems := parse_nonseq st :: !elems;
+        if not (eat st SEMI) then go := false
+        else if peek st = RBRACKET then go := false
+      done;
+      expect st RBRACKET "`]`"
+    end;
+    List.fold_left
+      (fun acc e -> cons_expr e acc)
+      (mk (Con (sym "[]")) ps)
+      !elems
+  | other ->
+    st.i <- max 0 (st.i - 1);
+    err st
+      (Printf.sprintf "ifade bekleniyordu ama %s bulundu" (token_text other))
+
+(* ------------------------------------------------------------ let *)
+
+and parse_let_header st =
+  ignore (bump st);
+  (* let *)
+  let rec_ = eat st REC in
+  let binds = ref [ parse_binding st rec_ ] in
+  if rec_ then begin
+    while eat st AND do
+      binds := parse_binding st true :: !binds
+    done
+  end
+  else if peek st = AND then
+    err st "`let ... and ...` yalnızca `let rec` ile desteklenir";
+  (rec_, List.rev !binds)
+
+and parse_binding st rec_ =
+  let save = st.i in
+  let ps = pos st in
+  let name =
+    match peek st with
+    | IDENT s -> ignore (bump st); Some (sym s)
+    | _ -> if is_op_paren st then Some (take_op_paren st) else None
+  in
+  let result =
+    match name with
+    | Some name ->
+      let params = ref [] in
+      while starts_pat_atom st do
+        params := parse_pat_atom st :: !params
+      done;
+      let locabs =
+        if peek st = COLON && peek_at st 1 = TYPE then begin
+          ignore (bump st);
+          ignore (bump st);
+          let names = ref [] in
+          let go = ref true in
+          while !go do
+            match peek st with
+            | IDENT v -> ignore (bump st); names := v :: !names
+            | DOT -> ignore (bump st); go := false
+            | _ -> err st "`type a b. T` biçiminde yerel soyut tip adları bekleniyordu"
+          done;
+          Some (List.rev !names, parse_type st)
+        end
+        else None
+      in
+      let ret =
+        if locabs = None && eat st COLON then Some (parse_type st) else None
+      in
+      if peek st = EQ then begin
+        ignore (bump st);
+        let body = parse_expr st in
+        let body =
+          match (locabs, ret) with
+          | Some (names, t), _ -> mk (LocAbs (names, t, body)) ps
+          | None, Some t -> mk (Annot (body, t)) ps
+          | None, None -> body
+        in
+        let body = List.fold_left (fun b p -> wrap_param p b ps) body !params in
+        Some (PVar name, body)
+      end
+      else begin
+        (* `let x, y = ...` gibi: geri sar, desen olarak oku *)
+        st.i <- save;
+        None
+      end
+    | None -> None
+  in
+  match result with
+  | Some r -> r
+  | None ->
+    if rec_ then err st "`let rec` için bir isim bekleniyordu";
+    let p = parse_pattern st in
+    expect st EQ "`=`";
+    let body = parse_expr st in
+    (p, body)
+
+and rec_binds st binds =
+  List.map
+    (fun (p, e) ->
+      match p with
+      | PVar x -> (x, e)
+      | _ -> err st "`let rec` yalnızca isimler bağlayabilir")
+    binds
+
+and build_let st rec_ binds body ps =
+  if rec_ then mk (LetRec (rec_binds st binds, body)) ps
+  else begin
+    match binds with
+    | (p, e) :: _ -> (
+      match pkg_marker_of p with
+      | Some (m, sg, _) -> mk (LetModVal (m, e, Some sg, body)) ps
+      | None -> mk (Let (p, e, body)) ps)
+    | [] -> assert false
+  end
+
+(* ------------------------------------------------------------ tip bildirimleri *)
+
+(* `(val e : S)` ya da `(val e)` *)
+and parse_val_modexpr st =
+  expect st LPAREN "`(`";
+  expect st VAL "`val`";
+  let e = parse_expr st in
+  let sg = if eat st COLON then Some (parse_pksig st) else None in
+  expect st RPAREN "`)`";
+  (e, sg)
+
+let parse_type_decl_gen st ~sig_ : type_decl * bool =
+  let ps = pos st in
+  ignore (bump st);
+  (* type *)
+  let params = ref [] in
+  let anon = ref 0 in
+  let anon_name () = incr anon; Printf.sprintf "_%d" !anon in
+  (match peek st with
+   | TYVAR v -> ignore (bump st); params := [ v ]
+   | UNDERSCORE -> ignore (bump st); params := [ anon_name () ]
+   | LPAREN ->
+     ignore (bump st);
+     let go = ref true in
+     while !go do
+       (match bump st with
+        | TYVAR v -> params := v :: !params
+        | UNDERSCORE -> params := anon_name () :: !params
+        | _ -> err st "tip parametresi ('a gibi) bekleniyordu");
+       if not (eat st COMMA) then go := false
+     done;
+     params := List.rev !params;
+     expect st RPAREN "`)`"
+   | _ -> ());
+  let tname =
+    match bump st with IDENT s -> s | _ -> err st "tip adı bekleniyordu"
+  in
+  let abstract = sig_ && peek st <> EQ in
+  if not abstract then expect st EQ "`=`";
+  let tbody =
+    if abstract then Alias (TEVar "_") else
+    match peek st with
+    | BAR | UIDENT _ ->
+      ignore (eat st BAR);
+      let ctors = ref [] in
+      let gctors = ref [] in
+      let go = ref true in
+      while !go do
+        let c =
+          match bump st with
+          | UIDENT s -> sym s
+          | _ -> err st "yapıcı adı (büyük harfle başlayan) bekleniyordu"
+        in
+        if peek st = COLON then begin
+          ignore (bump st);
+          let te = parse_type st in
+          let arg, res = match te with TEArrow (a, r) -> (Some a, r) | r -> (None, r) in
+          gctors := (c, arg, res) :: !gctors
+        end
+        else begin
+          let arg = if eat st OF then Some (parse_type st) else None in
+          ctors := (c, arg) :: !ctors
+        end;
+        if not (eat st BAR) then go := false
+      done;
+      if !gctors <> [] then begin
+        if !ctors <> [] then err st "GADT ve sade yapıcılar aynı tipte karıştırılamaz";
+        GVariant (List.rev !gctors)
+      end
+      else Variant (List.rev !ctors)
+    | LBRACE ->
+      ignore (bump st);
+      let fields = ref [] in
+      let go = ref true in
+      while !go do
+        let mut =
+          match peek st with
+          | IDENT "mutable" -> ignore (bump st); true
+          | _ -> false
+        in
+        let f =
+          match bump st with
+          | IDENT s -> sym s
+          | _ -> err st "alan adı bekleniyordu"
+        in
+        expect st COLON "`:`";
+        let t = parse_type st in
+        fields := (f, mut, t) :: !fields;
+        if not (eat st SEMI) then go := false
+        else if peek st = RBRACE then go := false
+      done;
+      expect st RBRACE "`}`";
+      Record (List.rev !fields)
+    | _ -> Alias (parse_type st)
+  in
+  ({ tname; params = !params; tbody; tpos = ps }, abstract)
+
+(* `type a = ... and b = ...`: karşılıklı özyineleme için önce her tipin adı (ve
+   parametre sayısı) boş bir kalıpla bildirilir; konumu (-1) bu kalıpları belirtir. *)
+let parse_type_decls st : item list =
+  let first = fst (parse_type_decl_gen st ~sig_:false) in
+  let ds = ref [ first ] in
+  while peek st = AND do
+    ds := fst (parse_type_decl_gen st ~sig_:false) :: !ds
+  done;
+  match List.rev !ds with
+  | [ d ] -> [ IType d ]
+  | ds ->
+    List.map (fun d -> IType { d with tbody = Variant []; tpos = { line = -1; col = 0 } }) ds
+    @ List.map (fun d -> IType d) ds
+
+(* ------------------------------------------------------------ program *)
+
+let rec parse_item st : item list =
+  match peek st with
+  | TYPE -> parse_type_decls st
+  | _ -> [ parse_item1 st ]
+
+and parse_item1 st =
+  match peek st with
+  | EXCEPTION ->
+    let ps = pos st in
+    ignore (bump st);
+    let c =
+      match bump st with
+      | UIDENT s -> sym s
+      | _ -> err st "istisna adı (büyük harfle başlayan) bekleniyordu"
+    in
+    let arg = if eat st OF then Some (parse_type st) else None in
+    IException (c, arg, ps)
+  | MODULE -> parse_module st
+  | OPEN -> (
+    let ps = pos st in
+    ignore (bump st);
+    match bump st with
+    | UIDENT p -> IOpen (p, ps)
+    | _ -> err st "modül adı bekleniyordu")
+  | INCLUDE -> (
+    let ps = pos st in
+    ignore (bump st);
+    match bump st with
+    | UIDENT p -> IInclude (p, ps)
+    | _ -> err st "modül adı bekleniyordu")
+  | LET when peek_at st 1 = OPEN || peek_at st 1 = MODULE -> IExpr (parse_expr st)
+  | LET ->
+    let ps = pos st in
+    let rec_, binds = parse_let_header st in
+    if peek st = IN then begin
+      ignore (bump st);
+      let body = parse_expr st in
+      IExpr (build_let st rec_ binds body ps)
+    end
+    else if rec_ then ILetRec (rec_binds st binds)
+    else begin
+      match binds with
+      | (p, e) :: _ -> ILet (p, e)
+      | [] -> assert false
+    end
+  | _ -> IExpr (parse_expr st)
+
+and parse_module st =
+  let ps = pos st in
+  ignore (bump st);
+  if peek st = TYPE then begin
+    ignore (bump st);
+    let name =
+      match bump st with UIDENT n -> n | _ -> err st "modül tipi adı bekleniyordu"
+    in
+    expect st EQ "`=`";
+    IModType (name, parse_sigexpr st, ps)
+  end
+  else begin
+    let name =
+      match bump st with UIDENT n -> n | _ -> err st "modül adı bekleniyordu"
+    in
+    let params = ref [] in
+    while peek st = LPAREN do
+      ignore (bump st);
+      let x =
+        match bump st with UIDENT n -> n | _ -> err st "functor parametre adı bekleniyordu"
+      in
+      expect st COLON "`:`";
+      let sg = parse_sigexpr st in
+      expect st RPAREN "`)`";
+      params := (x, Some sg) :: !params
+    done;
+    let msig = if eat st COLON then Some (parse_sigexpr st) else None in
+    expect st EQ "`=`";
+    let body = parse_modexpr st in
+    IModule { mname = name; mparams = List.rev !params; msig; mbody = body; mpos = ps }
+  end
+
+and parse_modexpr st =
+  let ps = pos st in
+  match peek st with
+  | STRUCT ->
+    ignore (bump st);
+    let items = ref [] in
+    while peek st <> END do
+      while eat st SEMISEMI do () done;
+      if peek st = END then ()
+      else begin
+        if peek st = EOF then err st "`end` bekleniyordu";
+        List.iter
+          (function
+            | IExpr e ->
+              raise
+                (Syntax_error
+                   ( "modül gövdesinde çıplak ifade olamaz; `let _ = ...` kullanın",
+                     e.pos ))
+            | it -> items := it :: !items)
+          (parse_item st)
+      end
+    done;
+    expect st END "`end`";
+    { m = MStruct (List.rev !items); mepos = ps }
+  | LPAREN when peek_at st 1 = VAL ->
+    let e, sg = parse_val_modexpr st in
+    { m = MVal (e, sg); mepos = ps }
+  | UIDENT p ->
+    ignore (bump st);
+    let base = ref { m = MPath p; mepos = ps } in
+    while peek st = LPAREN do
+      ignore (bump st);
+      let arg = parse_modexpr st in
+      expect st RPAREN "`)`";
+      base := { m = MApp (!base, arg); mepos = ps }
+    done;
+    !base
+  | LPAREN ->
+    ignore (bump st);
+    let me = parse_modexpr st in
+    let me =
+      if eat st COLON then { m = MConstraint (me, parse_sigexpr st); mepos = ps }
+      else me
+    in
+    expect st RPAREN "`)`";
+    me
+  | t ->
+    err st (Printf.sprintf "modül ifadesi bekleniyordu ama %s bulundu" (token_text t))
+
+(* `S with type 'a t = ... and type u = ...` kısıtları *)
+and parse_with st (base : sigexpr) : sigexpr =
+  let cs = parse_with_cs st in
+  if cs = [] then base else SigWith (base, cs)
+
+and parse_sigexpr st =
+  match peek st with
+  | SIG ->
+    ignore (bump st);
+    let items = ref [] in
+    while peek st <> END do
+      if peek st = EOF then err st "`end` bekleniyordu";
+      let ps = pos st in
+      (match peek st with
+       | VAL ->
+         ignore (bump st);
+         let name =
+           match bump st with
+           | IDENT s -> s
+           | LPAREN -> (
+             let s =
+               match bump st with
+               | OP s -> s
+               | STAR -> "*"
+               | EQ -> "="
+               | _ -> err st "işleç bekleniyordu"
+             in
+             expect st RPAREN "`)`";
+             s)
+           | _ -> err st "değer adı bekleniyordu"
+         in
+         expect st COLON "`:`";
+         items := SVal (name, parse_type st, ps) :: !items
+       | TYPE ->
+         let d, abs = parse_type_decl_gen st ~sig_:true in
+         items := SType (d, abs) :: !items
+       | EXCEPTION -> (
+         ignore (bump st);
+         match bump st with
+         | UIDENT s ->
+           let arg = if eat st OF then Some (parse_type st) else None in
+           items := SExn (sym s, arg, ps) :: !items
+         | _ -> err st "istisna adı bekleniyordu")
+       | INCLUDE -> (
+         ignore (bump st);
+         match bump st with
+         | UIDENT s -> items := SInclude s :: !items
+         | _ -> err st "modül tipi adı bekleniyordu")
+       | MODULE -> (
+         ignore (bump st);
+         match bump st with
+         | UIDENT s ->
+           expect st COLON "`:`";
+           items := SMod (s, parse_sigexpr st) :: !items
+         | _ -> err st "modül adı bekleniyordu")
+       | t ->
+         err st
+           (Printf.sprintf "imza öğesi (val/type/exception/module) bekleniyordu ama %s bulundu"
+              (token_text t)))
+    done;
+    expect st END "`end`";
+    parse_with st (SigBody (List.rev !items))
+  | UIDENT p ->
+    ignore (bump st);
+    parse_with st (SigPath p)
+  | t -> err st (Printf.sprintf "imza bekleniyordu ama %s bulundu" (token_text t))
+
+let parse_program (src : string) : item list =
+  let st = { toks = Lexer.lex src; i = 0 } in
+  let items = ref [] in
+  let fin = ref false in
+  while not !fin do
+    while eat st SEMISEMI do () done;
+    if peek st = EOF then fin := true
+    else begin
+      items := List.rev_append (parse_item st) !items;
+      match peek st with
+      | SEMISEMI | EOF | LET | TYPE | EXCEPTION | MODULE | OPEN | INCLUDE -> ()
+      | t ->
+        err st
+          (Printf.sprintf
+             "beklenmeyen %s; bir önceki tanımın sonunda `;;` eksik olabilir"
+             (token_text t))
+    end
+  done;
+  List.rev !items

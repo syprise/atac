@@ -1,0 +1,34 @@
+type color = Red | Green | Blue of int
+type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree
+let f1 = function 0 -> "z" | 1 | 2 -> "small" | n when n > 100 -> "big" | _ -> "other"
+let f2 = function 'a'..'z' -> 1 | 'A'..'Z' -> 2 | '0' -> 3 | _ -> 0
+let f3 = function "abc" -> 1 | "" -> 0 | _ -> 2
+let f4 = function true -> 1 | false -> 0
+let f5 = function () -> 1
+let f6 = function (a, b, _) -> a + b
+let f7 = function Red | Green -> 0 | Blue n -> n
+let f8 = function (Blue _ | Red) as c -> c | c -> c
+let f9 = function Some (a, _) :: rest -> a | [] -> 0 | _ :: _ -> 1 | None :: _ -> 2
+let f10 = function (((1 | 2) as x), (y as z)) -> x + y + z | _ -> 0
+let f11 = function Node (Leaf, v, Leaf) -> v | Node (l, _, _) -> 0 | Leaf -> 1
+let f12 = function (x : int) -> x
+let f13 = function (_ : int) -> 0
+let f14 = fun (Some x) -> x
+let f15 = function [a; b] -> a | [] -> 0 | _ -> 1
+let f16 = function (Red | Green) | Blue _ -> 0
+let f17 = function ('a' | 'b' as c) -> c | c -> c
+let f18 = function -1 -> 0 | n -> n
+let (a, b) = (1, 2)
+let (Some c) = Some 3
+let [d; e] = [1; 2]
+let _ = 5
+let () = ()
+let ((x1, y1), z1) = ((1, 2), 3)
+let (p1 as p2) = 5
+let g = fun _ -> 1
+let h = fun () -> 2
+let k = fun (a, b) (c, d) -> a + b + c + d
+let l = let (a, b) = (1, 2) in a + b
+let m = let _ = 1 in 2
+let n = let (x : int) = 1 in x
+let o = match (1, 2) with (a, b) when a > b -> a | (a, b) -> b

@@ -1,0 +1,8 @@
+module A = struct module B = struct let x = 1 type t = int end let y = 2 end
+let a = let module X = A in X.y
+let b = let module X = A.B in (X.x : X.t)
+let c = let module X = A in let module Y = X.B in Y.x + X.y
+let d = let module X = List in X.length [1]
+let e = let module X = A in let open X in y
+module F (P : sig val z : int end) = struct let w = let module Q = P in Q.z end
+module G = F (struct let z = 4 end)

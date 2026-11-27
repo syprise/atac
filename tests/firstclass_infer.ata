@@ -1,0 +1,39 @@
+(* imzasız `(val e)`: paket tipi yazımdan çıkarılır *)
+module type SHOW = sig type t val v : t val show : t -> string end
+module IntShow = struct type t = int let v = 42 let show = string_of_int end
+module StrShow = struct type t = string let v = "merhaba" let show s = "\"" ^ s ^ "\"" end
+
+(* tipi yazılmış parametre *)
+let use (m : (module SHOW)) =
+  let module M = (val m) in
+  M.show M.v
+let () = print_endline (use (module IntShow : SHOW)); print_endline (use (module StrShow : SHOW))
+
+(* doğrudan paketleme ve tür kısıtlaması *)
+let () =
+  let module M = (val (module IntShow : SHOW)) in
+  print_endline (M.show M.v)
+let packed = (module StrShow : SHOW)
+let () =
+  let module M = (val (packed : (module SHOW))) in
+  print_endline (M.show M.v)
+
+(* üst düzey değişkenin paket tipi bilinir (paketlemeden ya da imzalı bildirimden) *)
+let () = let module M = (val packed) in print_endline (M.show M.v)
+let typed : (module SHOW) = (module IntShow : SHOW)
+let () = let module M = (val typed) in print_endline (M.show M.v)
+module Top = (val (module IntShow : SHOW with type t = int))
+let () = print_int (Top.v + 1); print_newline ()
+
+(* yerel `let` ile bağlanan değişken *)
+let () =
+  let m = (module StrShow : SHOW) in
+  let module M = (val m) in
+  print_endline (M.show M.v)
+
+(* iç içe işlev parametreleri *)
+let both (a : (module SHOW)) (b : (module SHOW)) =
+  let module A = (val a) in
+  let module B = (val b) in
+  A.show A.v ^ " & " ^ B.show B.v
+let () = print_endline (both (module IntShow : SHOW) (module StrShow : SHOW))

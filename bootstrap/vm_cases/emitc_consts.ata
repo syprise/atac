@@ -1,0 +1,58 @@
+(* C arka ucu için sabit/desen kapsamı: kayan nokta bit desenleri, sınır tamsayıları, UTF-8/kaçışlı dizgiler,
+   üst düzey or-desenleri (dizgi sabitli), demet/yapıcı sabitleri, kayıtlar, istisnalar *)
+type t = A | B of int | C of string * float
+type r = { x : int; mutable y : float; z : string }
+exception E1 of string
+exception E2
+
+let f1 = 0.0
+let f2 = 1.5
+let f3 = 3.14159
+let f4 = 1e300
+let f5 = 1e-300
+let f6 = 5e-324
+let f7 = 2.5E-4
+let f8 = 123456789.125
+let f9 = 0.0 -. 1.5
+let f10 = 1e308
+let f11 = 2.2250738585072014e-308
+let f12 = 4.9e-320
+let big = 4611686018427387903
+let small = 0 - 4611686018427387903 - 1
+let ints = [0; 1; 0 - 1; 255; 256; 65535; 2147483647; 2147483648; 4294967295; 4294967296; big; small]
+let s1 = "çğş € 😀 ünï"
+let s2 = "tırnak \" ters \\ soru ? sekme \t satır\nson \r"
+let s3 = ""
+let tup = (1, "s", 2.5, 'c', true, (), 'ğ', "çç")
+let cons = [Some 3; None; Some (0 - 7)]
+let cs = [A; B 5; C ("x", 0.5)]
+let rc = { x = 1; y = 2.5; z = "zz" }
+let ("a" | "b") = "a"
+let (p, ("u" | "v")) = (1, "v")
+let (q, r2) = (3, "k")
+let { x = rx; z = rz; _ } = rc
+
+let show c = match c with
+  | A -> "A" | B n -> "B" ^ string_of_int n | C (s, f) -> "C" ^ s ^ string_of_float f
+
+let () =
+  print_endline (string_of_float f1 ^ " " ^ string_of_float f2 ^ " " ^ string_of_float f3 ^ " " ^ string_of_float f4);
+  print_endline (string_of_float f5 ^ " " ^ string_of_float f6 ^ " " ^ string_of_float f7 ^ " " ^ string_of_float f8);
+  print_endline (string_of_float f9 ^ " " ^ string_of_float f10 ^ " " ^ string_of_float f11 ^ " " ^ string_of_float f12);
+  List.iter (fun n -> print_endline (string_of_int n)) ints;
+  print_endline s1; print_endline s2; print_endline (string_of_int (String.length s1));
+  print_endline s3;
+  (match tup with (a, b, c, d, e, _, g, h) ->
+    print_endline (string_of_int a ^ b ^ string_of_float c ^ Char.to_string d ^ (if e then "T" else "F") ^ Char.to_string g ^ h));
+  List.iter (fun o -> match o with Some n -> print_int n | None -> print_string "N") cons; print_newline ();
+  List.iter (fun c -> print_endline (show c)) cs;
+  print_endline (string_of_int rc.x ^ " " ^ string_of_float rc.y ^ rc.z ^ string_of_int p ^ string_of_int q ^ r2 ^ string_of_int rx ^ rz);
+  rc.y <- 9.75;
+  print_endline (string_of_float rc.y);
+  (try raise (E1 "boom") with E1 m -> print_endline m | E2 -> print_endline "e2");
+  (try raise E2 with E1 m -> print_endline m | E2 -> print_endline "e2");
+  let g = fun a b c d e -> a + b + c + d + e in
+  print_int (g 1 2 3 4 5); print_newline ();
+  let h = g 1 2 in
+  print_int (h 3 4 5); print_newline ();
+  print_endline (match "v" with "u" | "v" -> "uv" | _ -> "other")

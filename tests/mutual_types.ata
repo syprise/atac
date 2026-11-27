@@ -1,0 +1,22 @@
+type expr = Num of int | Block of stmt list
+and stmt = Print of expr | Seq of stmt * stmt
+
+let rec size_e e = match e with Num _ -> 1 | Block ss -> List.fold_left (fun a s -> a + size_s s) 1 ss
+and size_s s = match s with Print e -> size_e e | Seq (a, b) -> size_s a + size_s b
+
+type tree = { label : int; kids : forest }
+and forest = Nil | Cons of tree * forest
+
+let rec sum_t t = t.label + sum_f t.kids
+and sum_f f = match f with Nil -> 0 | Cons (t, r) -> sum_t t + sum_f r
+
+module M = struct
+  type a = A of b option
+  and b = B of a
+  let v = A (Some (B (A None)))
+end
+
+let () =
+  print_endline (string_of_int (size_e (Block [Print (Num 1); Seq (Print (Num 2), Print (Block []))])));
+  print_endline (string_of_int (sum_t { label = 1; kids = Cons ({ label = 2; kids = Nil }, Cons ({ label = 3; kids = Nil }, Nil)) }));
+  match M.v with M.A (Some (M.B _)) -> print_endline "ok" | _ -> print_endline "no"

@@ -1,0 +1,326 @@
+(* Yüzey AST -> Kernel IR (src/desugar.ml'in Atac karşılığı).
+   Değerlendirme sırası OCaml'ınkiyle (yapıcı/demet argümanları sağdan sola) aynı tutulur;
+   böylece birden çok hata olduğunda ilk bildirilen hata özdeş olur. Tüm adlar `ds_` önekli. *)
+
+let ds_cerr msg pos = raise (Compile_error (msg, pos))
+
+(* ---------------------------------------------------------------- yardımcılar *)
+
+let rec ds_assoc_opt k l =
+  match l with
+  | [] -> None
+  | (k2, v) :: r -> if k2 = k then Some v else ds_assoc_opt k r
+
+let rec ds_map f l =
+  match l with
+  | [] -> []
+  | x :: r -> let y = f x in y :: ds_map f r
+
+let rec ds_map2 f l1 l2 =
+  match (l1, l2) with
+  | (x :: r1, y :: r2) -> let z = f x y in z :: ds_map2 f r1 r2
+  | _ -> []
+
+let rec ds_iteri_from i f l =
+  match l with
+  | [] -> ()
+  | x :: r -> f i x; ds_iteri_from (i + 1) f r
+
+let ds_opt_map f o = match o with None -> None | Some x -> Some (f x)
+
+(* ---------------------------------------------------------------- global durum *)
+
+let ds_next_exn_tag : int ref = ref 0
+let ds_nglobals : int ref = ref 0
+let ds_gscope : (string * int) list ref = ref []
+(* yuva -> (ad, arite) *)
+let ds_prim_slots : (int * (string * int)) list ref = ref []
+let ds_ctors : (string * (int * bool)) list ref = ref [("[]", (0, false)); ("::", (1, true))]
+let ds_fields : (string * (int * string list)) list ref = ref []
+
+let ds_new_global () =
+  let i = (!ds_nglobals) in
+  ds_nglobals := i + 1;
+  i
+
+let ds_add_prim name arity =
+  let s = ds_new_global () in
+  ds_gscope := (name, s) :: (!ds_gscope);
+  ds_prim_slots := (s, (name, arity)) :: (!ds_prim_slots)
+
+let ds_set_global x s = ds_gscope := (x, s) :: (!ds_gscope)
+let ds_set_ctor c tag has = ds_ctors := (c, (tag, has)) :: (!ds_ctors)
+let ds_set_field f i names = ds_fields := (f, (i, names)) :: (!ds_fields)
+
+(* ---------------------------------------------------------------- isim çözümü *)
+
+let ds_anon = "%arg"
+
+type ds_res = DLocal of int | DGlobal of int
+
+let ds_resolve scope x pos =
+  let rec go i l =
+    match l with
+    | [] ->
+      (match ds_assoc_opt x (!ds_gscope) with
+       | Some s -> DGlobal s
+       | None -> ds_cerr ("iç hata: `" ^ x ^ "` çözümlenemedi") pos)
+    | y :: r -> if y = x then DLocal i else go (i + 1) r
+  in
+  go 0 scope
+
+let ds_ctor_info c pos =
+  match ds_assoc_opt c (!ds_ctors) with
+  | Some i -> i
+  | None -> ds_cerr ("iç hata: yapıcı `" ^ c ^ "` bilinmiyor") pos
+
+let ds_field_idx f pos =
+  match ds_assoc_opt f (!ds_fields) with
+  | Some (i, _) -> i
+  | None -> ds_cerr ("iç hata: alan `" ^ f ^ "` bilinmiyor") pos
+
+let rec strip_pat p = match p with PAnnot (q, _) -> strip_pat q | _ -> p
+
+let rec ds_strip_expr e =
+  match e.e with
+  | Annot (x, _) -> ds_strip_expr x
+  | LocAbs (_, _, x) -> ds_strip_expr x
+  | _ -> e
+
+let ds_pos e = (e.l, e.c)
+
+(* ---------------------------------------------------------------- desenler *)
+
+(* Deseni derler; değişkenlere ilk görülme sırasıyla yuva verir (yuva sırasıyla ad listesi döner). *)
+let ds_compile_pat p =
+  let tbl : (string * int) list ref = ref [] in
+  let n = ref 0 in
+  let slot x =
+    match ds_assoc_opt x (!tbl) with
+    | Some k -> k
+    | None ->
+      let k = !n in
+      n := k + 1;
+      tbl := (x, k) :: !tbl;
+      k
+  in
+  let rec go p =
+    match p with
+    | PWild -> KPWild
+    | PVar x -> KPVar (slot x)
+    | PInt k -> KPInt k
+    | PStr s -> KPStr s
+    | PChar c -> KPChar c
+    | PCharRange (a, b) -> KPCharRange (a, b)
+    | PBool b -> KPBool b
+    | PUnit -> KPUnit
+    | PTuple ps -> KPTuple (ds_map go ps)
+    | PCon (c, ap, pos) ->
+      let (tag, _) = ds_ctor_info c pos in
+      let a = ds_opt_map go ap in
+      KPCon (c, tag, a)
+    | PAnnot (p, _) -> go p
+    | PAs (p, x) ->
+      let k = slot x in
+      let q = go p in
+      KPAs (q, k)
+    | PRecord (fs, pos) ->
+      KPRecord (ds_map (fun (f, p) -> let i = ds_field_idx f pos in let q = go p in (i, q)) fs)
+    | POr (l, r) ->
+      let l2 = go l in
+      let r2 = go r in
+      KPOr (l2, r2)
+  in
+  let kp = go p in
+  let rec names l acc = match l with [] -> acc | (x, _) :: r -> names r (x :: acc) in
+  (kp, names (!tbl) [])
+
+let ds_extend scope vars = List.fold_left (fun sc v -> v :: sc) scope vars
+
+(* ---------------------------------------------------------------- ifadeler *)
+
+let ds_msg_match = "Match_failure: hiçbir desen eşleşmedi"
+let ds_msg_bind = "Match_failure: desen değerle eşleşmedi"
+
+let ds_prim_of_slot s = ds_assoc_opt s (!ds_prim_slots)
+
+let rec ds_ce scope (e : expr) : kexpr =
+  match e.e with
+  | Int n -> KConst (KVInt n)
+  | Float f -> KConst (KVFloat f)
+  | Str s -> KConst (KVStr s)
+  | Char c -> KConst (KVChar c)
+  | Bool b -> KConst (KVBool b)
+  | Unit -> KConst KVUnit
+  | Var x ->
+    (match ds_resolve scope x (ds_pos e) with
+     | DLocal i -> KLocal i
+     | DGlobal s -> KGlobal s)
+  | Con c ->
+    let (tag, has) = ds_ctor_info c (ds_pos e) in
+    if has then KConFn (c, tag) else KCon0 (c, tag)
+  | Tuple es -> KTuple (ds_map (ds_ce scope) es)
+  | Annot (x, _) -> ds_ce scope x
+  | LocAbs (_, _, x) -> ds_ce scope x
+  | Seq (a, b) ->
+    let a2 = ds_ce scope a in
+    let b2 = ds_ce scope b in
+    KSeq (a2, b2)
+  | If (c, t, f) ->
+    let c2 = ds_ce scope c in
+    let t2 = ds_ce scope t in
+    let f2 = ds_ce scope f in
+    KIf (c2, t2, f2)
+  | Fun (p, body) ->
+    (match strip_pat p with
+     | PVar x -> KFun (ds_ce (x :: scope) body)
+     | PWild -> KFun (ds_ce (ds_anon :: scope) body)
+     | p2 ->
+       let sc = ds_anon :: scope in
+       let arm = ds_carm_of_pat sc p2 None body in
+       KFun (KMatch (KLocal 0, [arm], ds_msg_bind)))
+  | Let (p, e1, e2) ->
+    let e1b = ds_ce scope e1 in
+    (match strip_pat p with
+     | PVar x -> KLet (e1b, ds_ce (x :: scope) e2)
+     | p2 -> KMatch (e1b, [ds_carm_of_pat scope p2 None e2], ds_msg_bind))
+  | LetRec (binds, body) ->
+    let scope2 = List.fold_left (fun sc (x, _) -> x :: sc) scope binds in
+    let rhs = ds_map (fun (_, r) -> ds_rec_rhs scope2 r) binds in
+    let b = ds_ce scope2 body in
+    KLetRec (rhs, b)
+  | ERecord fs ->
+    (match fs with
+     | [] -> ds_cerr "iç hata: boş kayıt" (ds_pos e)
+     | (f0, _) :: _ ->
+       (match ds_assoc_opt f0 (!ds_fields) with
+        | None -> ds_cerr ("iç hata: alan `" ^ f0 ^ "` bilinmiyor") (ds_pos e)
+        | Some (_, names) ->
+          let es =
+            ds_map
+              (fun n ->
+                match ds_assoc_opt n fs with
+                | Some x -> ds_ce scope x
+                | None -> ds_cerr ("iç hata: alan `" ^ n ^ "` eksik") (ds_pos e))
+              names
+          in
+          KRecord (names, es)))
+  | EField (r, f) ->
+    let r2 = ds_ce scope r in
+    KField (r2, ds_field_idx f (ds_pos e))
+  | ESetField (r, f, v) ->
+    let r2 = ds_ce scope r in
+    let v2 = ds_ce scope v in
+    KSetField (r2, ds_field_idx f (ds_pos e), v2)
+  | EWith (r, fs) ->
+    let r2 = ds_ce scope r in
+    KWith (r2, ds_map (fun (f, x) -> let y = ds_ce scope x in (ds_field_idx f (ds_pos x), y)) fs)
+  | LetOpen (_, x) -> ds_ce scope x
+  | Pack _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | LetModVal _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | LetModAlias _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | Try (b, arms) ->
+    let b2 = ds_ce scope b in
+    KTry (b2, ds_map (fun a -> ds_carm_of_pat scope a.pat a.guard a.body) arms)
+  | Match (s, arms) ->
+    let s2 = ds_ce scope s in
+    KMatch (s2, ds_map (fun a -> ds_carm_of_pat scope a.pat a.guard a.body) arms, ds_msg_match)
+  | App (f, a) -> ds_app scope f a
+
+(* Genel uygulama: sağ argüman (a) önce, sonra f değerlendirilir (OCaml: KApp (ce f, ce a)). *)
+and ds_plain_app scope f a =
+  let a2 = ds_ce scope a in
+  let f2 = ds_ce scope f in
+  KApp (f2, a2)
+
+and ds_app scope f a =
+  let f0 = ds_strip_expr f in
+  match f0.e with
+  | Con c ->
+    let (tag, has) = ds_ctor_info c (ds_pos f0) in
+    if has then KConApp (c, tag, ds_ce scope a) else ds_plain_app scope f a
+  | Var x ->
+    (match ds_resolve scope x (ds_pos f0) with
+     | DGlobal s ->
+       (match ds_prim_of_slot s with
+        | Some (pn, ar) -> if ar = 1 then KPrim1 (pn, ds_ce scope a) else ds_plain_app scope f a
+        | None -> ds_plain_app scope f a)
+     | DLocal _ -> ds_plain_app scope f a)
+  | App (g, a1) ->
+    let g0 = ds_strip_expr g in
+    (match g0.e with
+     | Var x ->
+       (match ds_resolve scope x (ds_pos g0) with
+        | DGlobal s ->
+          (match ds_prim_of_slot s with
+           | Some (pn, ar) ->
+             if ar = 2 then
+               (let a1b = ds_ce scope a1 in
+                let a2b = ds_ce scope a in
+                KPrim2 (pn, a1b, a2b))
+             else ds_plain_app scope f a
+           | None -> ds_plain_app scope f a)
+        | DLocal _ -> ds_plain_app scope f a)
+     | _ -> ds_plain_app scope f a)
+  | _ -> ds_plain_app scope f a
+
+and ds_rec_rhs scope (r : expr) : kexpr =
+  match (ds_strip_expr r).e with
+  | Fun (_, _) -> ds_ce scope r
+  | _ ->
+    ds_cerr
+      "`let rec` ifadesinin sağ tarafı bir fonksiyon olmalı (örn. `let rec f x = ...`)"
+      (ds_pos r)
+
+and ds_carm_of_pat scope p guard body : karm =
+  let (kp, vars) = ds_compile_pat p in
+  let sc = ds_extend scope vars in
+  let kg = ds_opt_map (ds_ce sc) guard in
+  let kb = ds_ce sc body in
+  { ka_pat = kp; ka_nvars = List.length vars; ka_guard = kg; ka_body = kb }
+
+(* ---------------------------------------------------------------- üst düzey *)
+
+let ds_desugar_item (item : item) : kitem =
+  match item with
+  | IExpr e -> KIExpr (ds_ce [] e)
+  | ILet (p, e) ->
+    let ke = ds_ce [] e in
+    let (kp, vars) = ds_compile_pat p in
+    let binds = ds_map (fun v -> let s = ds_new_global () in (v, s)) vars in
+    List.iter (fun (v, s) -> ds_set_global v s) binds;
+    KILet (ke, kp, List.length vars, binds)
+  | ILetRec binds ->
+    let slots = ds_map (fun (x, _) -> let s = ds_new_global () in (x, s)) binds in
+    List.iter (fun (x, s) -> ds_set_global x s) slots;
+    KILetRec (ds_map2 (fun (x, s) (_, r) -> (x, s, ds_rec_rhs [] r)) slots binds)
+  | IType d ->
+    (match d.tbody with
+     | Variant cs ->
+       ds_iteri_from 0 (fun i (c, arg) -> ds_set_ctor c i (arg <> None)) cs
+     | GVariant cs ->
+       ds_iteri_from 0 (fun i (c, arg, _) -> ds_set_ctor c i (arg <> None)) cs
+     | Record fs ->
+       let names = ds_map (fun (f, _, _) -> f) fs in
+       ds_iteri_from 0 (fun i (f, _, _) -> ds_set_field f i names) fs
+     | Alias _ -> ());
+    KIType d.tname
+  | IException (c, arg, _) ->
+    let tag = (!ds_next_exn_tag) in
+    ds_next_exn_tag := tag + 1;
+    ds_set_ctor c tag (arg <> None);
+    KIException c
+  | ICoerce (None, _, _, _, _) -> KIType ""
+  | ICoerce (Some nw, old, _, _, pos) ->
+    let src =
+      match ds_assoc_opt old (!ds_gscope) with
+      | Some s -> s
+      | None -> ds_cerr ("iç hata: `" ^ old ^ "` global yuvası yok") pos
+    in
+    let slot = ds_new_global () in
+    ds_set_global nw slot;
+    KILet (KGlobal src, KPVar 0, 1, [(nw, slot)])
+  | IModule _ -> ds_cerr "iç hata: modül öğesi açılmamış" (0, 0)
+  | IModType (_, _, _) -> ds_cerr "iç hata: modül öğesi açılmamış" (0, 0)
+  | IOpen (_, _) -> ds_cerr "iç hata: modül öğesi açılmamış" (0, 0)
+  | IInclude (_, _) -> ds_cerr "iç hata: modül öğesi açılmamış" (0, 0)

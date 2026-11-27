@@ -1,0 +1,671 @@
+(* Bayt kodu sanal makinesi (src/vm.ml nin Atac karsiligi).
+   Girdi: bootstrap/bcode.ata tipleri (vm_main.ata okuyucusu uretir); burada yurutme icin cozulmus (resolved) bir
+   temsile cevrilir (vm_main.ata) ve vm_loop ile calistirilir.
+
+   Tasarim: Atac da dizi yok. Bu yuzden
+   - operand yigini + yerel yuvalar TEK BIR LISTE (tepe basta) olarak tutulur; her cagri cercevesi kendi listesini
+     tasir (cagrilanin listesi yalniz kendi yuvalari), arayan cerceve fr zincirinde (FCons) saklanir.
+     Yerel yuva k, cercevenin d eleman derinliginde tepeden (d-1-k). indeksindedir (d cerceve derinligi).
+   - pc bir komut LISTESIDIR (kalan komutlar); atlama hedefleri cozumleme sirasinda dogrudan kalan-liste olarak gomulur.
+   - kapanis ortami (yakalanan degerler) liste; kayit alanlari ref listesi; global yuvalar komutlara gomulu ref hucreleri.
+   - kuyruk cagrilari cerceve zincirini degistirmez; istisna isleyicileri vm_hs.hs listesindedir. *)
+
+type vv =
+  | VInt of int
+  | VFloat of float
+  | VBool of bool
+  | VStr of string
+  | VChar of int
+  | VUnit
+  | VTup of vv list
+  | VCon of string * int * vv option
+  | VClos of vclos
+  | VConFn of string * int
+  | VPrimV of vprim * vv list
+  | VRefV of vv ref
+  | VRec of string list * vv ref list
+
+and vclos = { vc_code : rcode; mutable vc_env : vv list }
+
+and vprim = { vp_name : string; vp_arity : int; vp_f1 : vv -> vv; vp_f2 : vv -> vv -> vv; vp_f3 : vv -> vv -> vv -> vv }
+
+and rcode = { rc_name : string; rc_nparams : int; mutable rc_instrs : rinstr list; mutable rc_wrap : rcode option }
+
+and ropd = ROStk | ROLoc of int | ROCap of int | ROConst of vv | ROGlobal of vv ref
+
+and rinstr =
+  | RConst of vv
+  | RLocal of int
+  | RCap of int
+  | RGlobal of vv ref
+  | RPop
+  | RSlide of int
+  | RDrop of int
+  | RCon of string * int
+  | RTuple of int
+  | RClosure of rcode * bloc list
+  | RMkRec of (rcode * bloc list) list
+  | RCall
+  | RTailCall
+  | RRet
+  | RPrim1 of vprim
+  | RPrim2 of vprim
+  | RArith of int * vprim * ropd * ropd
+  | RJmpCmp of int * vprim * ropd * ropd * rinstr list
+  | RPap of rcode
+  | REnter of rcode * int * int
+  | RCallN of int * ropd
+  | RTailCallN of int * ropd
+  | RCallO of ropd
+  | RTailCallO of ropd
+  | RJmp of rinstr list
+  | RJmpNot of rinstr list
+  | RRecord of string list * int
+  | RField of int
+  | RSetField of int
+  | RWithCopy
+  | RWithSet of int
+  | RSwitch of rinstr list list * rinstr list
+  | RReserve of int
+  | RStoreSlot of int
+  | RDup
+  | RPTag of int * rinstr list
+  | RPArgStore of int
+  | RPNthStore of int * int
+  | RPFieldStore of int * int
+  | RPArg
+  | RPNth of int
+  | RPField of int
+  | RPInt of int * rinstr list
+  | RPStr of string * rinstr list
+  | RPChar of int * rinstr list
+  | RPCharRange of int * int * rinstr list
+  | RPBool of bool * rinstr list
+  | RFail of string
+  | RTry of rinstr list
+  | RPopTry
+  | RReraise
+  | RApplyArgs of vv list
+
+and vframe = FNil | FCons of vfrec
+
+and vfrec = { fr_pc : rinstr list; fr_stk : vv list; fr_d : int; fr_env : vv list; fr_prev : vframe; fr_cnt : int }
+
+type vhandler = { h_pc : rinstr list; h_fr : vframe; h_stk : vv list; h_d : int; h_env : vv list }
+
+type vmglobals = {
+  mutable hs : vhandler list;
+  mutable g_tags : (string * int) list;
+  mutable g_ntag : int;
+  mutable g_args : string list
+}
+
+let vm_hs = { hs = []; g_tags = []; g_ntag = 0; g_args = [] }
+
+exception VmRuntime of string
+exception VmRaise of vv
+exception VmStackOverflow
+
+let vm_bad msg = raise (VmRuntime ("iç hata: " ^ msg))
+
+let vm_frame_limit = 4194304
+
+(* ---------------------------------------------------------------- yardimcilar *)
+
+let rec vm_nth l i =
+  match l with
+  | x :: r -> if i = 0 then x else vm_nth r (i - 1)
+  | [] -> vm_bad "yerel indeks ortam dışında"
+
+let rec vm_set_nth l i v =
+  match l with
+  | x :: r -> if i = 0 then v :: r else x :: vm_set_nth r (i - 1) v
+  | [] -> vm_bad "yuva indeksi yığın dışında"
+
+let rec vm_drop n l =
+  if n = 0 then l
+  else (match l with _ :: r -> vm_drop (n - 1) r | [] -> vm_bad "yığın boş")
+
+let rec vm_split n l =
+  if n = 0 then ([], l)
+  else
+    (match l with
+     | x :: r -> let (a, b) = vm_split (n - 1) r in (x :: a, b)
+     | [] -> vm_bad "yığın boş")
+
+(* tepeden n deger: sonuc yigina itilis sirasinda (en derin = ilk) *)
+let rec vm_take_rev n l acc =
+  if n = 0 then acc
+  else (match l with x :: r -> vm_take_rev (n - 1) r (x :: acc) | [] -> vm_bad "yığın boş")
+
+let rec vm_rev_append l acc =
+  match l with
+  | [] -> acc
+  | x :: r -> vm_rev_append r (x :: acc)
+
+let vm_rev l = vm_rev_append l []
+
+let rec vm_length_acc l n = match l with [] -> n | _ :: r -> vm_length_acc r (n + 1)
+let vm_length l = vm_length_acc l 0
+
+let rec vm_map f l = match l with [] -> [] | x :: r -> let y = f x in y :: vm_map f r
+
+let rec vm_assoc_opt k l =
+  match l with
+  | [] -> None
+  | (a, b) :: r -> if a = k then Some b else vm_assoc_opt k r
+
+let vm_nil = VCon ("[]", 0, None)
+let vm_cons h t = VCon ("::", 1, Some (VTup [h; t]))
+let rec vm_list_of_host l = match l with [] -> vm_nil | x :: r -> vm_cons x (vm_list_of_host r)
+let rec vm_host_of_list v =
+  match v with
+  | VCon (_, _, Some (VTup [h; t])) -> h :: vm_host_of_list t
+  | _ -> []
+
+let vm_int v = match v with VInt n -> n | _ -> vm_bad "int bekleniyordu"
+let vm_flt v = match v with VFloat f -> f | _ -> vm_bad "float bekleniyordu"
+let vm_str v = match v with VStr s -> s | _ -> vm_bad "string bekleniyordu"
+let vm_chr v = match v with VChar c -> c | _ -> vm_bad "char bekleniyordu"
+let vm_bool v = match v with VBool b -> b | _ -> vm_bad "bool bekleniyordu"
+
+(* ---------------------------------------------------------------- karsilastirma *)
+
+let vm_cmp_err () = raise (VmRuntime "fonksiyon değerleri karşılaştırılamaz")
+
+let rec vm_compare a b =
+  match a with
+  | VInt x -> (match b with VInt y -> compare x y | _ -> vm_cmp_err ())
+  | VFloat x -> (match b with VFloat y -> compare x y | _ -> vm_cmp_err ())
+  | VBool x -> (match b with VBool y -> compare x y | _ -> vm_cmp_err ())
+  | VStr x -> (match b with VStr y -> compare x y | _ -> vm_cmp_err ())
+  | VChar x -> (match b with VChar y -> compare x y | _ -> vm_cmp_err ())
+  | VUnit -> (match b with VUnit -> 0 | _ -> vm_cmp_err ())
+  | VTup xs -> (match b with VTup ys -> vm_compare_list xs ys | _ -> vm_cmp_err ())
+  | VCon (_, t1, a1) ->
+    (match b with
+     | VCon (_, t2, a2) ->
+       if t1 <> t2 then compare t1 t2
+       else (match a1 with
+             | Some x -> (match a2 with Some y -> vm_compare x y | None -> 0)
+             | None -> 0)
+     | _ -> vm_cmp_err ())
+  | VRefV x -> (match b with VRefV y -> vm_compare (!x) (!y) | _ -> vm_cmp_err ())
+  | VRec (_, xs) ->
+    (match b with
+     | VRec (_, ys) -> vm_compare_list (vm_map (fun r -> !r) xs) (vm_map (fun r -> !r) ys)
+     | _ -> vm_cmp_err ())
+  | _ -> vm_cmp_err ()
+
+and vm_compare_list xs ys =
+  match xs with
+  | [] -> 0
+  | x :: xr ->
+    (match ys with
+     | y :: yr -> let c = vm_compare x y in if c <> 0 then c else vm_compare_list xr yr
+     | [] -> 0)
+
+(* ---------------------------------------------------------------- gosterim *)
+
+let vm_escape_char c =
+  if c = '"' then "\\\""
+  else if c = '\\' then "\\\\"
+  else if c = '\n' then "\\n"
+  else if c = '\t' then "\\t"
+  else if c = '\r' then "\\r"
+  else Char.to_string c
+
+let vm_escape_string s =
+  "\"" ^ String.concat "" (vm_map vm_escape_char (String.to_list s)) ^ "\""
+
+let vm_show_char c =
+  if c = 10 then "'\\n'"
+  else if c = 9 then "'\\t'"
+  else if c = 13 then "'\\r'"
+  else if c = 39 then "'\\''"
+  else if c = 92 then "'\\\\'"
+  else "'" ^ Char.to_string (Char.chr c) ^ "'"
+
+let rec vm_rindex_dot cs i last =
+  match cs with
+  | [] -> last
+  | c :: r -> vm_rindex_dot r (i + 1) (if c = '.' then i else last)
+
+let vm_base_name s =
+  if String.length s > 0 && String.get s 0 >= 'A' && String.get s 0 <= 'Z' then
+    (let i = vm_rindex_dot (String.to_list s) 0 (-1) in
+     if i < 0 then s else String.sub s (i + 1) (String.length s - i - 1))
+  else s
+
+let rec vm_show_v atomic v =
+  match v with
+  | VInt n -> if n < 0 && atomic then "(" ^ string_of_int n ^ ")" else string_of_int n
+  | VFloat f -> if f < 0.0 && atomic then "(" ^ string_of_float f ^ ")" else string_of_float f
+  | VBool b -> if b then "true" else "false"
+  | VStr s -> vm_escape_string s
+  | VChar c -> vm_show_char c
+  | VUnit -> "()"
+  | VTup vs -> "(" ^ String.concat ", " (vm_map (vm_show_v false) vs) ^ ")"
+  | VCon (c, _, arg) ->
+    let nm = vm_base_name c in
+    if nm = "[]" || nm = "::" then "[" ^ String.concat "; " (vm_map (vm_show_v false) (vm_host_of_list v)) ^ "]"
+    else
+      (match arg with
+       | None -> nm
+       | Some a ->
+         let s = nm ^ " " ^ vm_show_v true a in
+         if atomic then "(" ^ s ^ ")" else s)
+  | VClos _ -> "<fun>"
+  | VConFn _ -> "<fun>"
+  | VPrimV _ -> "<fun>"
+  | VRefV r -> "{contents = " ^ vm_show_v false (!r) ^ "}"
+  | VRec (names, vs) -> "{" ^ String.concat "; " (vm_show_fields names vs) ^ "}"
+
+and vm_show_fields names vs =
+  match names with
+  | [] -> []
+  | n :: nr ->
+    (match vs with
+     | v :: vr -> (vm_base_name n ^ " = " ^ vm_show_v false (!v)) :: vm_show_fields nr vr
+     | [] -> [])
+
+let vm_show_value v = vm_show_v false v
+
+(* ---------------------------------------------------------------- calisma zamani hatalari -> istisna *)
+
+let vm_prefix_rest pre m =
+  let lp = String.length pre in
+  if String.length m >= lp && String.sub m 0 lp = pre then Some (String.sub m lp (String.length m - lp))
+  else None
+
+let vm_exn_of_runtime m =
+  let mkc nm arg =
+    (match vm_assoc_opt nm vm_hs.g_tags with
+     | Some t -> Some (VCon (nm, t, arg))
+     | None -> None)
+  in
+  if m = "Division_by_zero" then mkc "Division_by_zero" None
+  else
+    (match vm_prefix_rest "Failure: " m with
+     | Some s -> mkc "Failure" (Some (VStr s))
+     | None ->
+       (match vm_prefix_rest "Invalid_argument: " m with
+        | Some s -> mkc "Invalid_argument" (Some (VStr s))
+        | None ->
+          (match vm_prefix_rest "Match_failure: " m with
+           | Some s -> mkc "Match_failure" (Some (VStr s))
+           | None -> None)))
+
+(* ---------------------------------------------------------------- yurutucu *)
+
+let vm_apply_prim p args_rev =
+  if vm_length args_rev = p.vp_arity then
+    (match args_rev with
+     | [a] -> p.vp_f1 a
+     | [b; a] -> p.vp_f2 a b
+     | [c; b; a] -> p.vp_f3 a b c
+     | _ -> vm_bad "yerleşik arite")
+  else VPrimV (p, args_rev)
+
+let vm_pap c a =
+  match c.vc_code.rc_wrap with
+  | Some w -> VClos { vc_code = w; vc_env = c.vc_env @ [a] }
+  | None -> raise (VmRuntime "iç hata: çok parametreli kodun sarmalayıcısı yok")
+
+let vm_push_frame pc stk d env fr =
+  let n = (match fr with FNil -> 1 | FCons f -> f.fr_cnt + 1) in
+  if n > vm_frame_limit then raise VmStackOverflow
+  else FCons { fr_pc = pc; fr_stk = stk; fr_d = d; fr_env = env; fr_prev = fr; fr_cnt = n }
+
+let vm_rd o stk d env =
+  match o with
+  | ROLoc k -> vm_nth stk (d - 1 - k)
+  | ROCap k -> vm_nth env k
+  | ROConst v -> v
+  | ROGlobal c -> !c
+  | ROStk -> VUnit
+
+let rec vm_caps locs stk d env =
+  match locs with
+  | [] -> []
+  | l :: more ->
+    let v = (match l with
+             | BLSlot k -> vm_nth stk (d - 1 - k)
+             | BLCap k -> vm_nth env k
+             | BLDead -> VUnit)
+    in
+    v :: vm_caps more stk d env
+
+let rec vm_push_clos clos stk =
+  match clos with
+  | [] -> stk
+  | c :: r -> vm_push_clos r (VClos c :: stk)
+
+let rec vm_fill_rec clos specs stk d env =
+  match clos with
+  | [] -> ()
+  | c :: cr ->
+    (match specs with
+     | (_, locs) :: sr ->
+       c.vc_env <- vm_caps locs stk d env;
+       vm_fill_rec cr sr stk d env
+     | [] -> ())
+
+let vm_cmp_int op x y =
+  if op = 3 then x < y
+  else if op = 4 then x <= y
+  else if op = 5 then x > y
+  else if op = 6 then x >= y
+  else if op = 7 then x = y
+  else x <> y
+
+let vm_arith op p a b =
+  match a with
+  | VInt x ->
+    (match b with
+     | VInt y ->
+       if op = 0 then VInt (x + y)
+       else if op = 1 then VInt (x - y)
+       else if op = 2 then VInt (x * y)
+       else VBool (vm_cmp_int op x y)
+     | _ -> p.vp_f2 a b)
+  | _ -> p.vp_f2 a b
+
+let rec vm_enter_stack env k j acc =
+  if j >= k - 1 then acc
+  else (match env with e :: r -> vm_enter_stack r k (j + 1) (e :: acc) | [] -> vm_bad "kapanış ortamı kısa")
+
+let vm_enter_args env m k x =
+  x :: vm_enter_stack (vm_drop m env) k 0 []
+
+let rec vm_loop pc stk d env fr =
+  match pc with
+  | [] -> vm_bad "kod sonuna ulaşıldı"
+  | ins :: rest ->
+    (match ins with
+     | RConst v -> vm_loop rest (v :: stk) (d + 1) env fr
+     | RLocal k -> vm_loop rest (vm_nth stk (d - 1 - k) :: stk) (d + 1) env fr
+     | RCap k -> vm_loop rest (vm_nth env k :: stk) (d + 1) env fr
+     | RGlobal c -> vm_loop rest ((!c) :: stk) (d + 1) env fr
+     | RPop -> vm_loop rest (vm_drop 1 stk) (d - 1) env fr
+     | RSlide n ->
+       (match stk with
+        | v :: s -> vm_loop rest (v :: vm_drop n s) (d - n) env fr
+        | [] -> vm_bad "yığın boş")
+     | RDrop n -> vm_loop rest (vm_drop n stk) (d - n) env fr
+     | RCon (cn, t) ->
+       (match stk with
+        | a :: s -> vm_loop rest (VCon (cn, t, Some a) :: s) d env fr
+        | [] -> vm_bad "yığın boş")
+     | RTuple n -> vm_loop rest (VTup (vm_take_rev n stk []) :: vm_drop n stk) (d - n + 1) env fr
+     | RClosure (cd, locs) ->
+       vm_loop rest (VClos { vc_code = cd; vc_env = vm_caps locs stk d env } :: stk) (d + 1) env fr
+     | RMkRec specs ->
+       let clos = vm_map (fun (c, _) -> { vc_code = c; vc_env = [] }) specs in
+       let stk2 = vm_push_clos clos stk in
+       let d2 = d + vm_length clos in
+       vm_fill_rec clos specs stk2 d2 env;
+       vm_loop rest stk2 d2 env fr
+     | RCall ->
+       (match stk with
+        | a :: f :: s -> vm_call f a s (d - 2) rest env fr
+        | _ -> vm_bad "yığın boş")
+     | RTailCall ->
+       (match stk with
+        | a :: f :: s -> vm_tcall f a s (d - 2) rest env fr
+        | _ -> vm_bad "yığın boş")
+     | RRet ->
+       (match stk with
+        | v :: _ ->
+          (match fr with
+           | FNil -> v
+           | FCons f -> vm_loop f.fr_pc (v :: f.fr_stk) (f.fr_d + 1) f.fr_env f.fr_prev)
+        | [] -> vm_bad "yığın boş")
+     | RPrim1 p ->
+       (match stk with
+        | a :: s -> vm_loop rest (p.vp_f1 a :: s) d env fr
+        | [] -> vm_bad "yığın boş")
+     | RPrim2 p ->
+       (match stk with
+        | b :: a :: s -> vm_loop rest (p.vp_f2 a b :: s) (d - 1) env fr
+        | _ -> vm_bad "yığın boş")
+     | RArith (op, p, oa, ob) ->
+       (match ob with
+        | ROStk ->
+          (match stk with
+           | b :: s1 -> vm_arith_a op p oa b s1 (d - 1) rest env fr
+           | [] -> vm_bad "yığın boş")
+        | _ -> vm_arith_a op p oa (vm_rd ob stk d env) stk d rest env fr)
+     | RJmpCmp (op, p, oa, ob, t) ->
+       (match ob with
+        | ROStk ->
+          (match stk with
+           | b :: s1 -> vm_jmpcmp_a op p oa b s1 (d - 1) t rest env fr
+           | [] -> vm_bad "yığın boş")
+        | _ -> vm_jmpcmp_a op p oa (vm_rd ob stk d env) stk d t rest env fr)
+     | RCallO o ->
+       let f = vm_rd o stk d env in
+       (match stk with
+        | a :: s -> vm_call f a s (d - 1) rest env fr
+        | [] -> vm_bad "yığın boş")
+     | RTailCallO o ->
+       let f = vm_rd o stk d env in
+       (match stk with
+        | a :: s -> vm_tcall f a s (d - 1) rest env fr
+        | [] -> vm_bad "yığın boş")
+     | RCallN (n, o) ->
+       let f = vm_rd o stk d env in
+       (match f with
+        | VClos c when c.vc_code.rc_nparams = n ->
+          let (args, s) = vm_split n stk in
+          vm_loop c.vc_code.rc_instrs args n c.vc_env (vm_push_frame rest s (d - n) env fr)
+        | _ ->
+          let (args, s) = vm_split n stk in
+          vm_apply_seq f (vm_rev args) s (d - n) rest env fr)
+     | RTailCallN (n, o) ->
+       let f = vm_rd o stk d env in
+       (match f with
+        | VClos c when c.vc_code.rc_nparams = n ->
+          let (args, _) = vm_split n stk in
+          vm_loop c.vc_code.rc_instrs args n c.vc_env fr
+        | _ ->
+          let (args, s) = vm_split n stk in
+          vm_apply_seq f (vm_rev args) s (d - n) rest env fr)
+     | RJmp t -> vm_loop t stk d env fr
+     | RJmpNot t ->
+       (match stk with
+        | VBool true :: s -> vm_loop rest s (d - 1) env fr
+        | _ :: s -> vm_loop t s (d - 1) env fr
+        | [] -> vm_bad "yığın boş")
+     | RRecord (names, n) ->
+       let vs = vm_take_rev n stk [] in
+       vm_loop rest (VRec (names, vm_map (fun v -> ref v) vs) :: vm_drop n stk) (d - n + 1) env fr
+     | RField i ->
+       (match stk with
+        | VRec (_, a) :: s -> vm_loop rest ((!(vm_nth a i)) :: s) d env fr
+        | _ -> vm_bad "kayıt bekleniyordu")
+     | RSetField i ->
+       (match stk with
+        | v :: VRec (_, a) :: s -> (vm_nth a i) := v; vm_loop rest (VUnit :: s) (d - 1) env fr
+        | _ -> vm_bad "kayıt bekleniyordu")
+     | RWithCopy ->
+       (match stk with
+        | VRec (names, a) :: s -> vm_loop rest (VRec (names, vm_map (fun r -> ref (!r)) a) :: s) d env fr
+        | _ -> vm_bad "kayıt bekleniyordu")
+     | RWithSet i ->
+       (match stk with
+        | v :: (VRec (_, a) :: _ as s) -> (vm_nth a i) := v; vm_loop rest s (d - 1) env fr
+        | _ -> vm_bad "kayıt bekleniyordu")
+     | RPap cd ->
+       vm_loop rest (VClos { vc_code = cd; vc_env = env @ [vm_nth stk (d - 1)] } :: stk) (d + 1) env fr
+     | REnter (dc, k, m) ->
+       let x = vm_nth stk (d - 1) in
+       vm_loop dc.rc_instrs (vm_enter_args env m k x) k env fr
+     | RSwitch (tbl, def) ->
+       (match stk with
+        | VCon (_, tg, _) :: _ -> vm_loop (vm_switch tbl tg def) stk d env fr
+        | _ -> vm_loop def stk d env fr)
+     | RReserve n -> vm_loop rest (vm_reserve n stk) (d + n) env fr
+     | RStoreSlot k ->
+       (match stk with
+        | v :: s -> vm_loop rest (vm_set_nth s (d - 2 - k) v) (d - 1) env fr
+        | [] -> vm_bad "yığın boş")
+     | RDup ->
+       (match stk with
+        | v :: _ -> vm_loop rest (v :: stk) (d + 1) env fr
+        | [] -> vm_bad "yığın boş")
+     | RPTag (tag, t) ->
+       (match stk with
+        | VCon (_, tg, _) :: _ -> if tg <> tag then vm_loop t stk d env fr else vm_loop rest stk d env fr
+        | _ -> vm_loop t stk d env fr)
+     | RPArgStore k ->
+       (match stk with
+        | VCon (_, _, Some a) :: s -> vm_loop rest (vm_set_nth s (d - 2 - k) a) (d - 1) env fr
+        | _ -> vm_bad "yapıcı argümanı bekleniyordu")
+     | RPNthStore (i, k) ->
+       (match stk with
+        | VTup a :: _ -> vm_loop rest (vm_set_nth stk (d - 1 - k) (vm_nth a i)) d env fr
+        | _ -> vm_bad "demet bekleniyordu")
+     | RPFieldStore (i, k) ->
+       (match stk with
+        | VRec (_, a) :: _ -> vm_loop rest (vm_set_nth stk (d - 1 - k) (!(vm_nth a i))) d env fr
+        | _ -> vm_bad "kayıt bekleniyordu")
+     | RPArg ->
+       (match stk with
+        | VCon (_, _, Some a) :: s -> vm_loop rest (a :: s) d env fr
+        | _ -> vm_bad "yapıcı argümanı bekleniyordu")
+     | RPNth i ->
+       (match stk with
+        | VTup a :: _ -> vm_loop rest (vm_nth a i :: stk) (d + 1) env fr
+        | _ -> vm_bad "demet bekleniyordu")
+     | RPField i ->
+       (match stk with
+        | VRec (_, a) :: _ -> vm_loop rest ((!(vm_nth a i)) :: stk) (d + 1) env fr
+        | _ -> vm_bad "kayıt bekleniyordu")
+     | RPInt (n, t) ->
+       (match stk with
+        | VInt m :: _ -> if m <> n then vm_loop t stk d env fr else vm_loop rest stk d env fr
+        | _ -> vm_loop t stk d env fr)
+     | RPStr (x, t) ->
+       (match stk with
+        | VStr y :: _ -> if x <> y then vm_loop t stk d env fr else vm_loop rest stk d env fr
+        | _ -> vm_loop t stk d env fr)
+     | RPChar (x, t) ->
+       (match stk with
+        | VChar y :: _ -> if x <> y then vm_loop t stk d env fr else vm_loop rest stk d env fr
+        | _ -> vm_loop t stk d env fr)
+     | RPCharRange (x, z, t) ->
+       (match stk with
+        | VChar y :: _ -> if y < x || y > z then vm_loop t stk d env fr else vm_loop rest stk d env fr
+        | _ -> vm_loop t stk d env fr)
+     | RPBool (x, t) ->
+       (match stk with
+        | VBool y :: _ -> if x <> y then vm_loop t stk d env fr else vm_loop rest stk d env fr
+        | _ -> vm_loop t stk d env fr)
+     | RFail m -> raise (VmRuntime m)
+     | RTry t ->
+       vm_hs.hs <- { h_pc = t; h_fr = fr; h_stk = stk; h_d = d; h_env = env } :: vm_hs.hs;
+       vm_loop rest stk d env fr
+     | RPopTry ->
+       (match vm_hs.hs with
+        | _ :: r -> vm_hs.hs <- r
+        | [] -> ());
+       vm_loop rest stk d env fr
+     | RReraise ->
+       (match stk with
+        | x :: m :: _ -> vm_reraise m x
+        | _ -> vm_bad "yığın boş")
+     | RApplyArgs args ->
+       (match args with
+        | [] -> vm_loop rest stk d env fr
+        | a :: more ->
+          (match stk with
+           | f :: _ -> vm_call f a [] 0 (RApplyArgs more :: rest) env fr
+           | [] -> vm_bad "yığın boş")))
+
+and vm_reraise m x =
+  match m with
+  | VStr s -> raise (VmRuntime s)
+  | _ -> raise (VmRaise x)
+
+and vm_switch tbl tg def =
+  match tbl with
+  | [] -> def
+  | t :: r -> if tg = 0 then t else vm_switch r (tg - 1) def
+
+and vm_reserve n stk = if n = 0 then stk else vm_reserve (n - 1) (VUnit :: stk)
+
+and vm_call f a s d rest env fr =
+  match f with
+  | VClos c ->
+    let cd = c.vc_code in
+    if cd.rc_nparams > 1 then vm_loop rest (vm_pap c a :: s) (d + 1) env fr
+    else vm_loop cd.rc_instrs [a] 1 c.vc_env (vm_push_frame rest s d env fr)
+  | VPrimV (p, args) -> vm_loop rest (vm_apply_prim p (a :: args) :: s) (d + 1) env fr
+  | VConFn (cn, t) -> vm_loop rest (VCon (cn, t, Some a) :: s) (d + 1) env fr
+  | _ -> raise (VmRuntime "iç hata: fonksiyon olmayan değer uygulandı")
+
+and vm_tcall f a s d rest env fr =
+  match f with
+  | VClos c ->
+    let cd = c.vc_code in
+    if cd.rc_nparams > 1 then vm_loop rest (vm_pap c a :: s) (d + 1) env fr
+    else vm_loop cd.rc_instrs [a] 1 c.vc_env fr
+  | VPrimV (p, args) -> vm_loop rest (vm_apply_prim p (a :: args) :: s) (d + 1) env fr
+  | VConFn (cn, t) -> vm_loop rest (VCon (cn, t, Some a) :: s) (d + 1) env fr
+  | _ -> raise (VmRuntime "iç hata: fonksiyon olmayan değer uygulandı")
+
+and vm_apply_seq f args s d rest env fr =
+  vm_loop (RApplyArgs args :: [RRet]) [f] 1 [] (vm_push_frame rest s d env fr)
+
+and vm_arith_a op p oa b s d rest env fr =
+  (match oa with
+   | ROStk ->
+     (match s with
+      | a :: s2 -> vm_loop rest (vm_arith op p a b :: s2) d env fr
+      | [] -> vm_bad "yığın boş")
+   | _ -> vm_loop rest (vm_arith op p (vm_rd oa s d env) b :: s) (d + 1) env fr)
+
+and vm_jmpcmp_a op p oa b s d t rest env fr =
+  let (a, s2, d2) =
+    (match oa with
+     | ROStk -> (match s with a :: s2 -> (a, s2, d - 1) | [] -> vm_bad "yığın boş")
+     | _ -> (vm_rd oa s d env, s, d))
+  in
+  let ok =
+    (match a with
+     | VInt x -> (match b with VInt y -> vm_cmp_int op x y | _ -> vm_true (p.vp_f2 a b))
+     | _ -> vm_true (p.vp_f2 a b))
+  in
+  if ok then vm_loop rest s2 d2 env fr else vm_loop t s2 d2 env fr
+
+and vm_true v = (match v with VBool true -> true | _ -> false)
+
+(* istisna isleme: kalan kodu calistir; firlatilan istisnayi isleyiciye yonlendir *)
+type vexit = VxDone of vv | VxExn of vv * vv | VxRt of string
+
+let rec vm_exec pc stk d env fr =
+  match (try VxDone (vm_loop pc stk d env fr) with
+         | VmRaise x -> VxExn (VUnit, x)
+         | VmRuntime m -> VxRt m
+         | Failure s -> VxRt ("Failure: " ^ s)
+         | Invalid_argument s -> VxRt ("Invalid_argument: " ^ s)
+         | Match_failure s -> VxRt ("Match_failure: " ^ s)
+         | Division_by_zero -> VxRt "Division_by_zero") with
+  | VxDone v -> v
+  | VxExn (mk, x) -> vm_unwind mk x
+  | VxRt m ->
+    (match vm_exn_of_runtime m with
+     | Some x -> vm_unwind (VStr m) x
+     | None -> raise (VmRuntime m))
+
+and vm_unwind mk x =
+  match vm_hs.hs with
+  | [] -> vm_reraise mk x
+  | h :: rest ->
+    vm_hs.hs <- rest;
+    vm_exec h.h_pc (x :: mk :: h.h_stk) (h.h_d + 2) h.h_env h.h_fr
+
+let vm_run_top c =
+  vm_hs.hs <- [];
+  vm_exec c.rc_instrs [] 0 [] FNil

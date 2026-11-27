@@ -1,0 +1,22 @@
+let l1 xs = match xs with [] -> 0 | [x] -> x
+let l2 xs = match xs with x :: y :: _ -> x + y | [] -> 0
+let l3 xs = match xs with [] -> 0 | [_] -> 1 | _ :: _ :: _ -> 2 | _ -> 3
+let l4 xs = match xs with [1; 2] -> 1 | [] -> 0
+let l5 xs = match xs with x :: [] -> x | [] -> 0 | x :: y :: [] -> y
+let l6 xs = match xs with (a, b) :: _ -> a + b
+let l7 xs ys = match xs, ys with [], [] -> 0 | x :: _, [] -> x | [], y :: _ -> y
+let l8 o = match o with Some (x :: _) -> x | None -> 0
+let l9 o = match o with Some [] -> 0 | None -> 1
+let l10 o = match o with Some (Some x) -> x | Some None -> 0
+let l11 r = match r with Ok x -> x | Error _ -> 0
+let l12 r = match r with Ok (Some x) -> x
+let l13 xs = match xs with [x; y; z] -> x + y + z | [] -> 0
+let l14 xs = match xs with x :: (y :: _ as rest) -> x + y | _ -> 0
+let l15 xs = match xs with Some x :: _ -> x | None :: _ -> 0
+let l16 (x :: _) = x
+let l17 = fun (Some x) -> x
+let l18 = let [a; b] = [1; 2] in a + b
+let (h :: _) = [1; 2]
+let Some z = Some 3
+let (p, q) = (1, 2)
+let _ = l1 []

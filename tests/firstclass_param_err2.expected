@@ -1,0 +1,3 @@
+Tip hatası (satır 4, sütun 3): `Bad.t` tipi 0 tip argümanı alır, 1 verildi
+    val empty : 'a t
+    ^

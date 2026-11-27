@@ -1,0 +1,143 @@
+(* Atac standart kütüphanesi — Atac ile yazılmıştır *)
+
+type 'a option = None | Some of 'a
+type ('a, 'b) result = Ok of 'a | Error of 'b
+
+let id x = x
+let fst (a, _) = a
+let snd (_, b) = b
+let ignore _ = ()
+let (|>) x f = f x
+let abs n = if n < 0 then 0 - n else n
+let min a b = if a < b then a else b
+let max a b = if a > b then a else b
+let succ n = n + 1
+let pred n = n - 1
+
+let rec (@) xs ys =
+  match xs with
+  | [] -> ys
+  | x :: rest -> x :: (rest @ ys)
+
+let rec List.length xs =
+  let rec go acc = function
+    | [] -> acc
+    | _ :: t -> go (acc + 1) t
+  in go 0 xs
+
+let List.rev xs =
+  let rec go acc = function
+    | [] -> acc
+    | x :: t -> go (x :: acc) t
+  in go [] xs
+
+let rec List.map f = function
+  | [] -> []
+  | x :: t -> let y = f x in y :: List.map f t
+
+let List.mapi f xs =
+  let rec go i = function
+    | [] -> []
+    | x :: t -> let y = f i x in y :: go (i + 1) t
+  in go 0 xs
+
+let rec List.iter f = function
+  | [] -> ()
+  | x :: t -> f x; List.iter f t
+
+let rec List.filter p = function
+  | [] -> []
+  | x :: t -> if p x then x :: List.filter p t else List.filter p t
+
+let rec List.fold_left f acc = function
+  | [] -> acc
+  | x :: t -> List.fold_left f (f acc x) t
+
+let rec List.fold_right f xs acc =
+  match xs with
+  | [] -> acc
+  | x :: t -> f x (List.fold_right f t acc)
+
+let rec List.exists p = function
+  | [] -> false
+  | x :: t -> p x || List.exists p t
+
+let rec List.for_all p = function
+  | [] -> true
+  | x :: t -> p x && List.for_all p t
+
+let rec List.mem x = function
+  | [] -> false
+  | y :: t -> x = y || List.mem x t
+
+let rec List.append xs ys = xs @ ys
+
+let rec List.concat = function
+  | [] -> []
+  | l :: rest -> l @ List.concat rest
+
+let List.hd = function
+  | [] -> failwith "hd"
+  | x :: _ -> x
+
+let List.tl = function
+  | [] -> failwith "tl"
+  | _ :: t -> t
+
+let rec List.nth xs n =
+  match xs with
+  | [] -> failwith "nth"
+  | x :: t -> if n = 0 then x else List.nth t (n - 1)
+
+let rec List.filter_map f = function
+  | [] -> []
+  | x :: t ->
+    (match f x with
+     | None -> List.filter_map f t
+     | Some y -> y :: List.filter_map f t)
+
+let rec List.assoc k = function
+  | [] -> failwith "assoc"
+  | (a, b) :: t -> if a = k then b else List.assoc k t
+
+let rec List.init_aux i n f =
+  if i >= n then [] else let y = f i in y :: List.init_aux (i + 1) n f
+
+let List.init n f = List.init_aux 0 n f
+
+let rec List.merge cmp xs ys =
+  match xs, ys with
+  | [], l -> l
+  | l, [] -> l
+  | x :: xt, y :: yt ->
+    if cmp x y <= 0 then x :: List.merge cmp xt ys
+    else y :: List.merge cmp xs yt
+
+let rec List.split_half xs =
+  match xs with
+  | [] -> ([], [])
+  | [x] -> ([x], [])
+  | x :: y :: rest ->
+    let (a, b) = List.split_half rest in
+    (x :: a, y :: b)
+
+let rec List.sort cmp xs =
+  match xs with
+  | [] -> []
+  | [x] -> [x]
+  | _ ->
+    let (a, b) = List.split_half xs in
+    List.merge cmp (List.sort cmp a) (List.sort cmp b)
+
+let Option.map f = function
+  | None -> None
+  | Some x -> Some (f x)
+
+let Option.value o d =
+  match o with
+  | None -> d
+  | Some x -> x
+
+let Option.is_some = function
+  | None -> false
+  | Some _ -> true

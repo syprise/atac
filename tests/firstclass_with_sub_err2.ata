@@ -1,0 +1,4 @@
+(* imzada böyle bir alt modül yok *)
+module type S = sig module Sub : sig type t val v : t end end
+module M = struct module Sub = struct type t = int let v = 1 end end
+let _ = (module M : S with type Nope.t = int)

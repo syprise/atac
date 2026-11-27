@@ -1,0 +1,3 @@
+Tip hatası (satır 6, sütun 3): Varoluşsal tip (paketin soyut tipi) açıldığı kapsamdan kaçıyor: sonuç tipinde ya da çevredeki bir değişkenin tipinde geçemez
+    X.id X.v
+    ^

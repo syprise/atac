@@ -1,0 +1,2 @@
+module M = struct let a = 1 end
+let f = if M.x1 then M.x2 else M.x3

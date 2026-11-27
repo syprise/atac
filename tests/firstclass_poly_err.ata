@@ -1,0 +1,4 @@
+(* imzadaki `'a -> 'a` için modülün `val`ı yeterince genel olmalı *)
+module type POLY = sig val id : 'a -> 'a end
+module Bad = struct let id (x : int) = x end
+let pk = (module Bad : POLY)

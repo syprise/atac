@@ -1,0 +1,8 @@
+module type S = sig type t val v : t val show : t -> string end
+module M = struct type t = int let v = 1 let show = string_of_int end
+let p = (module M : S with type t = int)
+let q : (module S with type t = int) = p
+let r = (module M : S)
+let u (m : (module S with type t = int)) = let module X = (val m) in X.v + 1
+module T = (val p)
+let w = T.v

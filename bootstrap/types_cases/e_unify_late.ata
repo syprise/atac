@@ -1,0 +1,3 @@
+let r = ref []
+let _ = r := [1]
+let _ = r := ["a"]

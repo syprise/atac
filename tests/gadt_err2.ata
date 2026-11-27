@@ -1,0 +1,7 @@
+(* GADT: kol, eşitliğin izin vermediği tipte değer döndürüyor *)
+type _ expr =
+  | Int : int -> int expr
+  | Bool : bool -> bool expr
+let rec eval : type a. a expr -> a = function
+  | Int n -> n
+  | Bool b -> 5

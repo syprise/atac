@@ -1,0 +1,3 @@
+(* işlev parametresi olarak açılan paket de kaçamaz *)
+module type SHOW = sig type t val v : t val show : t -> string end
+let leak (module M : SHOW) = (M.v, 1)

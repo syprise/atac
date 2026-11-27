@@ -1,0 +1,3 @@
+Tip hatası (satır 12, sütun 9): Bu ifadenin tipi `int` ama `string` bekleniyordu
+  let _ = (module M : S)
+          ^

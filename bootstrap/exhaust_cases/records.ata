@@ -1,0 +1,11 @@
+type pt = { x : int; y : int }
+type person = { name : string; age : int; flag : bool }
+type color = Red | Green
+let r1 p = match p with { x = 0; y = _ } -> 0 | { x = _; y = 1 } -> 1
+let r2 p = match p with { x = 0; y = _ } -> 0 | { y = _; x = _ } -> 1 | { x = 3; y = 3 } -> 2
+let r3 p = match p with { name = "a"; _ } -> 1 | { age = 3; flag = true; _ } -> 2
+let r4 { x; y } = x + y
+let r5 { x = 1; y } = y
+let r6 p = match p with { flag = true; name } -> name | { flag = false; name = "z" } -> "z"
+let r7 (p, q) = match p, q with ({ x = 0; y = _ }, Red) -> 1 | ({ x = _; y = _ }, Green) -> 2
+let r8 o = match o with Some { x = 1; y = _ } -> 1 | None -> 0

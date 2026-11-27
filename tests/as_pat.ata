@@ -1,0 +1,29 @@
+type t = A of int | B of int * int | C
+
+let rec dedup l =
+  match l with
+  | x :: (y :: _ as rest) -> if x = y then dedup rest else x :: dedup rest
+  | l -> l
+
+let f v =
+  match v with
+  | (A n | B (n, _)) as w -> (n, w)
+  | C as w -> (0, w)
+
+let g p =
+  match p with
+  | (a, _) as whole when a > 1 -> whole
+  | _ as other -> other
+
+let show = function
+  | (A _ as x) -> "A"
+  | B _ -> "B"
+  | C -> "C"
+
+let () =
+  print_endline (string_of_int (List.length (dedup [1; 1; 2; 3; 3; 3; 4])));
+  (match f (B (5, 6)) with (n, B (_, m)) -> print_endline (string_of_int (n + m)) | _ -> print_endline "?");
+  (match f C with (n, C) -> print_endline (string_of_int n) | _ -> print_endline "?");
+  (match g (2, "x") with (a, b) -> print_endline (string_of_int a ^ b));
+  (match g (0, "y") with (a, b) -> print_endline (string_of_int a ^ b));
+  print_endline (show (A 1) ^ show C)

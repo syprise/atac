@@ -1,0 +1,34 @@
+(* types sürücüsü: `atac birleşik.ata dosya.ata` -> OCaml'daki `atac --types dosya.ata` ile aynı döküm.
+   Başlangıç ortamı çalışma anında kurulur: yerleşik imzalar + gömülü prelude (prelude_str.ata). *)
+
+let types_dump src =
+  let st = types_init prelude_src in
+  let out = ref [] in
+  let add s = out := (s ^ "\n") :: (!out) in
+  let err kind m l c = add ("ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ kind ^ " " ^ m) in
+  let has_pct s = List.exists (fun ch -> ch = '%') (String.to_list s) in
+  let show_item item =
+    match check_item st item with
+    | Values schemes ->
+      List.iter
+        (fun (x, s) -> if not (has_pct x) then add ("val " ^ x ^ " : " ^ show_scheme s))
+        schemes
+    | ExprT t -> add ("- : " ^ show_type (new_namer ()) t)
+    | TypeDecl n -> if not (has_pct n) then add ("type " ^ n)
+    | ExnDecl n -> add ("exception " ^ n)
+    | NoPrint -> ()
+  in
+  (try
+     let items = elab_program (parse_program src) in
+     (try List.iter show_item items
+      with Type_error (m, l, c) -> err "Tip hatası" m l c)
+   with
+   | Lex_error (m, l, c) -> err "Sözdizimi hatası" m l c
+   | Parse_error (m, l, c) -> err "Sözdizimi hatası" m l c
+   | Compile_error (m, (l, c)) -> err "Modül hatası" m l c);
+  String.concat "" (List.rev (!out))
+
+let () =
+  match Sys.args () with
+  | [path] -> print_string (types_dump (read_file path))
+  | _ -> print_endline "kullanım: atac bootstrap/types.ata dosya.ata"

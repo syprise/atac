@@ -1,0 +1,71 @@
+(* Birinci sınıf modül paketlerinde istisnalar: kimlik paketlenen modüle aittir *)
+module type CELL = sig
+  type t
+  exception Bad of int
+  exception Empty
+  val make : int -> t
+  val get : t -> int
+end
+module A = struct
+  type t = int
+  exception Bad of int
+  exception Empty
+  let make n = if n < 0 then raise (Bad n) else if n = 0 then raise Empty else n
+  let get x = x
+end
+module B = struct
+  type t = int
+  exception Bad of int
+  exception Empty
+  let make n = if n < 0 then raise (Bad (n * 10)) else if n = 0 then raise Empty else n + 1
+  let get x = x
+end
+let run (m : (module CELL)) n =
+  let module M = (val m : CELL) in
+  try string_of_int (M.get (M.make n)) with
+  | M.Bad k when k < -50 -> "çok kötü " ^ string_of_int k
+  | M.Bad k -> "kötü " ^ string_of_int k
+  | M.Empty -> "boş"
+let a = (module A : CELL)
+let b = (module B : CELL)
+let () = List.iter (fun m -> print_endline (run m 5); print_endline (run m (-3)); print_endline (run m 0); print_endline (run m (-9))) [ a; b ]
+
+(* kimlik: A'nın istisnası B paketinin kolunda yakalanmaz *)
+let cross (m1 : (module CELL)) (m2 : (module CELL)) =
+  let module M1 = (val m1 : CELL) in
+  let module M2 = (val m2 : CELL) in
+  try ignore (M1.make 0); "?" with
+  | M2.Empty -> "M2.Empty (aynı kimlik)"
+  | M1.Empty -> "M1.Empty"
+let () = print_endline (cross a b)
+let () = print_endline (cross a a)
+let () = print_endline (try cross a b with Failure _ -> "x")
+
+(* istisna yapıcısı açılan modülde ifade olarak: raise X.Bad 7; aynı paketten iki açılış aynı kimliği paylaşır *)
+let () =
+  let module X = (val a : CELL) in
+  let module Y = (val a : CELL) in
+  (try raise (X.Bad 7) with Y.Bad n -> print_endline ("ortak kimlik " ^ string_of_int n));
+  (try raise X.Empty with
+   | Failure _ -> print_endline "hayır"
+   | Y.Empty -> print_endline "Empty ortak");
+  (* yakalanmayan istisna yeniden fırlatılır *)
+  (try (try raise Not_found with X.Bad _ -> print_endline "hayır") with Not_found -> print_endline "yeniden fırlatıldı");
+  (* normal kollar ve paket kolları karışık *)
+  (try raise (Failure "f") with
+   | Failure s -> print_endline ("normal " ^ s)
+   | X.Bad _ -> print_endline "hayır")
+
+(* somut tipli imza ve üst düzey açma *)
+module type E2 = sig
+  type t = int
+  exception Boom of t * string
+  val boom : t -> string -> unit
+end
+module E2m = struct
+  type t = int
+  exception Boom of t * string
+  let boom n s = raise (Boom (n, s))
+end
+module P = (val (module E2m : E2) : E2)
+let () = try P.boom 3 "üst" with P.Boom (n, s) -> print_endline (s ^ string_of_int n)

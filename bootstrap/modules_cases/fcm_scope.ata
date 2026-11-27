@@ -1,0 +1,16 @@
+module type S = sig val x : int end
+module A = struct let x = 1 end
+let a = (module A : S)
+module N = struct
+  module type S = sig val x : string end
+  module B = struct let x = "b" end
+  let b = (module B : S)
+  let use2 (m : (module S)) = let module M = (val m) in M.x ^ "!"
+end
+let use1 (m : (module S)) = let module M = (val m) in M.x + 1
+let r1 = use1 a
+let r2 = N.use2 N.b
+module type S = sig val x : float end
+module C = struct let x = 1.5 end
+let c = (module C : S)
+let use3 (m : (module S)) = let module M = (val m) in M.x +. 1.0

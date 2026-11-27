@@ -1,0 +1,60 @@
+X.E 5
+X.E büyük 500
+Y.E 7
+X.Z
+Y.Z ya da Not_found
+Y.Z ya da Not_found
+P 1a
+P 2b
+Failure f
+başka
+Some X.E 1
+Some Y.E pozitif
+Some başka
+Some X.Z
+Some başka
+None
+ikisi 3
+ilk 3
+ikinci 4
+hiçbiri
+9dokuz
+normal
+E
+E
+mesaj u
+Z
+bir
+iki
+diğer
+E değil
+X.E 5
+X.E büyük 500
+X.E 7
+X.Z
+X.Z
+Y.Z ya da Not_found
+P 1a
+P 2b
+Failure f
+başka
+Some X.E 1
+Some X.E 2
+Some X.E -2
+Some X.Z
+Some başka
+None
+ikisi 3
+ilk 3
+ikinci 4
+hiçbiri
+9dokuz
+normal
+E
+E
+mesaj u
+Z
+bir
+iki
+diğer
+bir

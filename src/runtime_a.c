@@ -1,0 +1,215 @@
+/* Atac yerel kod çalışma zamanı, bölüm A: değer gösterimi, nesne düzeni, ayırıcı, makrolar.
+   Üretilen C dosyasında: A, üretilen tablolar, B (yerleşikler, GC, gösterim), üretilen VM işlevi. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+#include <errno.h>
+#include <sys/mman.h>
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#ifndef MAP_NORESERVE
+#define MAP_NORESERVE 0
+#endif
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+typedef uint64_t Val;
+typedef struct { uint64_t h; Val w[]; } Obj;
+
+#define LIKELY(x) __builtin_expect(!!(x), 1)
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+/* Değer gösterimi (64 bit sözcük):
+     ...1          63 bitlik tamsayı (OCaml int ile aynı sarma davranışı)
+     ..000         yığın/statik nesne göstericisi (0 = yok)
+     (k<<3)|010    özel: 0 false, 1 true, 2 unit
+     (c<<3)|100    char (Unicode kod noktası)
+     (ci<<3)|110   argümansız yapıcı (ConInfo indeksi ci) */
+#define INT(n) ((((Val)(int64_t)(n)) << 1) | 1)
+#define TO_INT(v) (((int64_t)(v)) >> 1)
+#define IS_INT(v) ((v) & 1)
+#define V_FALSE ((Val)2)
+#define V_TRUE ((Val)10)
+#define V_UNIT ((Val)18)
+#define BOOL(b) ((b) ? V_TRUE : V_FALSE)
+#define CHAR(c) ((((Val)(c)) << 3) | 4)
+#define IS_CHAR(v) (((v) & 7) == 4)
+#define CHAR_CP(v) ((int64_t)((v) >> 3))
+#define NULLCON(ci) ((((Val)(ci)) << 3) | 6)
+#define IS_NULLCON(v) (((v) & 7) == 6)
+#define IS_SPEC(v) (((v) & 7) == 2)
+#define IS_PTR(v) ((((v) & 7) == 0) && (v) != 0)
+
+/* Nesne başlığı: kind(8, bit7 = statik) | aux(24) << 8 | yük sözcük sayısı << 32 */
+enum { K_FLOAT = 1, K_STR, K_CON, K_CONFN, K_TUPLE, K_RECORD, K_REF, K_CLOS, K_PRIM, K_FWD = 0x7f };
+#define H_STATIC 0x80
+#define MKH(k, aux, n) ((uint64_t)(k) | ((uint64_t)(aux) << 8) | ((uint64_t)(n) << 32))
+#define OBJ(v) ((Obj *)(v))
+#define KIND(v) ((int)(OBJ(v)->h & 0x7f))
+#define HSIZE(h) ((size_t)((h) >> 32))
+#define HAUX(h) ((int)(((h) >> 8) & 0xffffff))
+#define IS_KIND(v, k) (IS_PTR(v) && KIND(v) == (k))
+
+typedef struct { const char *name; int tag; } ConInfo;
+typedef struct { Val *fp; Val self; uint64_t ret; } Frame;
+typedef struct { Frame *fsp; Val *sp; Val *fp; Val self; uint64_t lbl; int dd; } Handler;
+
+#define CON_CI(v) (IS_NULLCON(v) ? (int)((v) >> 3) : (int)TO_INT(OBJ(v)->w[0]))
+#define CON_TAG(v) (IS_NULLCON(v) ? CITAB[(v) >> 3].tag : HAUX(OBJ(v)->h))
+#define CON_ARG(v) (OBJ(v)->w[1])
+#define TUP(v, i) (OBJ(v)->w[i])
+#define REC_F(v, i) (OBJ(v)->w[1 + (i)])
+#define REF_V(v) (OBJ(v)->w[0])
+#define IS_CLOS(v) IS_KIND(v, K_CLOS)
+#define CLOS_CID(v) ((int)TO_INT(OBJ(v)->w[0]))
+#define STR_LEN(v) ((size_t)OBJ(v)->w[0])
+#define STR_PTR(v) ((char *)&OBJ(v)->w[1])
+
+static inline double FLT(Val v) { double d; memcpy(&d, &OBJ(v)->w[0], 8); return d; }
+
+/* ---- yığın ayırıcı (kopyalayan GC için chunk listesi) ---- */
+typedef struct { Val *base; size_t cap; size_t used; } Chunk;
+static Val *hp, *hlim;
+static Chunk *chunks;
+static size_t nchunks, capchunks;
+/* ayarlar (GC sınaması için -DATAC_GC_MIN=1 -DATAC_CHUNK_WORDS=64 ile derlenebilir) */
+#ifndef ATAC_CHUNK_WORDS
+#define ATAC_CHUNK_WORDS (1 << 18)
+#endif
+#ifndef ATAC_GC_MIN
+#define ATAC_GC_MIN (64u << 20)
+#endif
+static size_t alloc_since, gc_threshold = ATAC_GC_MIN;
+static volatile int gc_flag;
+static void heap_more(size_t nw);
+
+static inline Obj *alloc_words(size_t nw) {
+  if (UNLIKELY(hp + nw > hlim)) heap_more(nw);
+  Obj *o = (Obj *)hp;
+  hp += nw;
+  return o;
+}
+
+static inline Val mk_float(double d) {
+  Obj *o = alloc_words(2);
+  o->h = MKH(K_FLOAT, 0, 1);
+  memcpy(&o->w[0], &d, 8);
+  return (Val)o;
+}
+static inline Val mk_tuple(size_t n, const Val *src) {
+  Obj *o = alloc_words(n + 1);
+  o->h = MKH(K_TUPLE, 0, n);
+  for (size_t i = 0; i < n; i++) o->w[i] = src[i];
+  return (Val)o;
+}
+static inline Val mk_ref(Val v) {
+  Obj *o = alloc_words(2);
+  o->h = MKH(K_REF, 0, 1);
+  o->w[0] = v;
+  return (Val)o;
+}
+static inline Obj *mk_clos_raw(int cid, size_t ncap) {
+  Obj *o = alloc_words(ncap + 2);
+  o->h = MKH(K_CLOS, 0, ncap + 1);
+  o->w[0] = INT(cid);
+  return o;
+}
+static inline Val mk_str_uninit(size_t n) {
+  size_t pw = 1 + (n + 8) / 8;
+  Obj *o = alloc_words(pw + 1);
+  o->h = MKH(K_STR, 0, pw);
+  o->w[0] = n;
+  o->w[pw - 1] = 0; /* dolgu ve kapanış NUL */
+  return (Val)o;
+}
+static inline Val mk_str(const char *p, size_t n) {
+  Val v = mk_str_uninit(n);
+  memcpy(STR_PTR(v), p, n);
+  STR_PTR(v)[n] = 0;
+  return v;
+}
+
+/* ---- hata durumu ---- */
+static char *pending_msg;  /* != NULL: Runtime_error mesajı */
+static Val pending_exn;    /* pending_msg == NULL ise Atac_raise değeri */
+static Val g_self;
+
+static Val rt_fail(const char *m) {
+  free(pending_msg);
+  pending_msg = strdup(m);
+  return 0;
+}
+static Val rt_fail2(const char *pre, const char *s, size_t n) {
+  size_t lp = strlen(pre);
+  char *b = malloc(lp + n + 1);
+  memcpy(b, pre, lp);
+  memcpy(b + lp, s, n);
+  b[lp + n] = 0;
+  free(pending_msg);
+  pending_msg = b;
+  return 0;
+}
+
+/* ---- yığınlar ---- */
+#define STK_MAX ((size_t)1 << 27)
+#define FR_MAX ((size_t)1 << 25)
+static Val *STK, *STK_END;
+static Frame *FR, *FR_END;
+static Handler *HS;
+static size_t hs_n, hs_cap;
+static Val *G;
+static size_t NG;
+
+/* ---- VM makroları (üretilen işlev içinde kullanılır) ---- */
+#define S(k) fp[k]
+#define ENV(k) (OBJ(self)->w[1 + (k)])
+static Val *g_fp;
+static Frame *g_fsp;
+/* Doğrudan C çağrısı: bilinen (üst düzey) işlevlere yapılan tam uygulamalar C çağrısı olur; her kod işlevi kendi düzeyini
+   (dd = iç içe doğrudan çağrı sayısı) parametre olarak alır, dd ATAC_DD_MAX'a ulaşınca çağrı dağıtıcıya geri düşer (C yığını
+   taşmaz). Dönüş belirteci DIRECT_CID çerçevesidir (kod işlevi onu C dönüş değeri olarak verir, çağıran sürdürür).
+   İşleyiciler kurulduğu düzeyi saklar; istisna g_unw'ye o düzeyi yazar, daha derindeki drive() döngüleri g_unw < L görüp
+   C yığınını çözer, düzeyi eşleşen döngü işleyiciye gider. */
+#ifndef ATAC_DD_MAX
+#define ATAC_DD_MAX 2000
+#endif
+#define G_NOUNW 0x7fffffff
+static int g_unw = G_NOUNW;
+#define RT(c, e) ((((uint64_t)(c)) << 32) | (uint64_t)(e))
+#define PUSH_FRAME(c, e) do { \
+    if (UNLIKELY(fsp >= FR_END)) goto L_stackovf; \
+    fsp->ret = RT(c, e); fsp->fp = fp; fsp->self = self; fsp++; } while (0)
+#define PUSH_DFRAME(s) do { \
+    if (UNLIKELY(fsp >= FR_END)) goto L_stackovf; \
+    fsp->ret = RT(DIRECT_CID, 0); fsp->self = (s); fsp++; } while (0)
+#define RETURN_TO(c) do { g_fp = fp; g_fsp = fsp; g_self = self; return ((uint64_t)(c)) << 32; } while (0)
+#define GOTO_CODE(c, me) do { int c_ = (c); if (c_ == (me)) goto E; RETURN_TO(c_); } while (0)
+
+/* yerleşik listesi (PID_* sabitleri üretilen sabitlerde kullanılır) */
+#define PRIMS(X) \
+  X(add, "+", 2) X(sub, "-", 2) X(mul, "*", 2) X(div, "/", 2) X(mod, "mod", 2) X(neg, "~-", 1) \
+  X(fadd, "+.", 2) X(fsub, "-.", 2) X(fmul, "*.", 2) X(fdiv, "/.", 2) X(fneg, "~-.", 1) X(sqrt, "sqrt", 1) \
+  X(cat, "^", 2) X(eq, "=", 2) X(ne, "<>", 2) X(lt, "<", 2) X(gt, ">", 2) X(le, "<=", 2) X(ge, ">=", 2) \
+  X(compare, "compare", 2) X(not, "not", 1) X(print_string, "print_string", 1) X(print_endline, "print_endline", 1) \
+  X(print_int, "print_int", 1) X(print_float, "print_float", 1) X(print_newline, "print_newline", 1) \
+  X(string_of_int, "string_of_int", 1) X(string_of_float, "string_of_float", 1) X(int_of_string, "int_of_string", 1) \
+  X(float_of_int, "float_of_int", 1) X(int_of_float, "int_of_float", 1) X(char_code, "Char.code", 1) \
+  X(char_chr, "Char.chr", 1) X(char_to_string, "Char.to_string", 1) X(print_char, "print_char", 1) \
+  X(str_get, "String.get", 2) X(str_make, "String.make", 2) X(str_length, "String.length", 1) \
+  X(str_sub, "String.sub", 3) X(str_concat, "String.concat", 2) X(float_of_string, "float_of_string", 1) \
+  X(read_file, "read_file", 1) X(sys_args, "Sys.args", 1) X(str_to_list, "String.to_list", 1) \
+  X(str_of_list, "String.of_list", 1) X(ref, "ref", 1) X(deref, "!", 1) X(assign, ":=", 2) X(raise, "raise", 1) \
+  X(failwith, "failwith", 1) X(exit, "exit", 1) \
+  X(write_file, "write_file", 2) X(obj_magic, "Obj.magic", 1) X(sys_command, "Sys.command", 1)
+
+enum {
+#define X(id, n, ar) PID_##id,
+  PRIMS(X)
+#undef X
+  PID_COUNT
+};

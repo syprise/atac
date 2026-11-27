@@ -1,0 +1,3 @@
+Modül hatası (satır 7, sütun 10): `X.E` istisnası bir argüman alır; `X.E _` yazın
+    | Some X.E -> 0
+           ^

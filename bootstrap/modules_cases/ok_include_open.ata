@@ -1,0 +1,18 @@
+module A = struct let a = 1 type t = TA | TB let f x = x module Z = struct let z = 9 end end
+module B = struct include A let b = 2 end
+module C = struct open B let c = a + b end
+module D = struct include B include C let d = z end
+module E = struct open A.Z let e = z end
+let _ = B.a + B.Z.z
+let m = let open A in let open Z in z
+open B
+let n = a + b
+module F = B.Z
+module G = F
+module H = struct module X = G let h = X.z end
+open H
+let hh = h
+let a = 5
+let a = a + 1
+module A = struct let a = 3 end
+let q = A.a

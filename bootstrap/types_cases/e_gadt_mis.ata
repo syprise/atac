@@ -1,0 +1,2 @@
+type _ e = I : int -> int e | B : bool -> bool e
+let eval : type a. a e -> a = fun e -> match e with I n -> n | B b -> 1

@@ -1,0 +1,2 @@
+module M = struct let a = 1 end
+let f = (M.y1; M.y2)

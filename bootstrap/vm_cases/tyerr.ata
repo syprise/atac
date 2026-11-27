@@ -1,0 +1,3 @@
+let () = print_endline "once"
+let x = 1 + "a"
+let () = print_endline "sonra"

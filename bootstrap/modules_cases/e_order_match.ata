@@ -1,0 +1,2 @@
+module M = struct type t = A end
+let f = match M.y1 with M.B -> M.y2 | M.C -> M.y3

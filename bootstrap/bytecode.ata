@@ -1,0 +1,795 @@
+(* Bayt kodu derleyicisi (src/bytecode.ml'in Atac karşılığı): kexpr -> bcode (bootstrap/bcode.ata).
+   Birebir aynı derleme sırası ve durum kararları. Farklar: komut tamponu ters liste (yama O(uzaklık));
+   OCaml'daki `wrap` zincirinin sahibine dönüşü `BUp n` ile temsil edilir (n = k-1, k = parametre sayısı). *)
+
+let bg_insert x l =
+  let rec go l = match l with
+    | [] -> [x]
+    | y :: r -> if x = y then l else if x < y then x :: l else y :: go r
+  in go l
+
+let bg_free_locals e depth0 =
+  let acc = ref [] in
+  let rec go depth e =
+    match e with
+    | KConst _ -> ()
+    | KGlobal _ -> ()
+    | KCon0 _ -> ()
+    | KConFn _ -> ()
+    | KLocal i -> if i >= depth then acc := bg_insert (i - depth) (!acc) else ()
+    | KConApp (_, _, a) -> go depth a
+    | KTuple es -> List.iter (go depth) es
+    | KFun b -> go (depth + 1) b
+    | KApp (f, a) -> (go depth f; go depth a)
+    | KPrim1 (_, a) -> go depth a
+    | KPrim2 (_, a, b) -> (go depth a; go depth b)
+    | KLet (a, b) -> (go depth a; go (depth + 1) b)
+    | KLetRec (rs, b) ->
+      let d = depth + List.length rs in
+      (List.iter (go d) rs; go d b)
+    | KIf (c, t, f) -> (go depth c; go depth t; go depth f)
+    | KMatch (s, arms, _) -> (go depth s; List.iter (arm depth) arms)
+    | KSeq (a, b) -> (go depth a; go depth b)
+    | KRecord (_, es) -> List.iter (go depth) es
+    | KField (r, _) -> go depth r
+    | KSetField (r, _, v) -> (go depth r; go depth v)
+    | KWith (r, fs) -> (go depth r; List.iter (fun (_, x) -> go depth x) fs)
+    | KTry (b, arms) -> (go depth b; List.iter (arm depth) arms)
+  and arm depth a =
+    let d = depth + a.ka_nvars in
+    ((match a.ka_guard with Some g -> go d g | None -> ()); go d a.ka_body)
+  in
+  (go depth0 e; !acc)
+
+type bg_ctx = { mutable cx_buf : binstr list; mutable cx_n : int; mutable cx_d : int; mutable cx_maxd : int }
+
+let bg_new_ctx () = { cx_buf = []; cx_n = 0; cx_d = 1; cx_maxd = 1 }
+
+let bg_adj c k =
+  c.cx_d <- c.cx_d + k;
+  if c.cx_d > c.cx_maxd then c.cx_maxd <- c.cx_d else ()
+
+let bg_emit c ins =
+  let i = c.cx_n in
+  c.cx_buf <- ins :: c.cx_buf;
+  c.cx_n <- i + 1;
+  i
+
+let bg_e c ins = let _ = bg_emit c ins in ()
+
+let bg_here c = c.cx_n
+
+(* ters listede (n-1-i). eleman *)
+let bg_replace l k ins =
+  let rec go l k acc = match l with
+    | [] -> rev_append acc []
+    | x :: r -> if k = 0 then rev_append acc (ins :: r) else go r (k - 1) (x :: acc)
+  in go l k []
+
+let bg_patch c i ins = c.cx_buf <- bg_replace c.cx_buf (c.cx_n - 1 - i) ins
+
+let bg_get c i = List.nth c.cx_buf (c.cx_n - 1 - i)
+
+let bg_arith_op p =
+  match p with
+  | "+" -> 0 | "-" -> 1 | "*" -> 2 | "<" -> 3 | "<=" -> 4 | ">" -> 5 | ">=" -> 6
+  | "=" -> 7 | "<>" -> 8
+  | _ -> (0 - 1)
+
+exception Bytecode_error of string
+
+let bg_read_loc sc i =
+  match nth_opt sc i with
+  | Some l -> l
+  | None -> raise (Bytecode_error "iç hata: bytecode: yerel indeks kapsam dışı")
+
+let bg_emit_loc c l =
+  match l with
+  | BLSlot k -> (bg_e c (BILocal k); bg_adj c 1)
+  | BLCap k -> (bg_e c (BICap k); bg_adj c 1)
+  | BLDead -> raise (Bytecode_error "iç hata: bytecode: yakalanmamış yerel")
+
+let bg_finish c nparams name =
+  { bc_name = name; bc_nparams = nparams; bc_maxstack = c.cx_maxd + 2; bc_instrs = List.rev c.cx_buf; bc_wrap = None }
+
+let bg_val v =
+  match v with
+  | KVInt n -> BInt n
+  | KVFloat f -> BFloat f
+  | KVBool b -> BBool b
+  | KVStr s -> BStr s
+  | KVChar c -> BChar c
+  | KVUnit -> BUnit
+
+let rec bg_spine e acc = match e with KApp (f, a) -> bg_spine f (a :: acc) | f -> (f, acc)
+
+let bg_simple_opd sc e =
+  match e with
+  | KLocal i ->
+    (match bg_read_loc sc i with BLSlot k -> Some (BOLoc k) | BLCap k -> Some (BOCap k) | BLDead -> None)
+  | KConst v -> Some (BOConst (bg_val v))
+  | KCon0 (cn, t) -> Some (BOConst (BCon (cn, t, None)))
+  | KGlobal g -> Some (BOGlobal g)
+  | _ -> None
+
+let bg_retarget c i t =
+  let ni =
+    match bg_get c i with
+    | BIPTag (a, _) -> BIPTag (a, t)
+    | BIPInt (a, _) -> BIPInt (a, t)
+    | BIPStr (a, _) -> BIPStr (a, t)
+    | BIPChar (a, _) -> BIPChar (a, t)
+    | BIPCharRange (a, b, _) -> BIPCharRange (a, b, t)
+    | BIPBool (a, _) -> BIPBool (a, t)
+    | x -> x
+  in
+  bg_patch c i ni
+
+(* ---------------------------------------------------------------- karar ağacı (Maranget; bkz. src/bytecode.ml)
+   Desen matrisi: sütunlar konumlardır (kök yuva + adım yolu), satırlar (desenler, bağlamalar, kol no). *)
+type bg_step = BgArg | BgNth of int | BgFld of int
+
+let bg_is_wild p = match p with KPWild -> true | _ -> false
+let bg_child o s = (match o with (r, st) -> (r, st @ [s]))
+
+let rec bg_splice l i xs =
+  match l with
+  | [] -> []
+  | y :: r -> if i = 0 then xs @ r else y :: bg_splice r (i - 1) xs
+
+let rec bg_assoc_find k l =
+  match l with
+  | [] -> None
+  | (a, b) :: tl -> if a = k then Some b else bg_assoc_find k tl
+
+let rec bg_head_strip o p bs =
+  match p with
+  | KPVar j -> [(KPWild, (j, o) :: bs)]
+  | KPAs (q, j) -> bg_head_strip o q ((j, o) :: bs)
+  | KPOr (l, r) -> bg_head_strip o l bs @ bg_head_strip o r bs
+  | KPUnit -> [(KPWild, bs)]
+  | _ -> [(p, bs)]
+
+let rec bg_strip_row occs ps bs a =
+  match occs with
+  | o :: os ->
+    (match ps with
+     | p :: pr ->
+       List.concat
+         (List.map
+            (fun x ->
+              match x with
+              | (p2, bs2) ->
+                List.map
+                  (fun y -> match y with (pr2, bs3, a2) -> (p2 :: pr2, bs3, a2))
+                  (bg_strip_row os pr bs2 a))
+            (bg_head_strip o p bs))
+     | [] -> [([], bs, a)])
+  | [] -> [([], bs, a)]
+
+let rec bg_tuple_len rows i =
+  match rows with
+  | [] -> 0 - 1
+  | (ps, _, _) :: tl -> (match List.nth ps i with KPTuple qs -> List.length qs | _ -> bg_tuple_len tl i)
+
+let rec bg_record_fields rows i =
+  match rows with
+  | [] -> []
+  | (ps, _, _) :: tl ->
+    (match List.nth ps i with
+     | KPRecord fs -> List.map fst fs @ bg_record_fields tl i
+     | _ -> bg_record_fields tl i)
+
+let rec bg_struct_col rows i n =
+  if i >= n then 0 - 1
+  else if List.exists (fun r -> match r with (ps, _, _) -> (match List.nth ps i with KPTuple _ -> true | KPRecord _ -> true | _ -> false)) rows
+  then i
+  else bg_struct_col rows (i + 1) n
+
+let rec bg_keep_cols keep l =
+  match keep with
+  | k :: kr ->
+    (match l with
+     | x :: xr -> if k then x :: bg_keep_cols kr xr else bg_keep_cols kr xr
+     | [] -> [])
+  | [] -> []
+
+let rec bg_simplify occs rows =
+  let rows = List.concat (List.map (fun r -> match r with (ps, bs, a) -> bg_strip_row occs ps bs a) rows) in
+  let n = List.length occs in
+  let i = bg_struct_col rows 0 n in
+  if i >= 0 then
+    (let o = List.nth occs i in
+     let tl = bg_tuple_len rows i in
+     if tl >= 0 then
+       bg_simplify
+         (bg_splice occs i (List.init tl (fun k -> bg_child o (BgNth k))))
+         (List.map
+            (fun r ->
+              match r with
+              | (ps, bs, a) ->
+                let nw = (match List.nth ps i with KPTuple qs -> qs | _ -> List.init tl (fun _ -> KPWild)) in
+                (bg_splice ps i nw, bs, a))
+            rows)
+     else
+       let fields = List.fold_left (fun acc f -> bg_insert f acc) [] (bg_record_fields rows i) in
+       bg_simplify
+         (bg_splice occs i (List.map (fun f -> bg_child o (BgFld f)) fields))
+         (List.map
+            (fun r ->
+              match r with
+              | (ps, bs, a) ->
+                let nw =
+                  (match List.nth ps i with
+                   | KPRecord fs ->
+                     List.map (fun f -> match bg_assoc_find f fs with Some q -> q | None -> KPWild) fields
+                   | _ -> List.map (fun _ -> KPWild) fields)
+                in
+                (bg_splice ps i nw, bs, a))
+            rows))
+  else
+    let keep =
+      List.init n (fun i -> List.exists (fun r -> match r with (ps, _, _) -> not (bg_is_wild (List.nth ps i))) rows)
+    in
+    (bg_keep_cols keep occs, List.map (fun r -> match r with (ps, bs, a) -> (bg_keep_cols keep ps, bs, a)) rows)
+
+let bg_count_refutable rows i =
+  List.length (List.filter (fun r -> match r with (ps, _, _) -> not (bg_is_wild (List.nth ps i))) rows)
+
+let bg_pick_col rows =
+  match rows with
+  | [] -> 0 - 1
+  | (ps0, _, _) :: _ ->
+    let rec go i ps best bestn =
+      match ps with
+      | [] -> best
+      | p :: tl ->
+        if bg_is_wild p then go (i + 1) tl best bestn
+        else
+          let k = bg_count_refutable rows i in
+          if k > bestn then go (i + 1) tl i k else go (i + 1) tl best bestn
+    in
+    go 0 ps0 (0 - 1) (0 - 1)
+
+let bg_char_iv p = match p with KPChar x -> Some (x, x) | KPCharRange (x, y) -> Some (x, y) | _ -> None
+
+let bg_same_head p q =
+  match p with
+  | KPCon (_, a, _) -> (match q with KPCon (_, b, _) -> a = b | _ -> false)
+  | KPInt a -> (match q with KPInt b -> a = b | _ -> false)
+  | KPStr a -> (match q with KPStr b -> a = b | _ -> false)
+  | KPBool a -> (match q with KPBool b -> a = b | _ -> false)
+  | KPChar a -> (match q with KPChar b -> a = b | _ -> false)
+  | KPCharRange (a, b) -> (match q with KPCharRange (c, d) -> a = c && b = d | _ -> false)
+  | _ -> false
+
+let bg_clash p q =
+  (not (bg_same_head p q))
+  && (match bg_char_iv p with
+      | Some (a, b) -> (match bg_char_iv q with Some (c, d) -> a <= d && c <= b | None -> false)
+      | None -> false)
+
+let bg_split_seg rows col =
+  let rec go seen rows acc =
+    match rows with
+    | [] -> (List.rev acc, [])
+    | r :: tl ->
+      let h = (match r with (ps, _, _) -> List.nth ps col) in
+      if (not (bg_is_wild h)) && List.exists (bg_clash h) seen then (List.rev acc, rows)
+      else go (if bg_is_wild h then seen else h :: seen) tl (r :: acc)
+  in
+  go [] rows []
+
+let bg_distinct_heads seg col =
+  List.fold_left
+    (fun acc r ->
+      let h = (match r with (ps, _, _) -> List.nth ps col) in
+      if bg_is_wild h || List.exists (bg_same_head h) acc then acc else acc @ [h])
+    [] seg
+
+let bg_spec_rows occs col o seg rest h =
+  match h with
+  | KPCon (_, t, _) ->
+    let has_arg =
+      List.exists
+        (fun r -> match r with (ps, _, _) -> (match List.nth ps col with KPCon (_, t2, Some _) -> t2 = t | _ -> false))
+        seg
+    in
+    let occs2 = bg_splice occs col (if has_arg then [bg_child o BgArg] else []) in
+    let rows2 =
+      List.concat
+        (List.map
+           (fun r ->
+             match r with
+             | (ps, bs, a) ->
+               (match List.nth ps col with
+                | KPCon (_, t2, sub) ->
+                  if t2 = t then
+                    [(bg_splice ps col (match sub with Some s -> [s] | None -> if has_arg then [KPWild] else []), bs, a)]
+                  else []
+                | _ -> [(bg_splice ps col (if has_arg then [KPWild] else []), bs, a)]))
+           seg)
+    in
+    (occs2, rows2)
+  | _ ->
+    let rows2 =
+      List.concat
+        (List.map
+           (fun r ->
+             match r with
+             | (ps, bs, a) ->
+               let p = List.nth ps col in
+               if bg_is_wild p then [(ps, bs, a)]
+               else if bg_same_head p h then [(bg_splice ps col [KPWild], bs, a)]
+               else [])
+           seg)
+      @ rest
+    in
+    (occs, rows2)
+
+let bg_default_rows seg rest col =
+  List.filter (fun r -> match r with (ps, _, _) -> bg_is_wild (List.nth ps col)) seg @ rest
+
+let bg_test_ins h =
+  match h with
+  | KPCon (_, t, _) -> BIPTag (t, 0)
+  | KPInt n -> BIPInt (n, 0)
+  | KPStr s -> BIPStr (s, 0)
+  | KPChar x -> BIPChar (x, 0)
+  | KPCharRange (x, y) -> BIPCharRange (x, y, 0)
+  | KPBool b -> BIPBool (b, 0)
+  | _ -> raise (Bytecode_error "iç hata: bytecode: sınanamayan desen başı")
+
+let bg_push_path c o =
+  match o with
+  | (r, st) ->
+    (bg_e c (BILocal r);
+     bg_adj c 1;
+     List.fold_left
+       (fun g s ->
+         match s with
+         | BgArg -> (bg_e c BIPArg; g)
+         | BgNth i -> (bg_e c (BIPNth i); bg_adj c 1; g + 1)
+         | BgFld i -> (bg_e c (BIPField i); bg_adj c 1; g + 1))
+       1 st)
+
+let rec bg_split_last l =
+  match l with
+  | [x] -> ([], x)
+  | x :: r -> (match bg_split_last r with (a, b) -> (x :: a, b))
+  | [] -> raise (Bytecode_error "iç hata: bytecode: boş yol")
+
+let bg_emit_binds c slot0 bs =
+  let drop g = if g > 0 then (bg_e c (BIDrop g); bg_adj c (0 - g)) else () in
+  let rec go bs =
+    match bs with
+    | [] -> ()
+    | (j, (r, st)) :: tl ->
+      (match st with
+       | [] ->
+         (bg_e c (BILocal r);
+          bg_adj c 1;
+          bg_e c (BIStoreSlot (slot0 + j));
+          bg_adj c (0 - 1);
+          go tl)
+       | _ ->
+         (match bg_split_last st with
+          | (pre, last) ->
+            (match last with
+             | BgArg ->
+               let g = bg_push_path c (r, pre) in
+               (bg_e c (BIPArgStore (slot0 + j));
+                bg_adj c (0 - 1);
+                drop (g - 1);
+                go tl)
+             | _ ->
+               let g = bg_push_path c (r, pre) in
+               let member b =
+                 (match b with
+                  | (_, (r2, st2)) ->
+                    r2 = r
+                    && st2 <> []
+                    && (match bg_split_last st2 with
+                        | (p2, l2) -> p2 = pre && (match l2 with BgArg -> false | _ -> true)))
+               in
+               (List.iter
+                  (fun b ->
+                    match b with
+                    | (j2, (_, st2)) ->
+                      if member b then
+                        (match bg_split_last st2 with
+                         | (_, l2) ->
+                           (match l2 with
+                            | BgNth i -> bg_e c (BIPNthStore (i, slot0 + j2))
+                            | BgFld i -> bg_e c (BIPFieldStore (i, slot0 + j2))
+                            | BgArg -> ()))
+                      else ())
+                  bs;
+                drop g;
+                go (List.filter (fun b -> not (member b)) bs)))))
+  in
+  go (List.rev bs)
+
+type bg_mctx = {
+  mx_c : bg_ctx;
+  mx_sc : bloc list;
+  mx_tail : bool;
+  mx_arms : karm list;
+  mx_scr : int;
+  mx_base : int;
+  mx_slide : int;
+  mx_dry : bool;
+  mx_cnt : int list ref;
+  mx_shared : bool list ref;
+  mx_pend : (int * int) list ref;
+  mx_ends : int list ref;
+  mx_fails : int list ref;
+}
+
+let rec bg_comp c sc tail e =
+  let leaf () = if tail then bg_e c BIRet else () in
+  match e with
+  | KConst v -> (bg_e c (BIConst (bg_val v)); bg_adj c 1; leaf ())
+  | KLocal i -> (bg_emit_loc c (bg_read_loc sc i); leaf ())
+  | KGlobal s -> (bg_e c (BIGlobal s); bg_adj c 1; leaf ())
+  | KCon0 (cn, t) -> (bg_e c (BIConst (BCon (cn, t, None))); bg_adj c 1; leaf ())
+  | KConFn (cn, t) -> (bg_e c (BIConst (BConFn (cn, t))); bg_adj c 1; leaf ())
+  | KConApp (cn, t, a) ->
+    (bg_comp c sc false a;
+     bg_e c (BICon (cn, t));
+     leaf ())
+  | KTuple es ->
+    (List.iter (bg_comp c sc false) es;
+     bg_e c (BITuple (List.length es));
+     bg_adj c (1 - List.length es);
+     leaf ())
+  | KFun _ ->
+    (bg_comp_closure c sc e;
+     leaf ())
+  | KApp (f0, a0) ->
+    let (f, args) = bg_spine e [] in
+    let nargs = List.length args in
+    if nargs >= 2 && nargs <= 4 && (match bg_simple_opd sc f with Some _ -> true | None -> false) then
+      (let o = (match bg_simple_opd sc f with Some o -> o | None -> raise (Bytecode_error "assert")) in
+       List.iter (bg_comp c sc false) args;
+       bg_adj c (1 - nargs);
+       if tail then (bg_e c (BITailCallN (nargs, o)); bg_e c BIRet)
+       else bg_e c (BICallN (nargs, o)))
+    else
+      (match bg_simple_opd sc f0 with
+       | Some o ->
+         (bg_comp c sc false a0;
+          if tail then (bg_e c (BITailCallO o); bg_e c BIRet)
+          else bg_e c (BICallO o))
+       | None ->
+         (bg_comp c sc false f0;
+          bg_comp c sc false a0;
+          if tail then (bg_e c BITailCall; bg_e c BIRet)
+          else (bg_e c BICall; bg_adj c (0 - 1))))
+  | KPrim1 (p, a) ->
+    (bg_comp c sc false a;
+     bg_e c (BIPrim1 p);
+     leaf ())
+  | KPrim2 (p, a, b) ->
+    let op = bg_arith_op p in
+    ((if op >= 0 then
+        (let (oa, ob, nstk) = bg_operands c sc a b in
+         bg_e c (BIArith (op, p, oa, ob));
+         bg_adj c (1 - nstk))
+      else
+        (bg_comp c sc false a;
+         bg_comp c sc false b;
+         bg_e c (BIPrim2 p);
+         bg_adj c (0 - 1)));
+     leaf ())
+  | KLet (a, b) ->
+    (bg_comp c sc false a;
+     let slot = c.cx_d - 1 in
+     bg_comp c (BLSlot slot :: sc) tail b;
+     if not tail then (bg_e c (BISlide 1); bg_adj c (0 - 1)) else ())
+  | KLetRec (rs, b) ->
+    let n = List.length rs in
+    let d0 = c.cx_d in
+    let sc2 = List.fold_left (fun s k -> BLSlot (d0 + k) :: s) sc (List.init n (fun k -> k)) in
+    let specs =
+      List.map
+        (fun r -> match r with
+          | KFun _ -> (let (d, l) = bg_closure_parts sc2 r in (BCode d, l))
+          | _ -> raise (Bytecode_error "iç hata: let rec sağ tarafı fonksiyon değil"))
+        rs
+    in
+    (bg_e c (BIMkRec specs);
+     bg_adj c n;
+     bg_comp c sc2 tail b;
+     if not tail then (bg_e c (BISlide n); bg_adj c (0 - n)) else ())
+  | KIf (cd, t, f) ->
+    let jmp_ctor =
+      (match cd with
+       | KPrim2 (p, a, b) when bg_arith_op p >= 3 ->
+         (let (oa, ob, nstk) = bg_operands c sc a b in
+          bg_adj c (0 - nstk);
+          let op = bg_arith_op p in
+          (fun t -> BIJmpCmp (op, p, oa, ob, t)))
+       | _ ->
+         (bg_comp c sc false cd;
+          bg_adj c (0 - 1);
+          (fun t -> BIJmpNot t)))
+    in
+    let jn = bg_emit c (jmp_ctor 0) in
+    let d0 = c.cx_d in
+    bg_comp c sc tail t;
+    if tail then
+      (bg_patch c jn (jmp_ctor (bg_here c));
+       c.cx_d <- d0;
+       bg_comp c sc tail f)
+    else
+      (let je = bg_emit c (BIJmp 0) in
+       bg_patch c jn (jmp_ctor (bg_here c));
+       c.cx_d <- d0;
+       bg_comp c sc tail f;
+       bg_patch c je (BIJmp (bg_here c)))
+  | KSeq (a, b) ->
+    (bg_comp c sc false a;
+     bg_e c BIPop;
+     bg_adj c (0 - 1);
+     bg_comp c sc tail b)
+  | KRecord (names, es) ->
+    (List.iter (bg_comp c sc false) es;
+     bg_e c (BIRecord names);
+     bg_adj c (1 - List.length es);
+     leaf ())
+  | KField (r, i) ->
+    (bg_comp c sc false r;
+     bg_e c (BIField i);
+     leaf ())
+  | KSetField (r, i, v) ->
+    (bg_comp c sc false r;
+     bg_comp c sc false v;
+     bg_e c (BISetField i);
+     bg_adj c (0 - 1);
+     leaf ())
+  | KWith (r, fs) ->
+    (bg_comp c sc false r;
+     bg_e c BIWithCopy;
+     List.iter
+       (fun (i, x) ->
+         bg_comp c sc false x;
+         bg_e c (BIWithSet i);
+         bg_adj c (0 - 1))
+       fs;
+     leaf ())
+  | KMatch (KTuple es, arms, msg) when bg_multi_ok (List.length es) arms ->
+    bg_comp_multi c sc tail es arms msg
+  | KMatch (s, arms, msg) ->
+    (bg_comp c sc false s;
+     bg_comp_arms c sc tail arms 0 (BIFail msg))
+  | KTry (b, arms) ->
+    let d0 = c.cx_d in
+    let it = bg_emit c (BITry 0) in
+    bg_comp c sc false b;
+    bg_e c BIPopTry;
+    let je =
+      (if tail then (bg_e c BIRet; None)
+       else Some (bg_emit c (BIJmp 0)))
+    in
+    bg_patch c it (BITry (bg_here c));
+    c.cx_d <- d0 + 2;
+    (if c.cx_d > c.cx_maxd then c.cx_maxd <- c.cx_d else ());
+    bg_comp_arms c sc tail arms 1 BIReraise;
+    (match je with Some j -> bg_patch c j (BIJmp (bg_here c)) | None -> ())
+
+and bg_operands c sc a b =
+  let sa = bg_simple_opd sc a in
+  let sb = bg_simple_opd sc b in
+  let oa = (match sa with Some o -> o | None -> (bg_comp c sc false a; BOStk)) in
+  let ob = (match sb with Some o -> o | None -> (bg_comp c sc false b; BOStk)) in
+  (oa, ob, (match sa with None -> 1 | Some _ -> 0) + (match sb with None -> 1 | Some _ -> 0))
+
+and bg_multi_ok n arms =
+  n >= 2 && n <= 4
+  && List.for_all
+       (fun a -> match a.ka_pat with KPTuple ps -> List.length ps = n | KPWild -> true | _ -> false)
+       arms
+
+and bg_arm_scope m k =
+  let nv = (List.nth m.mx_arms k).ka_nvars in
+  List.fold_left (fun s j -> BLSlot (m.mx_scr + j) :: s) m.mx_sc (List.init nv (fun j -> j))
+
+and bg_emit_body m k =
+  let c = m.mx_c in
+  (c.cx_d <- m.mx_base;
+   bg_comp c (bg_arm_scope m k) m.mx_tail (List.nth m.mx_arms k).ka_body;
+   if not m.mx_tail then
+     (bg_e c (BISlide m.mx_slide);
+      let j = bg_emit c (BIJmp 0) in
+      m.mx_ends := j :: (!(m.mx_ends)))
+   else ())
+
+and bg_body_of m k =
+  if m.mx_dry then m.mx_cnt := List.mapi (fun i n -> if i = k then n + 1 else n) (!(m.mx_cnt))
+  else if List.nth (!(m.mx_shared)) k then
+    (let j = bg_emit m.mx_c (BIJmp 0) in
+     m.mx_pend := (j, k) :: (!(m.mx_pend)))
+  else bg_emit_body m k
+
+and bg_leaf m occs rows bs a0 =
+  let c = m.mx_c in
+  (if m.mx_dry then () else bg_emit_binds c m.mx_scr bs);
+  match (List.nth m.mx_arms a0).ka_guard with
+  | None -> bg_body_of m a0
+  | Some g ->
+    (let j =
+       (if m.mx_dry then 0 - 1
+        else
+          (bg_comp c (bg_arm_scope m a0) false g;
+           let j = bg_emit c (BIJmpNot 0) in
+           bg_adj c (0 - 1);
+           j))
+     in
+     bg_body_of m a0;
+     (if m.mx_dry then () else bg_patch c j (BIJmpNot (bg_here c)));
+     bg_cm m occs (List.filter (fun r -> match r with (_, _, a) -> a <> a0) rows))
+
+and bg_cm m occs rows =
+  let c = m.mx_c in
+  c.cx_d <- m.mx_base;
+  match bg_simplify occs rows with
+  | (occs2, rows2) ->
+    (match rows2 with
+     | [] -> (let j = bg_emit c (BIJmp 0) in m.mx_fails := j :: (!(m.mx_fails)))
+     | (ps0, bs0, a0) :: _ ->
+       if List.for_all bg_is_wild ps0 then bg_leaf m occs2 rows2 bs0 a0
+       else bg_node m occs2 rows2 (bg_pick_col rows2))
+
+and bg_node m occs rows col =
+  let c = m.mx_c in
+  let o = List.nth occs col in
+  match bg_split_seg rows col with
+  | (seg, rest) ->
+    let hs = bg_distinct_heads seg col in
+    let g = bg_push_path c o in
+    let specs = List.map (fun h -> bg_spec_rows occs col o seg rest h) hs in
+    let drows = bg_default_rows seg rest col in
+    let drop_stub () = (c.cx_d <- m.mx_base; bg_e c (BIDrop g)) in
+    let tags = List.filter_map (fun h -> match h with KPCon (_, t, _) -> Some t | _ -> None) hs in
+    let use_switch = List.length tags >= 3 && List.for_all (fun t -> t >= 0 && t < 256) tags in
+    if use_switch then
+      (let sw = bg_emit c (BISwitch ([], 0)) in
+       let addrs = ref [] in
+       List.iter
+         (fun s ->
+           match s with
+           | (occs2, rows2) ->
+             (addrs := bg_here c :: (!addrs);
+              drop_stub ();
+              bg_cm m occs2 rows2))
+         specs;
+       let def = bg_here c in
+       drop_stub ();
+       bg_cm m occs drows;
+       let addrs_l = List.rev (!addrs) in
+       let rec build ts ads = (match ts with [] -> [] | t :: tr -> (match ads with a :: ar -> (t, a) :: build tr ar | [] -> [])) in
+       let tbl_l = build tags addrs_l in
+       let maxt = List.fold_left max 0 tags in
+       let tbl = List.init (maxt + 1) (fun t -> match bg_assoc_find t tbl_l with Some a -> a | None -> def) in
+       bg_patch c sw (BISwitch (tbl, def)))
+    else
+      (let rec chain hs specs =
+         (match hs with
+          | [] -> ()
+          | h :: hr ->
+            (match specs with
+             | (occs2, rows2) :: sr ->
+               (let ti = bg_emit c (bg_test_ins h) in
+                drop_stub ();
+                bg_cm m occs2 rows2;
+                bg_retarget c ti (bg_here c);
+                chain hr sr)
+             | [] -> ()))
+       in
+       chain hs specs;
+       drop_stub ();
+       bg_cm m occs drows)
+
+and bg_match_ctx c sc tail arms mscr nvals hidden =
+  let maxnv = List.fold_left (fun mx a -> max mx a.ka_nvars) 0 arms in
+  (if maxnv > 0 then (bg_e c (BIReserve maxnv); bg_adj c maxnv) else ());
+  { mx_c = c; mx_sc = sc; mx_tail = tail; mx_arms = arms; mx_scr = mscr; mx_base = c.cx_d;
+    mx_slide = maxnv + nvals + hidden; mx_dry = false;
+    mx_cnt = ref (List.map (fun _ -> 0) arms); mx_shared = ref (List.map (fun _ -> false) arms);
+    mx_pend = ref []; mx_ends = ref []; mx_fails = ref [] }
+
+and bg_match_run m occs rows fail_ins =
+  let c = m.mx_c in
+  let dry =
+    { mx_c = bg_new_ctx (); mx_sc = m.mx_sc; mx_tail = m.mx_tail; mx_arms = m.mx_arms; mx_scr = m.mx_scr;
+      mx_base = m.mx_base; mx_slide = m.mx_slide; mx_dry = true; mx_cnt = m.mx_cnt; mx_shared = m.mx_shared;
+      mx_pend = ref []; mx_ends = ref []; mx_fails = ref [] }
+  in
+  bg_cm dry occs rows;
+  m.mx_shared := List.map (fun n -> n > 1) (!(m.mx_cnt));
+  bg_cm m occs rows;
+  let lbls = ref [] in
+  let kr = ref 0 in
+  List.iter
+    (fun sh ->
+      let k = !kr in
+      kr := k + 1;
+      if sh then (lbls := (k, bg_here c) :: (!lbls); bg_emit_body m k) else ())
+    (!(m.mx_shared));
+  List.iter
+    (fun x ->
+      match x with
+      | (j, k) -> (match bg_assoc_find k (!lbls) with Some l -> bg_patch c j (BIJmp l) | None -> ()))
+    (!(m.mx_pend));
+  let fail_pc = bg_here c in
+  List.iter (fun j -> bg_patch c j (BIJmp fail_pc)) (!(m.mx_fails));
+  (match fail_ins with
+   | BIReraise -> if m.mx_base > m.mx_scr then bg_e c (BIDrop (m.mx_base - m.mx_scr)) else ()
+   | _ -> ());
+  bg_e c fail_ins;
+  List.iter (fun j -> bg_patch c j (BIJmp (bg_here c))) (!(m.mx_ends))
+
+and bg_comp_multi c sc tail es arms msg =
+  let n = List.length es in
+  List.iter (fun e -> bg_comp c sc false e) es;
+  let d_scr = c.cx_d in
+  let base = d_scr - n in
+  let m = bg_match_ctx c sc tail arms d_scr n 0 in
+  let rows =
+    List.mapi
+      (fun k a ->
+        ((match a.ka_pat with KPTuple ps -> ps | _ -> List.init n (fun _ -> KPWild)), [], k))
+      arms
+  in
+  bg_match_run m (List.init n (fun i -> (base + i, []))) rows (BIFail msg);
+  c.cx_d <- d_scr - n + 1;
+  if c.cx_d > c.cx_maxd then c.cx_maxd <- c.cx_d else ()
+
+and bg_comp_arms c sc tail arms hidden fail =
+  let d_scr = c.cx_d in
+  let m = bg_match_ctx c sc tail arms d_scr 1 hidden in
+  bg_match_run m [(d_scr - 1, [])] (List.mapi (fun k a -> ([a.ka_pat], [], k)) arms) fail;
+  c.cx_d <- d_scr - 1 - hidden + 1;
+  if c.cx_d > c.cx_maxd then c.cx_maxd <- c.cx_d else ()
+
+and bg_closure_parts sc fn =
+  let rec peel k e = match e with KFun b -> if k < 4 then peel (k + 1) b else (k, e) | _ -> (k, e) in
+  let (k, body) = (match fn with KFun b -> peel 1 b | _ -> raise (Bytecode_error "assert")) in
+  let fvs = bg_free_locals body k in
+  let caps = List.map (fun i -> bg_read_loc sc i) fvs in
+  let rec index_of x l j = match l with [] -> None | y :: r -> if x = y then Some j else index_of x r (j + 1) in
+  let rec mapi_outer i l = match l with
+    | [] -> []
+    | _ :: r ->
+      (match index_of i fvs 0 with Some j -> BLCap j | None -> BLDead) :: mapi_outer (i + 1) r
+  in
+  let outer = mapi_outer 0 sc in
+  let params = List.init k (fun j -> BLSlot j) in
+  let inner_sc = rev_append params outer in
+  let c = bg_new_ctx () in
+  c.cx_d <- k;
+  c.cx_maxd <- k;
+  bg_comp c inner_sc true body;
+  let d = bg_finish c k "fun" in
+  if k > 1 then
+    (let m = List.length caps in
+     let mk instrs = { bc_name = "wrap"; bc_nparams = 1; bc_maxstack = 4; bc_instrs = instrs; bc_wrap = None } in
+     let rec chain j =
+       if j = k then mk [BIEnter (BUp (k - 1), k, m)]
+       else mk [BIPap (BCode (chain (j + 1))); BIRet]
+     in
+     ({ d with bc_wrap = Some (BCode (chain 2)) }, caps))
+  else (d, caps)
+
+and bg_comp_closure c sc fn =
+  let (code, caps) = bg_closure_parts sc fn in
+  bg_e c (BIClosure (BCode code, caps));
+  bg_adj c 1
+
+let bg_compile_toplevel e =
+  let c = bg_new_ctx () in
+  c.cx_d <- 0;
+  c.cx_maxd <- 1;
+  bg_comp c [] true e;
+  bg_finish c 1 "top"

@@ -1,0 +1,9 @@
+open String
+let a = length "abc"
+let b = String.sub "abc" 0 1
+module S2 = String
+let c = S2.concat ", " []
+let d = Char.code 'a'
+let e = Sys.args ()
+open List
+let f = map (fun x -> x) [1]

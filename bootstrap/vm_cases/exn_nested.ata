@@ -1,0 +1,16 @@
+exception E1 of int
+exception E2
+let rec loop n = if n = 0 then raise (E1 0) else (try loop (n - 1) with E2 -> 0)
+let () = try ignore (loop 1000) with E1 k -> print_int k; print_newline ()
+let f x = try (if x then raise E2 else 1) with E1 _ -> 2
+let () = try print_int (f true) with E2 -> print_endline "E2 dis"
+let g () = try raise (E1 1) with E1 n -> (try raise (E1 (n + 1)) with E1 m -> m * 10)
+let () = print_int (g ()); print_newline ()
+let h x = try x () with _ -> -1
+let () = print_int (h (fun () -> raise E2) + h (fun () -> 5)); print_newline ()
+let () = print_int (try 1 + (try raise E2 with E2 -> 10) with E1 _ -> 0); print_newline ()
+let reraise () = try raise (E1 7) with E2 -> ()
+let () = try reraise () with E1 n -> print_int n; print_newline ()
+let () = try (try failwith "x" with E1 _ -> ()) with Failure s -> print_endline ("outer " ^ s)
+let () = try (try ignore (1 / 0) with E1 _ -> ()) with Division_by_zero -> print_endline "outer dz"
+let () = reraise ()

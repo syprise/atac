@@ -1,0 +1,44 @@
+module type ORDERED = sig
+  type t
+  val compare : t -> t -> int
+end
+module type SET = sig
+  type elt
+  type t
+  val empty : t
+  val add : elt -> t -> t
+  val to_list : t -> elt list
+end
+module MakeSet (O : ORDERED) : SET with type elt = O.t = struct
+  type elt = O.t
+  type t = elt list
+  let empty = []
+  let rec add x s = match s with
+    | [] -> [x]
+    | y :: r -> let c = O.compare x y in if c = 0 then s else if c < 0 then x :: s else y :: add x r
+  let to_list s = s
+end
+module Wrap (A : ORDERED) (B : ORDERED) = struct
+  let cmp2 (a1, b1) (a2, b2) = let c = A.compare a1 a2 in if c <> 0 then c else B.compare b1 b2
+end
+
+(* satır içi struct argümanı *)
+module IntSet = MakeSet (struct type t = int let compare a b = a - b end)
+(* ters sıralama, imza kısıtlı satır içi argüman *)
+module RevSet = MakeSet ((struct type t = int let compare a b = b - a end : ORDERED with type t = int))
+(* iki argüman: biri struct, biri yol *)
+module IntOrd = struct type t = int let compare a b = a - b end
+module W = Wrap (IntOrd) (struct type t = string let compare = compare end)
+(* functor gövdesinde iç içe satır içi argüman *)
+module Twice (X : ORDERED) = struct
+  module S = MakeSet (struct type t = X.t let compare a b = X.compare b a end)
+end
+module T = Twice (IntOrd)
+
+let _ = List.iter (fun x -> print_int x; print_string " ") (IntSet.to_list (IntSet.add 3 (IntSet.add 1 (IntSet.add 2 IntSet.empty))))
+let _ = print_newline ()
+let _ = List.iter (fun x -> print_int x; print_string " ") (RevSet.to_list (RevSet.add 3 (RevSet.add 1 (RevSet.add 2 RevSet.empty))))
+let _ = print_newline ()
+let _ = print_int (W.cmp2 (1, "b") (1, "a")); print_newline ()
+let _ = List.iter (fun x -> print_int x; print_string " ") (T.S.to_list (T.S.add 3 (T.S.add 1 (T.S.add 2 T.S.empty))))
+let _ = print_newline ()

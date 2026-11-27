@@ -1,0 +1,5 @@
+qğvowelzzz3B
+Uyarı (satır 14, sütun 9): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
+  let m = match a with 'x' -> 1
+          ^
+1150.025

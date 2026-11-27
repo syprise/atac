@@ -1,0 +1,18 @@
+(* mühürlü modülde de yük tipi denetlenir (gerçekleştirme tipine karşı) *)
+module type S = sig
+  type t
+  exception Wrong of t
+  val mk : int -> t
+end
+module Sealed : S = struct
+  type t = int
+  exception Wrong of int
+  let mk n = n
+end
+module Bad = struct
+  type t = int
+  exception Wrong of bool
+  let mk n = n
+end
+let ok = (module Sealed : S)
+let _ = (module Bad : S)

@@ -1,0 +1,7 @@
+(* yerel değişken paket tipli bir değişkeni gölgelerse tip artık bilinmez *)
+module type SHOW = sig type t val v : t val show : t -> string end
+module IntShow = struct type t = int let v = 42 let show = string_of_int end
+let p = (module IntShow : SHOW)
+let f p =
+  let module M = (val p) in
+  M.show M.v

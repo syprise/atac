@@ -1,0 +1,1078 @@
+(* Atac tip denetleyicisi, Atac ile yazılmış (src/types.ml'in karşılığı; bootstrap).
+   Hindley-Milner çıkarımı: seviyeli genelleme, değer kısıtı, kayıtlar, istisnalar, GADT yerel
+   eşitlikleri, tip takma adları, `type a. T` yerel soyut tipler, çok biçimli özyineleme.
+   Önkoşul: lexer.ata, ast.ata, parser.ata (AST); modül öğeleri modules.ata ile açılmış olmalıdır.
+   Başlangıç ortamı types_init.ata (yerleşik imzalar + prelude) ile kurulur. *)
+
+type ty =
+  | TyVar of tv ref
+  | TyGen of int
+  | TyCon of string * ty list
+  | TyArrow of ty * ty
+  | TyTuple of ty list
+and tv =
+  | Unbound of int * int
+  | Link of ty
+
+type scheme = { sn : int; sty : ty }
+
+type ctor_info = { ci_ty_name : string; ci_cn : int; ci_arg : ty option; ci_res : ty; ci_gadt : bool; ci_univ : int list }
+type field_info =
+  { fi_ty_name : string; fi_arity : int; fi_idx : int; fi_mut : bool; fi_ty : ty; fi_res : ty }
+type tycon_info = { tc_arity : int; tc_alias : (string list * texpr) option; tc_ctors : string list }
+
+type st = {
+  mutable next_id : int;
+  mutable level : int;
+  mutable env : (string * scheme) list;
+  mutable ctors : (string * ctor_info) list;
+  mutable tycons : (string * tycon_info) list;
+  mutable fields : (string * field_info) list;
+  mutable records : (string * string list) list;
+}
+
+type item_type =
+  | Values of (string * scheme) list
+  | ExprT of ty
+  | TypeDecl of string
+  | ExnDecl of string
+  | NoPrint
+
+exception Mismatch
+exception Occurs
+exception Type_error of string * int * int
+
+let terr pos msg = let (l, c) = pos in raise (Type_error (msg, l, c))
+let epos x = (x.l, x.c)
+
+(* ---------------------------------------------------------------- yardımcılar *)
+
+let rec assoc_opt k l =
+  match l with [] -> None | (k2, v) :: r -> if k = k2 then Some v else assoc_opt k r
+let rec mem_assoc k l =
+  match l with [] -> false | (k2, _) :: r -> k = k2 || mem_assoc k r
+let rec remove_key k l =
+  match l with [] -> [] | (k2, v) :: r -> if k = k2 then remove_key k r else (k2, v) :: remove_key k r
+let rec iter2 f a b =
+  match (a, b) with
+  | (x :: xs, y :: ys) -> f x y; iter2 f xs ys
+  | _ -> ()
+let rec map2 f a b =
+  match (a, b) with
+  | (x :: xs, y :: ys) -> let z = f x y in z :: map2 f xs ys
+  | _ -> []
+let rec fold2 f acc a b =
+  match (a, b) with
+  | (x :: xs, y :: ys) -> fold2 f (f acc x y) xs ys
+  | _ -> acc
+let rec combine a b =
+  match (a, b) with
+  | (x :: xs, y :: ys) -> (x, y) :: combine xs ys
+  | _ -> []
+let rec take n l = if n <= 0 then [] else (match l with [] -> [] | x :: r -> x :: take (n - 1) r)
+let rec iteri_from i f l = match l with [] -> () | x :: r -> f i x; iteri_from (i + 1) f r
+let iteri f l = iteri_from 0 f l
+let rec all_none l = match l with [] -> true | None :: r -> all_none r | _ :: _ -> false
+let rev_map f l = List.fold_left (fun acc x -> let y = f x in y :: acc) [] l
+let rec count_eq x l = match l with [] -> 0 | y :: r -> if x = y then 1 + count_eq x r else count_eq x r
+let rec str_index s i n c = if i >= n then None else if String.get s i = c then Some i else str_index s (i + 1) n c
+
+let t0 n = TyCon (n, [])
+let t_int = t0 "int"
+let t_float = t0 "float"
+let t_bool = t0 "bool"
+let t_string = t0 "string"
+let t_char = t0 "char"
+let t_unit = t0 "unit"
+let arrow a b = TyArrow (a, b)
+let mono ty = { sn = 0; sty = ty }
+
+let rec repr t =
+  match t with
+  | TyVar r ->
+    (match !r with
+     | Link l -> let res = repr l in r := Link res; res
+     | Unbound _ -> t)
+  | _ -> t
+
+(* ---------------------------------------------------------------- yazdırma *)
+
+type namer = { nm_names : (int * string) list ref; nm_weak : bool }
+
+let new_namer () = { nm_names = ref []; nm_weak = false }
+let new_weak_namer () = { nm_names = ref []; nm_weak = true }
+
+let name_for nm key =
+  match assoc_opt key (!(nm.nm_names)) with
+  | Some s -> s
+  | None ->
+    let n = List.length (!(nm.nm_names)) in
+    let c = Char.chr (Char.code 'a' + (n mod 26)) in
+    let q = if nm.nm_weak && key >= 0 then "'_" else "'" in
+    let s =
+      if n < 26 then q ^ Char.to_string c
+      else q ^ Char.to_string c ^ string_of_int (n / 26)
+    in
+    nm.nm_names := (key, s) :: (!(nm.nm_names));
+    s
+
+let strip_sk n =
+  match str_index n 0 (String.length n) '#' with Some i -> String.sub n 0 i | None -> n
+
+let rec show nm prec t =
+  match repr t with
+  | TyVar r -> (match !r with Unbound (id, _) -> name_for nm id | Link _ -> failwith "show")
+  | TyGen i -> name_for nm (0 - (i + 1))
+  | TyCon (n, []) -> strip_sk n
+  | TyCon ("%app", [f; a]) -> show nm 2 a ^ " " ^ show nm 2 f
+  | TyCon (n, [a]) ->
+    let s = show nm 2 a in
+    s ^ " " ^ n
+  | TyCon (n, args) ->
+    let parts = List.map (show nm 0) args in
+    "(" ^ String.concat ", " parts ^ ") " ^ n
+  | TyArrow (a, b) ->
+    let l = show nm 1 a in
+    let r = show nm 0 b in
+    let s = l ^ " -> " ^ r in
+    if prec > 0 then "(" ^ s ^ ")" else s
+  | TyTuple ts ->
+    let parts = List.map (show nm 2) ts in
+    let s = String.concat " * " parts in
+    if prec > 1 then "(" ^ s ^ ")" else s
+
+let show_type nm t = show nm 0 t
+let show_scheme s = show (new_weak_namer ()) 0 s.sty
+
+(* ---------------------------------------------------------------- durum *)
+
+let create () =
+  let lst = TyCon ("list", [TyGen 0]) in
+  { next_id = 0; level = 0; env = [];
+    ctors = [ ("::", { ci_ty_name = "list"; ci_cn = 1; ci_arg = Some (TyTuple [TyGen 0; lst]);
+                       ci_res = lst; ci_gadt = false; ci_univ = [] });
+              ("[]", { ci_ty_name = "list"; ci_cn = 1; ci_arg = None; ci_res = lst;
+                       ci_gadt = false; ci_univ = [] }) ];
+    tycons = [ ("list", { tc_arity = 1; tc_alias = None; tc_ctors = ["[]"; "::"] });
+               ("exn", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
+               ("ref", { tc_arity = 1; tc_alias = None; tc_ctors = [] });
+               ("char", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
+               ("string", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
+               ("bool", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
+               ("float", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
+               ("int", { tc_arity = 0; tc_alias = None; tc_ctors = [] });
+               ("unit", { tc_arity = 0; tc_alias = None; tc_ctors = [] }) ];
+    fields = []; records = [] }
+
+(* Önceden hesaplanmış (prelude + yerleşikler) durumla başlatır. *)
+let create_from_snapshot tycons ctors fields records env next_id =
+  { next_id = next_id; level = 0; env = env; ctors = ctors; tycons = tycons; fields = fields;
+    records = records }
+
+let fresh st =
+  st.next_id <- st.next_id + 1;
+  TyVar (ref (Unbound (st.next_id, st.level)))
+
+let rec fresh_list st n = if n <= 0 then [] else (let v = fresh st in v :: fresh_list st (n - 1))
+
+let generalize st t =
+  let map = ref [] in
+  let rec walk t =
+    match repr t with
+    | TyVar r ->
+      (match !r with
+       | Unbound (id, lvl) ->
+         if lvl > st.level then
+           (let idx =
+              (match assoc_opt id (!map) with
+               | Some i -> i
+               | None ->
+                 let i = List.length (!map) in
+                 map := (id, i) :: (!map);
+                 i)
+            in
+            TyGen idx)
+         else TyVar r
+       | Link _ -> failwith "generalize")
+    | TyCon (n, args) -> TyCon (n, List.map walk args)
+    | TyArrow (a, b) ->
+      let a2 = walk a in
+      let b2 = walk b in
+      TyArrow (a2, b2)
+    | TyTuple ts -> TyTuple (List.map walk ts)
+    | TyGen _ as g -> g
+  in
+  let ty = walk t in
+  { sn = List.length (!map); sty = ty }
+
+let rec lower_levels st t =
+  match repr t with
+  | TyVar r ->
+    (match !r with
+     | Unbound (id, l) -> if l > st.level then r := Unbound (id, st.level)
+     | Link _ -> ())
+  | TyCon (_, args) -> List.iter (lower_levels st) args
+  | TyArrow (a, b) -> lower_levels st a; lower_levels st b
+  | TyTuple ts -> List.iter (lower_levels st) ts
+  | TyGen _ -> ()
+
+let rec subst vars t =
+  match repr t with
+  | TyGen i -> List.nth vars i
+  | TyCon (n, args) -> TyCon (n, List.map (subst vars) args)
+  | TyArrow (a, b) ->
+    let a2 = subst vars a in
+    let b2 = subst vars b in
+    TyArrow (a2, b2)
+  | TyTuple ts -> TyTuple (List.map (subst vars) ts)
+  | TyVar _ as v -> v
+
+let instantiate st s =
+  if s.sn = 0 then s.sty
+  else (let vars = fresh_list st s.sn in subst vars s.sty)
+
+(* ---------------------------------------------------------------- birleştirme *)
+
+let same_var x y =
+  match (!x, !y) with
+  | (Unbound (i, _), Unbound (j, _)) -> i = j
+  | _ -> false
+
+let rec occurs_adjust v level t =
+  match repr t with
+  | TyVar r ->
+    if same_var r v then raise Occurs
+    else (match !r with
+          | Unbound (id, l) -> if l > level then r := Unbound (id, level)
+          | _ -> ())
+  | TyCon (_, args) -> List.iter (occurs_adjust v level) args
+  | TyArrow (a, b) -> occurs_adjust v level a; occurs_adjust v level b
+  | TyTuple ts -> List.iter (occurs_adjust v level) ts
+  | TyGen _ -> ()
+
+let bind v t =
+  let level = (match !v with Unbound (_, l) -> l | Link _ -> failwith "bind") in
+  occurs_adjust v level t;
+  v := Link t
+
+(* GADT yerel eşitlikleri: soyut (skolem) tip adı -> tip *)
+let eqs : (string * ty) list ref = ref []
+
+let is_sk n = (match str_index n 0 (String.length n) '#' with Some _ -> true | None -> false)
+
+let eqs_empty () = (match !eqs with [] -> true | _ -> false)
+
+let rec norm t =
+  let t = repr t in
+  match t with
+  | TyCon (n, []) ->
+    if eqs_empty () then t
+    else (match assoc_opt n (!eqs) with Some u -> norm u | None -> t)
+  | _ -> t
+
+(* norm t, t'den fiziksel olarak farklı mı döner *)
+let norm_changes t =
+  match t with
+  | TyCon (n, []) -> if eqs_empty () then false else (match assoc_opt n (!eqs) with Some _ -> true | None -> false)
+  | _ -> false
+
+let add_eq n t =
+  let t = norm t in
+  let same = (match t with TyCon (m, []) -> m = n | _ -> false) in
+  if same then ()
+  else begin
+    let rec mentions u =
+      match repr u with
+      | TyCon (m, args) ->
+        ((m = n) && (match args with [] -> true | _ -> false)) || List.exists mentions args
+      | TyArrow (x, y) -> mentions x || mentions y
+      | TyTuple ts -> List.exists mentions ts
+      | _ -> false
+    in
+    if mentions t then raise Mismatch;
+    eqs := (n, t) :: (!eqs)
+  end
+
+(* Varoluşsal tipler: açıldıkları kapsamdan kaçamazlar (src/types.ml ile aynı) *)
+let ex_new : string list ref = ref []
+
+let with_ex f =
+  let saved = !ex_new in
+  ex_new := [];
+  let r = f () in
+  let ids = !ex_new in
+  ex_new := saved;
+  (r, ids)
+
+let rec ex_mentions ids t =
+  match repr t with
+  | TyCon (n, args) -> List.mem n ids || List.exists (ex_mentions ids) args
+  | TyArrow (a, b) -> ex_mentions ids a || ex_mentions ids b
+  | TyTuple ts -> List.exists (ex_mentions ids) ts
+  | _ -> false
+
+let ex_check ids env t pos =
+  if ids <> [] then
+    (let esc id = ex_mentions [id] t || List.exists (fun (_, sc) -> ex_mentions [id] sc.sty) env in
+     if List.exists esc ids then
+       terr pos "Varoluşsal tip (paketin soyut tipi) açıldığı kapsamdan kaçıyor: sonuç tipinde ya da çevredeki bir değişkenin tipinde geçemez")
+
+let rec unify a b =
+  let a = repr a in
+  let b = repr b in
+  match (a, b) with
+  | (TyVar x, TyVar y) when same_var x y -> ()
+  | (TyVar x, _) -> bind x b
+  | (_, TyVar y) -> bind y a
+  | _ ->
+    if norm_changes a || norm_changes b then
+      (let na = norm a in let nb = norm b in unify na nb)
+    else
+      (match (a, b) with
+       | (TyCon (n1, a1), TyCon (n2, a2)) when n1 = n2 && List.length a1 = List.length a2 ->
+         iter2 unify a1 a2
+       | (TyArrow (a1, b1), TyArrow (a2, b2)) -> unify a1 a2; unify b1 b2
+       | (TyTuple x, TyTuple y) when List.length x = List.length y -> iter2 unify x y
+       | _ -> raise Mismatch)
+
+let rec unify_g a b =
+  let a = repr a in
+  let b = repr b in
+  match (a, b) with
+  | (TyVar x, TyVar y) when same_var x y -> ()
+  | (TyVar x, _) -> bind x b
+  | (_, TyVar y) -> bind y a
+  | _ ->
+    if norm_changes a || norm_changes b then
+      (let na = norm a in let nb = norm b in unify_g na nb)
+    else
+      (match (a, b) with
+       | (TyCon (n1, []), TyCon (n2, [])) when n1 = n2 -> ()
+       | (TyCon (n, []), t) when is_sk n -> add_eq n t
+       | (t, TyCon (n, [])) when is_sk n -> add_eq n t
+       | (TyCon (n1, a1), TyCon (n2, a2)) when n1 = n2 && List.length a1 = List.length a2 ->
+         iter2 unify_g a1 a2
+       | (TyArrow (a1, b1), TyArrow (a2, b2)) -> unify_g a1 a2; unify_g b1 b2
+       | (TyTuple x, TyTuple y) when List.length x = List.length y -> iter2 unify_g x y
+       | _ -> raise Mismatch)
+
+let unify_fail pos expected actual occurs =
+  let nm = new_namer () in
+  let a = show_type nm actual in
+  let x = show_type nm expected in
+  let msg =
+    if occurs then
+      "Bu ifade sonsuz (özyinelemeli) bir tip oluşturur: `" ^ a ^ "` ile `" ^ x ^ "` birleştirilemez"
+    else "Bu ifadenin tipi `" ^ a ^ "` ama `" ^ x ^ "` bekleniyordu"
+  in
+  terr pos msg
+
+let unify_at pos expected actual =
+  try unify expected actual
+  with
+  | Occurs -> unify_fail pos expected actual true
+  | Mismatch -> unify_fail pos expected actual false
+
+let unify_pat_at pos expected actual =
+  try unify_g expected actual
+  with
+  | Mismatch | Occurs ->
+    let nm = new_namer () in
+    let a = show_type nm actual in
+    let x = show_type nm expected in
+    terr pos ("Bu desenin tipi `" ^ a ^ "` ama `" ^ x ^ "` bekleniyordu")
+
+(* ---------------------------------------------------------------- tip ifadeleri *)
+
+let rec conv_type st te vars allow_new pos =
+  match te with
+  | TEVar v ->
+    (match assoc_opt v (!vars) with
+     | Some t -> t
+     | None ->
+       if allow_new then
+         (let t = fresh st in
+          vars := (v, t) :: (!vars);
+          t)
+       else terr pos ("'" ^ v ^ " tip değişkeni tanımlı değil"))
+  | TEArrow (a, b) ->
+    let a2 = conv_type st a vars allow_new pos in
+    let b2 = conv_type st b vars allow_new pos in
+    TyArrow (a2, b2)
+  | TETuple ts -> TyTuple (List.map (fun t -> conv_type st t vars allow_new pos) ts)
+  | TEPack _ -> failwith "TEPack elaborasyondan sonra kalmamalı"
+  | TECon (name, args) ->
+    let info =
+      (match assoc_opt name st.tycons with
+       | Some i -> i
+       | None -> terr pos ("`" ^ name ^ "` adlı tip tanımlı değil"))
+    in
+    if List.length args <> info.tc_arity then
+      terr pos
+        ("`" ^ name ^ "` tipi " ^ string_of_int info.tc_arity ^ " tip argümanı alır, "
+         ^ string_of_int (List.length args) ^ " verildi");
+    let targs = List.map (fun a -> conv_type st a vars allow_new pos) args in
+    (match info.tc_alias with
+     | Some (params, body) ->
+       let m = ref [] in
+       iter2 (fun p t -> m := (p, t) :: (!m)) params targs;
+       conv_type st body m false pos
+     | None -> TyCon (name, targs))
+
+(* ---------------------------------------------------------------- desenler *)
+
+let lookup_ctor st c pos =
+  match assoc_opt c st.ctors with
+  | Some i -> i
+  | None -> terr pos ("`" ^ c ^ "` adlı yapıcı tanımlı değil")
+
+let lookup_field st f pos =
+  match assoc_opt f st.fields with
+  | Some i -> i
+  | None -> terr pos ("`" ^ f ^ "` adlı kayıt alanı tanımlı değil")
+
+let record_inst st fs pos =
+  match fs with
+  | [] -> terr pos "boş kayıt"
+  | f0 :: _ ->
+    let i0 = lookup_field st f0 pos in
+    List.iter
+      (fun f ->
+        let i = lookup_field st f pos in
+        if i.fi_ty_name <> i0.fi_ty_name then
+          terr pos ("`" ^ f ^ "` alanı `" ^ i0.fi_ty_name ^ "` tipine ait değil"))
+      fs;
+    let vars = fresh_list st i0.fi_arity in
+    (subst vars i0.fi_res, (fun i -> subst vars i.fi_ty))
+
+let dup_bind_err ctx x = terr ctx ("`" ^ x ^ "` bu desende birden fazla kez bağlanıyor")
+let or_err ctx x = terr ctx ("`" ^ x ^ "` or-desenin her iki tarafında da bağlanmalı")
+
+let rec infer_pat st p expected binds ctx =
+  match p with
+  | PWild -> binds
+  | PVar x ->
+    if mem_assoc x binds then dup_bind_err ctx x;
+    (x, expected) :: binds
+  | PInt _ -> unify_at ctx expected t_int; binds
+  | PStr _ -> unify_at ctx expected t_string; binds
+  | PChar _ -> unify_at ctx expected t_char; binds
+  | PCharRange _ -> unify_at ctx expected t_char; binds
+  | PBool _ -> unify_at ctx expected t_bool; binds
+  | PUnit -> unify_at ctx expected t_unit; binds
+  | PTuple ps ->
+    let vars = List.map (fun _ -> fresh st) ps in
+    unify_at ctx expected (TyTuple vars);
+    fold2 (fun b p v -> infer_pat st p v b ctx) binds ps vars
+  | PRecord (fs, pos) ->
+    let (rty, fty) = record_inst st (List.map fst fs) pos in
+    unify_at pos expected rty;
+    List.fold_left
+      (fun b (f, p) -> infer_pat st p (fty (lookup_field st f pos)) b pos)
+      binds fs
+  | PAs (p, x) ->
+    if mem_assoc x binds then dup_bind_err ctx x;
+    infer_pat st p expected ((x, expected) :: binds) ctx
+  | PAnnot (p, te) ->
+    let t = conv_type st te (ref []) true ctx in
+    unify_at ctx t expected;
+    infer_pat st p expected binds ctx
+  | POr (l, r) ->
+    let b1 = infer_pat st l expected [] ctx in
+    let b2 = infer_pat st r expected [] ctx in
+    List.iter
+      (fun (x, t1) ->
+        match assoc_opt x b2 with
+        | Some t2 -> unify_at ctx t1 t2
+        | None -> or_err ctx x)
+      b1;
+    List.iter (fun (y, _) -> if not (mem_assoc y b1) then or_err ctx y) b2;
+    List.fold_left
+      (fun acc (x, t) ->
+        if mem_assoc x acc then dup_bind_err ctx x;
+        (x, t) :: acc)
+      binds b1
+  | PCon (c, arg, pos) ->
+    let info = lookup_ctor st c pos in
+    let vars0 = fresh_list st info.ci_cn in
+    (* GADT yapıcısında sonuç tipinde geçmeyen (varoluşsal) değişkenler katı tip olur *)
+    let vars =
+      if info.ci_gadt then
+        (let rec gens acc t =
+           match t with
+           | TyGen i -> i :: acc
+           | TyCon (_, l) -> List.fold_left gens acc l
+           | TyTuple l -> List.fold_left gens acc l
+           | TyArrow (a, b) -> gens (gens acc a) b
+           | _ -> acc
+         in
+         let in_res = gens [] info.ci_res in
+         let in_arg = (match info.ci_arg with Some a -> gens [] a | None -> []) in
+         let rec uniq_sorted l =
+           match l with
+           | [] -> []
+           | x :: r -> insert_uniq x (uniq_sorted r)
+         and insert_uniq x l =
+           match l with
+           | [] -> [x]
+           | y :: r -> if x = y then l else if x < y then x :: l else y :: insert_uniq x r
+         in
+         let ex = uniq_sorted (List.filter (fun i -> not (List.mem i in_res)) in_arg) in
+         let sks =
+           List.fold_left
+             (fun acc i ->
+               st.next_id <- st.next_id + 1;
+               let poly = List.mem i info.ci_univ in
+               let id = (if poly then "poli#" else "varoluşsal#") ^ string_of_int st.next_id in
+               st.tycons <- (id, { tc_arity = 0; tc_alias = None; tc_ctors = [] }) :: st.tycons;
+               if not poly then ex_new := id :: (!ex_new);
+               (i, TyCon (id, [])) :: acc)
+             [] ex
+         in
+         let rec repl i l =
+           match l with
+           | [] -> []
+           | v :: r -> (match assoc_opt i sks with Some t -> t | None -> v) :: repl (i + 1) r
+         in
+         repl 0 vars0)
+      else vars0
+    in
+    let res = subst vars info.ci_res in
+    if info.ci_gadt then unify_pat_at pos expected res else unify_at pos expected res;
+    (match (info.ci_arg, arg) with
+     | (None, None) -> binds
+     | (Some a, Some p) -> infer_pat st p (subst vars a) binds pos
+     | (Some _, None) -> terr pos ("`" ^ c ^ "` yapıcısı bir argüman almalı")
+     | (None, Some _) -> terr pos ("`" ^ c ^ "` yapıcısı argüman almaz"))
+
+(* ---------------------------------------------------------------- ifadeler *)
+
+let rec is_value (e : expr) =
+  match e.e with
+  | Int _ | Float _ | Str _ | Char _ | Bool _ | Unit -> true
+  | Var _ | Con _ | Fun _ -> true
+  | Tuple es -> List.for_all is_value es
+  | Annot (x, _) -> is_value x
+  | LocAbs (_, _, x) -> is_value x
+  | App (f, a) -> (match f.e with Con _ -> is_value a | _ -> false)
+  | Match (s, arms) ->
+    (* paketten değer çıkarma: saf izdüşüm *)
+    (match (s.e, arms) with
+     | (Var _, [ { pat = PCon (c, _, _); guard = None; body = b } ]) ->
+       (match b.e with
+        | Var _ -> String.length c > 5 && String.sub c 0 5 = "%Pkg."
+        | _ -> false)
+     | _ -> false)
+  | _ -> false
+
+(* `poli#N` katı tipleri (paketteki çok biçimli `val` değişkenleri) şemanın genel değişkeni olur *)
+let is_poli n = String.length n > 5 && String.sub n 0 5 = "poli#"
+
+let rec has_poli t =
+  match repr t with
+  | TyCon (n, args) -> is_poli n || List.exists has_poli args
+  | TyArrow (a, b) -> has_poli a || has_poli b
+  | TyTuple ts -> List.exists has_poli ts
+  | _ -> false
+
+let poli_scheme t =
+  if not (has_poli t) then mono t
+  else
+    (let ids = ref [] in
+     let rec idx i n l =
+       (match l with
+        | [] -> ids := (!ids) @ [n]; i
+        | x :: r -> if x = n then i else idx (i + 1) n r)
+     in
+     let rec walk t =
+       (match repr t with
+        | TyCon (n, []) ->
+          if is_poli n then TyGen (idx 0 n (!ids)) else TyCon (n, [])
+        | TyCon (n, args) -> TyCon (n, walk_list args)
+        | TyArrow (a, b) ->
+          let a2 = walk a in
+          let b2 = walk b in
+          TyArrow (a2, b2)
+        | TyTuple ts -> TyTuple (walk_list ts)
+        | other -> other)
+     and walk_list l =
+       (match l with
+        | [] -> []
+        | x :: r -> let y = walk x in y :: walk_list r)
+     in
+     let t2 = walk t in
+     { sn = List.length (!ids); sty = t2 })
+
+let push_all env binds = List.fold_left (fun env (x, t) -> (x, poli_scheme t) :: env) env binds
+
+let bind_let st p (e : expr) t1 =
+  match p with
+  | PVar x ->
+    let s =
+      if is_value e then generalize st t1
+      else (lower_levels st t1; mono t1)
+    in
+    [(x, s)]
+  | _ ->
+    let tp = fresh st in
+    let binds = infer_pat st p tp [] (epos e) in
+    unify_at (epos e) tp t1;
+    rev_map (fun (x, t) -> lower_levels st t; (x, mono t)) binds
+
+let with_skolems st names f =
+  let saved = List.map (fun n -> (n, assoc_opt n st.tycons)) names in
+  let sks =
+    List.map
+      (fun n ->
+        st.next_id <- st.next_id + 1;
+        let id = n ^ "#" ^ string_of_int st.next_id in
+        st.tycons <- (id, { tc_arity = 0; tc_alias = None; tc_ctors = [] }) :: st.tycons;
+        st.tycons <-
+          (n, { tc_arity = 0; tc_alias = Some ([], TECon (id, [])); tc_ctors = [] }) :: st.tycons;
+        id)
+      names
+  in
+  let restore () =
+    List.iter
+      (fun (n, o) ->
+        match o with
+        | Some i -> st.tycons <- (n, i) :: remove_key n st.tycons
+        | None -> st.tycons <- remove_key n st.tycons)
+      saved
+  in
+  let r = (try f sks with ex -> restore (); raise ex) in
+  restore ();
+  r
+
+let gen_skolems sks t =
+  let idx n =
+    let rec go i l = (match l with [] -> None | x :: r -> if x = n then Some i else go (i + 1) r) in
+    go 0 sks
+  in
+  let rec walk t =
+    match repr t with
+    | TyCon (n, []) as c -> (match idx n with Some i -> TyGen i | None -> c)
+    | TyCon (n, args) -> TyCon (n, List.map walk args)
+    | TyArrow (a, b) -> let a2 = walk a in let b2 = walk b in TyArrow (a2, b2)
+    | TyTuple ts -> TyTuple (List.map walk ts)
+    | other -> other
+  in
+  walk t
+
+let locabs_scheme st names te pos =
+  with_skolems st names (fun sks ->
+      let t = conv_type st te (ref []) true pos in
+      { sn = List.length sks; sty = gen_skolems sks t })
+
+let rec infer st env (e : expr) : ty =
+  match e.e with
+  | Int _ -> t_int
+  | Float _ -> t_float
+  | Str _ -> t_string
+  | Char _ -> t_char
+  | Bool _ -> t_bool
+  | Unit -> t_unit
+  | Var x ->
+    (match assoc_opt x env with
+     | Some s -> instantiate st s
+     | None -> terr (epos e) ("`" ^ x ^ "` değişkeni tanımlı değil"))
+  | Con c ->
+    let info = lookup_ctor st c (epos e) in
+    let vars = fresh_list st info.ci_cn in
+    let res = subst vars info.ci_res in
+    (match info.ci_arg with
+     | Some a -> arrow (subst vars a) res
+     | None -> res)
+  | Tuple es -> TyTuple (List.map (infer st env) es)
+  | App (f, a) ->
+    let tf = repr (infer st env f) in
+    (match tf with
+     | TyArrow (p, r) ->
+       let ta = infer st env a in
+       unify_at (epos a) p ta;
+       r
+     | TyVar _ ->
+       let ta = infer st env a in
+       let tr = fresh st in
+       unify_at (epos f) tf (arrow ta tr);
+       tr
+     | other ->
+       terr (epos f)
+         ("Bu ifade bir fonksiyon değil, tipi `" ^ show_type (new_namer ()) other
+          ^ "`; ama argümana uygulanıyor"))
+  | Fun (p, body) ->
+    let tp = fresh st in
+    let (binds, ids) = with_ex (fun () -> infer_pat st p tp [] (epos e)) in
+    let tb = infer st (push_all env (List.rev binds)) body in
+    ex_check ids env tb (epos e);
+    arrow tp tb
+  | Let (p, e1, e2) ->
+    st.level <- st.level + 1;
+    let t1 = infer st env e1 in
+    st.level <- st.level - 1;
+    let (schemes, ids) = with_ex (fun () -> bind_let st p e1 t1) in
+    let env2 = List.fold_left (fun env (x, s) -> (x, s) :: env) env schemes in
+    let r = infer st env2 e2 in
+    ex_check ids env r (epos e2);
+    r
+  | LetRec (binds, body) ->
+    let schemes = rec_group st env binds in
+    let env2 = List.fold_left (fun env (x, s) -> (x, s) :: env) env schemes in
+    infer st env2 body
+  | If (c, t, f) ->
+    let tc = infer st env c in
+    unify_at (epos c) t_bool tc;
+    let tt = infer st env t in
+    let tf = infer st env f in
+    unify_at (epos f) tt tf;
+    tt
+  | Match (scrut, arms) ->
+    let ts = infer st env scrut in
+    let tr = fresh st in
+    List.iter
+      (fun (arm : arm) ->
+        let saved = !eqs in
+        let (binds, ids) = with_ex (fun () -> infer_pat st arm.pat ts [] (epos scrut)) in
+        let env2 = push_all env (List.rev binds) in
+        (match arm.guard with
+         | Some g ->
+           let tg = infer st env2 g in
+           unify_at (epos g) t_bool tg
+         | None -> ());
+        let tb = infer st env2 arm.body in
+        unify_at (epos arm.body) tr tb;
+        ex_check ids env tr (epos arm.body);
+        eqs := saved)
+      arms;
+    tr
+  | Seq (a, b) ->
+    ignore (infer st env a);
+    infer st env b
+  | LetOpen (_, x) -> infer st env x
+  | Pack _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | LetModVal _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | LetModAlias _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | ERecord fs ->
+    let names = List.map fst fs in
+    let (rty, fty) = record_inst st names (epos e) in
+    let i0 = lookup_field st (List.hd names) (epos e) in
+    let decl = (match assoc_opt i0.fi_ty_name st.records with Some d -> d | None -> failwith "Not_found") in
+    List.iter
+      (fun f ->
+        if count_eq f names > 1 then
+          terr (epos e) ("`" ^ f ^ "` alanı birden fazla kez veriliyor");
+        if not (List.mem f names) then
+          terr (epos e) ("`" ^ f ^ "` alanı eksik"))
+      decl;
+    List.iter
+      (fun (f, x) ->
+        let t = infer st env x in
+        unify_at (epos x) (fty (lookup_field st f (epos x))) t)
+      fs;
+    rty
+  | EField (r, f) ->
+    let tr = infer st env r in
+    let (rty, fty) = record_inst st [f] (epos e) in
+    unify_at (epos r) rty tr;
+    fty (lookup_field st f (epos e))
+  | EWith (r, fs) ->
+    let tr = infer st env r in
+    let (rty, fty) = record_inst st (List.map fst fs) (epos e) in
+    unify_at (epos r) rty tr;
+    List.iter
+      (fun (f, x) ->
+        let t = infer st env x in
+        unify_at (epos x) (fty (lookup_field st f (epos x))) t)
+      fs;
+    tr
+  | ESetField (r, f, x) ->
+    let tr = infer st env r in
+    let (rty, fty) = record_inst st [f] (epos e) in
+    unify_at (epos r) rty tr;
+    let i = lookup_field st f (epos e) in
+    if not i.fi_mut then terr (epos e) ("`" ^ f ^ "` alanı `mutable` değil");
+    let t = infer st env x in
+    unify_at (epos x) (fty i) t;
+    t_unit
+  | Try (body, arms) ->
+    let tr = infer st env body in
+    List.iter
+      (fun (arm : arm) ->
+        let binds = infer_pat st arm.pat (TyCon ("exn", [])) [] (epos e) in
+        let env2 = push_all env (List.rev binds) in
+        (match arm.guard with
+         | Some g -> unify_at (epos g) t_bool (infer st env2 g)
+         | None -> ());
+        let tb = infer st env2 arm.body in
+        unify_at (epos arm.body) tr tb)
+      arms;
+    tr
+  | LocAbs (names, te, body) ->
+    let sc = locabs_scheme st names te (epos e) in
+    with_skolems st names (fun sks ->
+        ignore sks;
+        let t = conv_type st te (ref []) true (epos e) in
+        check st env body t);
+    instantiate st sc
+  | Annot (x, te) ->
+    let t = infer st env x in
+    let ta = conv_type st te (ref []) true (epos e) in
+    unify_at (epos x) ta t;
+    ta
+
+and check st env (e : expr) (expected : ty) : unit =
+  let fallback () = unify_at (epos e) expected (infer st env e) in
+  match e.e with
+  | Fun (p, body) ->
+    (match repr expected with
+     | TyArrow (pt, rt) ->
+       let (binds, ids) = with_ex (fun () -> infer_pat st p pt [] (epos e)) in
+       check st (push_all env (List.rev binds)) body rt;
+       ex_check ids env rt (epos e)
+     | _ -> fallback ())
+  | Match (scrut, arms) ->
+    let ts = infer st env scrut in
+    List.iter
+      (fun (arm : arm) ->
+        let saved = !eqs in
+        let (binds, ids) = with_ex (fun () -> infer_pat st arm.pat ts [] (epos scrut)) in
+        let env2 = push_all env (List.rev binds) in
+        (match arm.guard with
+         | Some g -> unify_at (epos g) t_bool (infer st env2 g)
+         | None -> ());
+        check st env2 arm.body expected;
+        ex_check ids env expected (epos arm.body);
+        eqs := saved)
+      arms
+  | Let (p, e1, e2) ->
+    st.level <- st.level + 1;
+    let t1 = infer st env e1 in
+    st.level <- st.level - 1;
+    let (schemes, ids) = with_ex (fun () -> bind_let st p e1 t1) in
+    let env2 = List.fold_left (fun env (x, s) -> (x, s) :: env) env schemes in
+    check st env2 e2 expected;
+    ex_check ids env expected (epos e2)
+  | If (c, t, f) ->
+    unify_at (epos c) t_bool (infer st env c);
+    check st env t expected;
+    check st env f expected
+  | Seq (a, b) ->
+    ignore (infer st env a);
+    check st env b expected
+  | LetOpen (_, x) -> check st env x expected
+  | Pack _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | LetModVal _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | LetModAlias _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | _ -> fallback ()
+
+and rec_group st env binds =
+  st.level <- st.level + 1;
+  let vars = List.map (fun _ -> fresh st) binds in
+  let annotated =
+    List.map
+      (fun (_, (e : expr)) ->
+        match e.e with
+        | LocAbs (names, te, _) -> Some (locabs_scheme st names te (epos e))
+        | _ -> None)
+      binds
+  in
+  let env2 =
+    fold2
+      (fun env (x, v) a ->
+        match a with Some sc -> (x, sc) :: env | None -> (x, mono v) :: env)
+      env (combine (List.map fst binds) vars) annotated
+  in
+  iter2
+    (fun ((_, e), v) a ->
+      let t = infer st env2 e in
+      if all_none [a] then unify_at (epos e) v t)
+    (combine binds vars) annotated;
+  st.level <- st.level - 1;
+  let all_values = List.for_all (fun (_, e) -> is_value e) binds in
+  map2
+    (fun ((x, _), v) a ->
+      match a with
+      | Some sc -> (x, sc)
+      | None ->
+        let s =
+          if all_values then generalize st v
+          else (lower_levels st v; mono v)
+        in
+        (x, s))
+    (combine binds vars) annotated
+
+(* ---------------------------------------------------------------- üst düzey *)
+
+let rec collect_vars vars cnt te =
+  match te with
+  | TEVar v ->
+    (match assoc_opt v (!vars) with
+     | Some _ -> ()
+     | None -> vars := (v, TyGen (!cnt)) :: (!vars); cnt := !cnt + 1)
+  | TEArrow (a, b) -> collect_vars vars cnt a; collect_vars vars cnt b
+  | TETuple ts -> List.iter (collect_vars vars cnt) ts
+  | TECon (_, args) -> List.iter (collect_vars vars cnt) args
+  | TEPack _ -> ()
+
+let rec gens_from i n = if i >= n then [] else TyGen i :: gens_from (i + 1) n
+
+let declare_type st (d : type_decl) =
+  let tpos = (d.tl, d.tc) in
+  let stub = d.tl < 0 in
+  let n = List.length d.params in
+  iteri
+    (fun i p ->
+      if List.mem p (take i d.params) then
+        terr tpos ("'" ^ p ^ " tip parametresi tekrarlanıyor"))
+    d.params;
+  let param_vars () =
+    let vars = ref [] in
+    iteri (fun i p -> vars := (p, TyGen i) :: (!vars)) d.params;
+    vars
+  in
+  (match d.tbody with
+   | Record fs ->
+     st.tycons <- (d.tname, { tc_arity = n; tc_alias = None; tc_ctors = [] }) :: st.tycons;
+     let vars = param_vars () in
+     let res = TyCon (d.tname, gens_from 0 n) in
+     st.records <- (d.tname, List.map (fun (f, _, _) -> f) fs) :: st.records;
+     iteri
+       (fun idx (f, mut, te) ->
+         let t = conv_type st te vars false tpos in
+         st.fields <-
+           (f, { fi_ty_name = d.tname; fi_arity = n; fi_idx = idx; fi_mut = mut; fi_ty = t;
+                 fi_res = res }) :: st.fields)
+       fs
+   | Alias te ->
+     st.tycons <- (d.tname, { tc_arity = n; tc_alias = Some (d.params, te); tc_ctors = [] }) :: st.tycons
+   | GVariant cs ->
+     st.tycons <-
+       (d.tname, { tc_arity = n; tc_alias = None; tc_ctors = List.map (fun (c, _, _) -> c) cs })
+       :: st.tycons;
+     List.iter
+       (fun (c, arg, res_te) ->
+         let vars = ref [] in
+         let cnt = ref 0 in
+         collect_vars vars cnt res_te;
+         (match arg with Some a -> collect_vars vars cnt a | None -> ());
+         let rec ins_sorted x l =
+           (match l with
+            | [] -> [x]
+            | y :: r -> if x < y then x :: l else y :: ins_sorted x r)
+         in
+         let univ =
+           List.fold_left
+             (fun acc (v, t) ->
+               (match t with
+                | TyGen i -> if String.length v > 2 && String.sub v 0 2 = "p%" then ins_sorted i acc else acc
+                | _ -> acc))
+             [] (!vars)
+         in
+         let res = conv_type st res_te vars false tpos in
+         (match res with
+          | TyCon (nm, args) when nm = d.tname && List.length args = n -> ()
+          | _ ->
+            terr tpos ("`" ^ c ^ "` yapıcısının sonuç tipi `" ^ d.tname ^ "` olmalı"));
+         let a =
+           (match arg with
+            | Some te -> Some (conv_type st te vars false tpos)
+            | None -> None)
+         in
+         st.ctors <-
+           (c, { ci_ty_name = d.tname; ci_cn = !cnt; ci_arg = a; ci_res = res; ci_gadt = true; ci_univ = univ })
+           :: st.ctors)
+       cs
+   | Variant cs ->
+     st.tycons <-
+       (d.tname, { tc_arity = n; tc_alias = None; tc_ctors = List.map fst cs }) :: st.tycons;
+     let vars = param_vars () in
+     let res = TyCon (d.tname, gens_from 0 n) in
+     List.iter
+       (fun (c, arg) ->
+         let a =
+           (match arg with
+            | Some te -> Some (conv_type st te vars false tpos)
+            | None -> None)
+         in
+         st.ctors <-
+           (c, { ci_ty_name = d.tname; ci_cn = n; ci_arg = a; ci_res = res; ci_gadt = false; ci_univ = [] })
+           :: st.ctors)
+       cs);
+  TypeDecl (if stub then d.tname ^ "%stub" else d.tname)
+
+let check_item st (item : item) =
+  let level = st.level in
+  try
+    (match item with
+     | IExpr e ->
+       st.level <- st.level + 1;
+       let t = infer st st.env e in
+       st.level <- st.level - 1;
+       ExprT t
+     | ILet (p, e) ->
+       st.level <- st.level + 1;
+       let t1 = infer st st.env e in
+       st.level <- st.level - 1;
+       let schemes = bind_let st p e t1 in
+       List.iter (fun (x, s) -> st.env <- (x, s) :: st.env) schemes;
+       Values schemes
+     | ILetRec binds ->
+       let schemes = rec_group st st.env binds in
+       List.iter (fun (x, s) -> st.env <- (x, s) :: st.env) schemes;
+       Values schemes
+     | IType d -> declare_type st d
+     | ICoerce (nw, old, te_c, te_a, pos) ->
+       let s =
+         (match assoc_opt old st.env with
+          | Some s -> s
+          | None -> terr pos ("iç hata: `" ^ old ^ "` bulunamadı"))
+       in
+       let tyvars te =
+         let acc = ref [] in
+         let rec go te =
+           (match te with
+            | TEVar v -> if not (List.mem v (!acc)) then acc := v :: (!acc)
+            | TEArrow (a, b) -> go a; go b
+            | TETuple ts -> List.iter go ts
+            | TECon (_, args) -> List.iter go args
+            | TEPack _ -> ())
+         in
+         go te;
+         List.rev (!acc)
+       in
+       st.level <- st.level + 1;
+       let t_old = instantiate st s in
+       let vars = ref [] in
+       List.iter
+         (fun v ->
+           st.next_id <- st.next_id + 1;
+           vars := (v, TyCon ("'" ^ v, [])) :: (!vars))
+         (tyvars te_c);
+       let t_c = conv_type st te_c vars false pos in
+       unify_at pos t_c t_old;
+       st.level <- st.level - 1;
+       (match nw with
+        | None -> NoPrint
+        | Some nw ->
+          let names = tyvars te_a in
+          let vars2 = ref [] in
+          iteri (fun i v -> vars2 := (v, TyGen i) :: (!vars2)) names;
+          let t_a = conv_type st te_a vars2 false pos in
+          let sc = { sn = List.length names; sty = t_a } in
+          st.env <- (nw, sc) :: st.env;
+          Values [ (nw, sc) ])
+     | IException (c, arg, pos) ->
+       let a =
+         (match arg with
+          | Some te -> Some (conv_type st te (ref []) false pos)
+          | None -> None)
+       in
+       st.ctors <-
+         (c, { ci_ty_name = "exn"; ci_cn = 0; ci_arg = a; ci_res = TyCon ("exn", []);
+               ci_gadt = false; ci_univ = [] }) :: st.ctors;
+       ExnDecl c
+     | _ -> failwith "iç hata: modül öğesi açılmamış")
+  with ex ->
+    st.level <- level;
+    eqs := [];
+    raise ex

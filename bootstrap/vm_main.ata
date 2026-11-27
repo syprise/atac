@@ -1,0 +1,512 @@
+(* Bayt kodu VM surucusu: `atac birlesik.ata dokum.txt [kaynak.ata [program argumanlari]]`.
+   dokum.txt: `atac --bcdump F` ciktisi (prelude ogeleri, `;target`, hedef ogeleri). Ogeleri sirayla calistirir ve
+   OCaml main.exe FILE gibi basar. Hata iletileri OCaml tarafinda stderr a gider; burada stderr ilkeli olmadigi icin
+   stdout a yazilir (2>&1 karsilastirmasi icin ayni). kaynak.ata verilirse hata iletisinde kaynak satiri da basilir. *)
+
+type sx = SAtom of string | SStr of string | SList of sx list
+
+exception VmFormat of string
+
+let vm_fmt_err what = raise (VmFormat ("döküm biçimi hatası: " ^ what))
+
+(* ---------------------------------------------------------------- s-ifade okuyucu *)
+
+let vm_is_ws c = c = ' ' || c = '\n' || c = '\t' || c = '\r'
+
+let rec vm_skip_ws cs =
+  match cs with
+  | c :: r -> if vm_is_ws c then vm_skip_ws r else cs
+  | [] -> []
+
+let vm_atom_char c = not (vm_is_ws c) && c <> '(' && c <> ')' && c <> '"'
+
+let vm_unescape c =
+  if c = 'n' then '\n' else if c = 't' then '\t' else if c = 'r' then '\r' else c
+
+let rec vm_sx_parse cs =
+  match vm_skip_ws cs with
+  | '(' :: r -> vm_sx_list r []
+  | '"' :: r -> vm_sx_str r []
+  | [] -> vm_fmt_err "beklenmeyen son"
+  | cs2 -> vm_sx_atom cs2 []
+
+and vm_sx_list cs acc =
+  match vm_skip_ws cs with
+  | ')' :: r -> (SList (vm_rev acc), r)
+  | [] -> vm_fmt_err "kapanmamış parantez"
+  | cs2 -> let (x, r) = vm_sx_parse cs2 in vm_sx_list r (x :: acc)
+
+and vm_sx_str cs acc =
+  match cs with
+  | '"' :: r -> (SStr (String.of_list (vm_rev acc)), r)
+  | '\\' :: c :: r -> vm_sx_str r (vm_unescape c :: acc)
+  | c :: r -> vm_sx_str r (c :: acc)
+  | [] -> vm_fmt_err "kapanmamış dize"
+
+and vm_sx_atom cs acc =
+  match cs with
+  | c :: r -> if vm_atom_char c then vm_sx_atom r (c :: acc) else (SAtom (String.of_list (vm_rev acc)), cs)
+  | [] -> (SAtom (String.of_list (vm_rev acc)), cs)
+
+(* ---------------------------------------------------------------- sx -> bcode tipleri *)
+
+let vm_int_of sx = match sx with SAtom s -> int_of_string s | _ -> vm_fmt_err "tamsayı bekleniyordu"
+let vm_str_of sx = match sx with SStr s -> s | _ -> vm_fmt_err "dize bekleniyordu"
+
+let rec vm_bvalue sx =
+  match sx with
+  | SAtom "unit" -> BUnit
+  | SList [SAtom "int"; n] -> BInt (vm_int_of n)
+  | SList [SAtom "float"; SAtom f] -> BFloat (float_of_string f)
+  | SList [SAtom "str"; SStr s] -> BStr s
+  | SList [SAtom "char"; n] -> BChar (vm_int_of n)
+  | SList [SAtom "bool"; SAtom b] -> BBool (b = "true")
+  | SList (SAtom "tuple" :: vs) -> BTuple (vm_map vm_bvalue vs)
+  | SList [SAtom "con"; SStr c; t; v] ->
+    BCon (c, vm_int_of t, (match v with SAtom "-" -> None | _ -> Some (vm_bvalue v)))
+  | SList [SAtom "confn"; SStr c; t] -> BConFn (c, vm_int_of t)
+  | SList [SAtom "prim"; SStr p] -> BPrim p
+  | _ -> vm_fmt_err "değer"
+
+let vm_bloc sx =
+  match sx with
+  | SList [SAtom "s"; n] -> BLSlot (vm_int_of n)
+  | SList [SAtom "c"; n] -> BLCap (vm_int_of n)
+  | SAtom "dead" -> BLDead
+  | _ -> vm_fmt_err "loc"
+
+let vm_blocs sx = match sx with SList l -> vm_map vm_bloc l | _ -> vm_fmt_err "loc listesi"
+
+let vm_bopd sx =
+  match sx with
+  | SAtom "stk" -> BOStk
+  | SList [SAtom "l"; n] -> BOLoc (vm_int_of n)
+  | SList [SAtom "c"; n] -> BOCap (vm_int_of n)
+  | SList [SAtom "k"; v] -> BOConst (vm_bvalue v)
+  | SList [SAtom "g"; n] -> BOGlobal (vm_int_of n)
+  | _ -> vm_fmt_err "operand"
+
+let rec vm_bcode sx =
+  match sx with
+  | SList [SAtom "code"; SStr name; np; ms; SList instrs; wrap] ->
+    { bc_name = name; bc_nparams = vm_int_of np; bc_maxstack = vm_int_of ms;
+      bc_instrs = vm_map vm_binstr instrs;
+      bc_wrap = (match wrap with SAtom "-" -> None | w -> Some (vm_bref w)) }
+  | _ -> vm_fmt_err "kod"
+
+and vm_bref sx =
+  match sx with
+  | SList [SAtom "up"; n] -> BUp (vm_int_of n)
+  | _ -> BCode (vm_bcode sx)
+
+and vm_binstr sx =
+  match sx with
+  | SAtom "pop" -> BIPop
+  | SAtom "call" -> BICall
+  | SAtom "tailcall" -> BITailCall
+  | SAtom "ret" -> BIRet
+  | SAtom "withcopy" -> BIWithCopy
+  | SAtom "match" -> BIMatch
+  | SAtom "dup" -> BIDup
+  | SAtom "parg" -> BIPArg
+  | SAtom "poptry" -> BIPopTry
+  | SAtom "reraise" -> BIReraise
+  | SList [SAtom "const"; v] -> BIConst (vm_bvalue v)
+  | SList [SAtom "local"; n] -> BILocal (vm_int_of n)
+  | SList [SAtom "cap"; n] -> BICap (vm_int_of n)
+  | SList [SAtom "global"; n] -> BIGlobal (vm_int_of n)
+  | SList [SAtom "slide"; n] -> BISlide (vm_int_of n)
+  | SList [SAtom "drop"; n] -> BIDrop (vm_int_of n)
+  | SList [SAtom "con"; SStr c; t] -> BICon (c, vm_int_of t)
+  | SList [SAtom "tuple"; n] -> BITuple (vm_int_of n)
+  | SList [SAtom "closure"; c; l] -> BIClosure (vm_bref c, vm_blocs l)
+  | SList [SAtom "mkrec"; SList specs] ->
+    BIMkRec (vm_map (fun s -> match s with SList [c; l] -> (vm_bref c, vm_blocs l) | _ -> vm_fmt_err "mkrec") specs)
+  | SList [SAtom "prim1"; SStr p] -> BIPrim1 p
+  | SList [SAtom "prim2"; SStr p] -> BIPrim2 p
+  | SList [SAtom "arith"; k; SStr p; a; b] -> BIArith (vm_int_of k, p, vm_bopd a, vm_bopd b)
+  | SList [SAtom "jmpcmp"; k; SStr p; a; b; t] -> BIJmpCmp (vm_int_of k, p, vm_bopd a, vm_bopd b, vm_int_of t)
+  | SList [SAtom "pap"; c] -> BIPap (vm_bref c)
+  | SList [SAtom "enter"; c; n; m] -> BIEnter (vm_bref c, vm_int_of n, vm_int_of m)
+  | SList [SAtom "calln"; n; o] -> BICallN (vm_int_of n, vm_bopd o)
+  | SList [SAtom "tailcalln"; n; o] -> BITailCallN (vm_int_of n, vm_bopd o)
+  | SList [SAtom "callo"; o] -> BICallO (vm_bopd o)
+  | SList [SAtom "tailcallo"; o] -> BITailCallO (vm_bopd o)
+  | SList [SAtom "jmp"; t] -> BIJmp (vm_int_of t)
+  | SList [SAtom "jmpnot"; t] -> BIJmpNot (vm_int_of t)
+  | SList [SAtom "record"; SList fs] -> BIRecord (vm_map vm_str_of fs)
+  | SList [SAtom "field"; n] -> BIField (vm_int_of n)
+  | SList [SAtom "setfield"; n] -> BISetField (vm_int_of n)
+  | SList [SAtom "withset"; n] -> BIWithSet (vm_int_of n)
+  | SList [SAtom "switch"; SList ts; d] -> BISwitch (vm_map vm_int_of ts, vm_int_of d)
+  | SList [SAtom "reserve"; n] -> BIReserve (vm_int_of n)
+  | SList [SAtom "storeslot"; n] -> BIStoreSlot (vm_int_of n)
+  | SList [SAtom "ptag"; a; b] -> BIPTag (vm_int_of a, vm_int_of b)
+  | SList [SAtom "pargstore"; n] -> BIPArgStore (vm_int_of n)
+  | SList [SAtom "pnthstore"; a; b] -> BIPNthStore (vm_int_of a, vm_int_of b)
+  | SList [SAtom "pfieldstore"; a; b] -> BIPFieldStore (vm_int_of a, vm_int_of b)
+  | SList [SAtom "pnth"; n] -> BIPNth (vm_int_of n)
+  | SList [SAtom "pfield"; n] -> BIPField (vm_int_of n)
+  | SList [SAtom "pint"; n; t] -> BIPInt (vm_int_of n, vm_int_of t)
+  | SList [SAtom "pstr"; SStr s; t] -> BIPStr (s, vm_int_of t)
+  | SList [SAtom "pchar"; n; t] -> BIPChar (vm_int_of n, vm_int_of t)
+  | SList [SAtom "pcharrange"; a; b; t] -> BIPCharRange (vm_int_of a, vm_int_of b, vm_int_of t)
+  | SList [SAtom "pbool"; SAtom b; t] -> BIPBool (b = "true", vm_int_of t)
+  | SList [SAtom "fail"; SStr m] -> BIFail m
+  | SList [SAtom "try"; t] -> BITry (vm_int_of t)
+  | _ -> vm_fmt_err "komut"
+
+(* ---------------------------------------------------------------- ogeler *)
+
+type mpat =
+  | MPWild
+  | MPVar of int
+  | MPInt of int
+  | MPStr of string
+  | MPChar of int
+  | MPRange of int * int
+  | MPBool of bool
+  | MPUnit
+  | MPTuple of mpat list
+  | MPCon of string * int * mpat option
+  | MPOr of mpat * mpat
+  | MPAs of mpat * int
+  | MPRecord of (int * mpat) list
+
+type mitem =
+  | MIExpr of bcode
+  | MILet of bcode * mpat * int * (string * int) list
+  | MILetRec of (string * int * bcode) list
+  | MIType of string
+  | MIException of string
+
+let rec vm_mpat sx =
+  match sx with
+  | SAtom "pwild" -> MPWild
+  | SAtom "punit" -> MPUnit
+  | SList [SAtom "pvar"; k] -> MPVar (vm_int_of k)
+  | SList [SAtom "pint"; n] -> MPInt (vm_int_of n)
+  | SList [SAtom "pstr"; SStr s] -> MPStr s
+  | SList [SAtom "pchar"; n] -> MPChar (vm_int_of n)
+  | SList [SAtom "prange"; a; b] -> MPRange (vm_int_of a, vm_int_of b)
+  | SList [SAtom "pbool"; SAtom b] -> MPBool (b = "true")
+  | SList (SAtom "ptuple" :: ps) -> MPTuple (vm_map vm_mpat ps)
+  | SList [SAtom "pcon"; SStr c; t; p] ->
+    MPCon (c, vm_int_of t, (match p with SAtom "-" -> None | _ -> Some (vm_mpat p)))
+  | SList [SAtom "por"; a; b] -> MPOr (vm_mpat a, vm_mpat b)
+  | SList [SAtom "pas"; p; k] -> MPAs (vm_mpat p, vm_int_of k)
+  | SList (SAtom "prec" :: fs) ->
+    MPRecord (vm_map (fun f -> match f with SList [i; p] -> (vm_int_of i, vm_mpat p) | _ -> vm_fmt_err "prec") fs)
+  | _ -> vm_fmt_err "desen"
+
+let vm_mitem sx =
+  match sx with
+  | SList [SAtom "expr"; c] -> MIExpr (vm_bcode c)
+  | SList [SAtom "let"; c; p; n; SList binds] ->
+    MILet (vm_bcode c, vm_mpat p, vm_int_of n,
+           vm_map (fun b -> match b with SList [SStr x; s] -> (x, vm_int_of s) | _ -> vm_fmt_err "let bağı") binds)
+  | SList [SAtom "letrec"; SList binds] ->
+    MILetRec (vm_map (fun b -> match b with SList [SStr x; s; c] -> (x, vm_int_of s, vm_bcode c) | _ -> vm_fmt_err "letrec bağı") binds)
+  | SList [SAtom "type"; SStr t] -> MIType t
+  | SList [SAtom "exception"; SStr e] -> MIException e
+  | _ -> vm_fmt_err "öğe"
+
+(* ---------------------------------------------------------------- global hucreler *)
+
+type gnode = { mutable gn_cell : vv ref option; mutable gn_l : gnode option; mutable gn_r : gnode option }
+
+let vm_groot = { gn_cell = None; gn_l = None; gn_r = None }
+
+let rec vm_gcell_at node k =
+  if k = 0 then
+    (match node.gn_cell with
+     | Some c -> c
+     | None -> let c = ref VUnit in node.gn_cell <- Some c; c)
+  else if k mod 2 = 0 then
+    (match node.gn_l with
+     | Some n -> vm_gcell_at n (k / 2)
+     | None ->
+       let n = { gn_cell = None; gn_l = None; gn_r = None } in
+       node.gn_l <- Some n;
+       vm_gcell_at n (k / 2))
+  else
+    (match node.gn_r with
+     | Some n -> vm_gcell_at n (k / 2)
+     | None ->
+       let n = { gn_cell = None; gn_l = None; gn_r = None } in
+       node.gn_r <- Some n;
+       vm_gcell_at n (k / 2))
+
+let vm_gcell k = vm_gcell_at vm_groot k
+
+let rec vm_init_prims l k =
+  match l with
+  | [] -> ()
+  | p :: r -> (vm_gcell k) := VPrimV (p, []); vm_init_prims r (k + 1)
+
+(* ---------------------------------------------------------------- bcode -> cozulmus kod *)
+
+let rec vm_value b =
+  match b with
+  | BInt n -> VInt n
+  | BFloat f -> VFloat f
+  | BBool x -> VBool x
+  | BStr s -> VStr s
+  | BChar c -> VChar c
+  | BUnit -> VUnit
+  | BTuple vs -> VTup (vm_map vm_value vs)
+  | BCon (c, t, v) -> VCon (c, t, (match v with None -> None | Some x -> Some (vm_value x)))
+  | BConFn (c, t) -> VConFn (c, t)
+  | BPrim p -> VPrimV (vm_prim_of_name p, [])
+
+let vm_ropd o =
+  match o with
+  | BOStk -> ROStk
+  | BOLoc n -> ROLoc n
+  | BOCap n -> ROCap n
+  | BOConst v -> ROConst (vm_value v)
+  | BOGlobal g -> ROGlobal (vm_gcell g)
+
+let rec vm_target sufs j =
+  if j < 0 then raise (VmFormat "geriye atlama desteklenmiyor") else vm_nth sufs j
+
+let rec vm_resolve_code st b =
+  let r = { rc_name = b.bc_name; rc_nparams = b.bc_nparams; rc_instrs = []; rc_wrap = None } in
+  let st2 = r :: st in
+  r.rc_instrs <- vm_resolve_instrs st2 b.bc_instrs;
+  r.rc_wrap <- (match b.bc_wrap with None -> None | Some w -> Some (vm_resolve_ref st2 w));
+  r
+
+and vm_resolve_ref st br =
+  match br with
+  | BCode c -> vm_resolve_code st c
+  | BUp n -> vm_nth st n
+
+and vm_resolve_instrs st instrs =
+  let rec go i items sufs =
+    (match items with
+     | [] -> (match sufs with s :: _ -> s | [] -> [])
+     | b :: more ->
+       let r = vm_resolve_instr st i sufs b in
+       let suf = (match sufs with s :: _ -> r :: s | [] -> [r]) in
+       go (i - 1) more (suf :: sufs))
+  in
+  go (vm_length instrs - 1) (vm_rev instrs) [[]]
+
+and vm_resolve_instr st i sufs b =
+  let tgt t = vm_target sufs (t - i - 1) in
+  match b with
+  | BIConst v -> RConst (vm_value v)
+  | BILocal n -> RLocal n
+  | BICap n -> RCap n
+  | BIGlobal g -> RGlobal (vm_gcell g)
+  | BIPop -> RPop
+  | BISlide n -> RSlide n
+  | BIDrop n -> RDrop n
+  | BICon (c, t) -> RCon (c, t)
+  | BITuple n -> RTuple n
+  | BIClosure (c, l) -> RClosure (vm_resolve_ref st c, l)
+  | BIMkRec specs -> RMkRec (vm_map (fun (c, l) -> (vm_resolve_ref st c, l)) specs)
+  | BICall -> RCall
+  | BITailCall -> RTailCall
+  | BIRet -> RRet
+  | BIPrim1 p -> RPrim1 (vm_prim_of_name p)
+  | BIPrim2 p -> RPrim2 (vm_prim_of_name p)
+  | BIArith (k, p, a, c) -> RArith (k, vm_prim_of_name p, vm_ropd a, vm_ropd c)
+  | BIJmpCmp (k, p, a, c, t) -> RJmpCmp (k, vm_prim_of_name p, vm_ropd a, vm_ropd c, tgt t)
+  | BIPap c -> RPap (vm_resolve_ref st c)
+  | BIEnter (c, n, m) -> REnter (vm_resolve_ref st c, n, m)
+  | BICallN (n, o) -> RCallN (n, vm_ropd o)
+  | BITailCallN (n, o) -> RTailCallN (n, vm_ropd o)
+  | BICallO o -> RCallO (vm_ropd o)
+  | BITailCallO o -> RTailCallO (vm_ropd o)
+  | BIJmp t -> RJmp (tgt t)
+  | BIJmpNot t -> RJmpNot (tgt t)
+  | BIRecord fs -> RRecord (fs, vm_length fs)
+  | BIField n -> RField n
+  | BISetField n -> RSetField n
+  | BIWithCopy -> RWithCopy
+  | BIWithSet n -> RWithSet n
+  | BIMatch -> raise (VmFormat "match komutu desteklenmiyor")
+  | BISwitch (ts, def) -> RSwitch (vm_map tgt ts, tgt def)
+  | BIReserve n -> RReserve n
+  | BIStoreSlot n -> RStoreSlot n
+  | BIDup -> RDup
+  | BIPTag (a, t) -> RPTag (a, tgt t)
+  | BIPArgStore n -> RPArgStore n
+  | BIPNthStore (a, c) -> RPNthStore (a, c)
+  | BIPFieldStore (a, c) -> RPFieldStore (a, c)
+  | BIPArg -> RPArg
+  | BIPNth n -> RPNth n
+  | BIPField n -> RPField n
+  | BIPInt (n, t) -> RPInt (n, tgt t)
+  | BIPStr (s, t) -> RPStr (s, tgt t)
+  | BIPChar (n, t) -> RPChar (n, tgt t)
+  | BIPCharRange (a, c, t) -> RPCharRange (a, c, tgt t)
+  | BIPBool (x, t) -> RPBool (x, tgt t)
+  | BIFail m -> RFail m
+  | BITry t -> RTry (tgt t)
+  | BIPopTry -> RPopTry
+  | BIReraise -> RReraise
+
+(* ---------------------------------------------------------------- desen eslestirme (let ogeleri) *)
+
+let rec vm_match_pat p v acc =
+  match p with
+  | MPWild -> Some acc
+  | MPVar k -> Some ((k, v) :: acc)
+  | MPInt n -> (match v with VInt m -> if n = m then Some acc else None | _ -> None)
+  | MPStr s -> (match v with VStr t -> if s = t then Some acc else None | _ -> None)
+  | MPChar a -> (match v with VChar b -> if a = b then Some acc else None | _ -> None)
+  | MPRange (a, z) -> (match v with VChar b -> if a <= b && b <= z then Some acc else None | _ -> None)
+  | MPBool a -> (match v with VBool b -> if a = b then Some acc else None | _ -> None)
+  | MPUnit -> (match v with VUnit -> Some acc | _ -> None)
+  | MPTuple ps -> (match v with VTup vs -> vm_match_list ps vs acc | _ -> None)
+  | MPCon (_, tag, ap) ->
+    (match v with
+     | VCon (_, t, av) ->
+       if tag <> t then None
+       else
+         (match ap with
+          | None -> (match av with None -> Some acc | Some _ -> None)
+          | Some p2 -> (match av with Some v2 -> vm_match_pat p2 v2 acc | None -> None))
+     | _ -> None)
+  | MPRecord fs ->
+    (match v with
+     | VRec (_, vs) -> vm_match_fields fs vs acc
+     | _ -> None)
+  | MPAs (p2, k) -> vm_match_pat p2 v ((k, v) :: acc)
+  | MPOr (l, r) -> (match vm_match_pat l v acc with Some a -> Some a | None -> vm_match_pat r v acc)
+
+and vm_match_list ps vs acc =
+  match ps with
+  | [] -> Some acc
+  | p :: pr ->
+    (match vs with
+     | v :: vr -> (match vm_match_pat p v acc with Some a -> vm_match_list pr vr a | None -> None)
+     | [] -> None)
+
+and vm_match_fields fs vs acc =
+  match fs with
+  | [] -> Some acc
+  | (i, p) :: fr ->
+    (match vm_match_pat p (!(vm_nth vs i)) acc with
+     | Some a -> vm_match_fields fr vs a
+     | None -> None)
+
+let rec vm_slot slots k =
+  match slots with
+  | [] -> VUnit
+  | (j, v) :: r -> if j = k then v else vm_slot r k
+
+let rec vm_bind_lets binds i slots =
+  match binds with
+  | [] -> ()
+  | (_, g) :: r -> (vm_gcell g) := vm_slot slots i; vm_bind_lets r (i + 1) slots
+
+let vm_run_code b = vm_run_top (vm_resolve_code [] b)
+
+let rec vm_run_letrec binds =
+  match binds with
+  | [] -> ()
+  | (_, g, c) :: r -> (vm_gcell g) := vm_run_code c; vm_run_letrec r
+
+let vm_run_item it =
+  match it with
+  | MIExpr c -> ignore (vm_run_code c)
+  | MILet (c, p, n, binds) ->
+    let v = vm_run_code c in
+    (match vm_match_pat p v [] with
+     | Some slots -> vm_bind_lets binds 0 slots
+     | None -> raise (VmRuntime "Match_failure: let deseni değerle eşleşmedi"))
+  | MILetRec binds ->
+    vm_run_letrec binds
+  | MIType _ -> ()
+  | MIException e ->
+    vm_hs.g_tags <- (e, vm_hs.g_ntag) :: vm_hs.g_tags;
+    vm_hs.g_ntag <- vm_hs.g_ntag + 1
+
+(* ---------------------------------------------------------------- surucu *)
+
+let rec vm_split_lines cs cur acc =
+  match cs with
+  | [] -> vm_rev (if cur = [] then acc else vm_rev cur :: acc)
+  | c :: r -> if c = '\n' then vm_split_lines r [] (vm_rev cur :: acc) else vm_split_lines r (c :: cur) acc
+
+let rec vm_rest_text lines =
+  match lines with
+  | [] -> ""
+  | l :: r -> String.of_list l ^ (match r with [] -> "" | _ -> "\n" ^ vm_rest_text r)
+
+let rec vm_digits cs acc =
+  match cs with
+  | c :: r -> if c >= '0' && c <= '9' then vm_digits r (c :: acc) else (vm_rev acc, cs)
+  | [] -> (vm_rev acc, [])
+
+let vm_kinds = ["Sözdizimi hatası"; "Modül hatası"; "Tip hatası"; "Derleme hatası"; "Uyarı"]
+
+let rec vm_split_kind s kinds =
+  match kinds with
+  | [] -> ("", s)
+  | k :: r ->
+    (match vm_prefix_rest (k ^ " ") s with
+     | Some m -> (k, m)
+     | None -> vm_split_kind s r)
+
+let rec vm_nth_opt l i =
+  if i < 0 then None else (match l with [] -> None | x :: r -> if i = 0 then Some x else vm_nth_opt r (i - 1))
+
+let vm_report_error line_text src_lines =
+  (* line_text: "ERROR l:c kind msg..." (kalan satirlar dahil) *)
+  let cs = String.to_list line_text in
+  let cs1 = vm_drop 6 cs in
+  let (ls, r1) = vm_digits cs1 [] in
+  let r2 = (match r1 with ':' :: r -> r | _ -> r1) in
+  let (cstr, r3) = vm_digits r2 [] in
+  let r4 = (match r3 with ' ' :: r -> r | _ -> r3) in
+  let l = int_of_string (String.of_list ls) in
+  let c = int_of_string (String.of_list cstr) in
+  let (kind, msg) = vm_split_kind (String.of_list r4) vm_kinds in
+  print_string (kind ^ " (satır " ^ string_of_int l ^ ", sütun " ^ string_of_int c ^ "): " ^ msg ^ "\n");
+  (match vm_nth_opt src_lines (l - 1) with
+   | Some sl ->
+     print_string ("  " ^ String.of_list sl ^ "\n  " ^ String.make (if c - 1 > 0 then c - 1 else 0) ' ' ^ "^\n")
+   | None -> ())
+
+let vm_fail_run msg =
+  print_string ("Çalışma zamanı hatası: " ^ msg ^ "\n");
+  exit 1
+
+let vm_exec_item it =
+  try vm_run_item it with
+  | VmRuntime m -> vm_fail_run m
+  | VmRaise v -> vm_fail_run ("yakalanmamış istisna " ^ vm_show_value v)
+  | VmStackOverflow -> vm_fail_run "Stack_overflow: özyineleme çok derin"
+
+let rec vm_process lines src_lines =
+  match lines with
+  | [] -> ()
+  | l :: rest ->
+    (match l with
+     | [] -> vm_process rest src_lines
+     | ';' :: _ -> vm_process rest src_lines
+     | 'E' :: 'R' :: 'R' :: 'O' :: 'R' :: ' ' :: _ ->
+       vm_report_error (vm_rest_text lines) src_lines;
+       exit 1
+     | _ ->
+       let (sx, _) = vm_sx_parse l in
+       vm_exec_item (vm_mitem sx);
+       vm_process rest src_lines)
+
+let vm_main () =
+  match Sys.args () with
+  | [] -> print_endline "kullanım: atac birleşik.ata döküm.txt [kaynak.ata [argümanlar]]"
+  | bc :: more ->
+    let src_lines = (match more with
+                     | [] -> []
+                     | s :: _ -> if s = "-" then [] else vm_split_lines (String.to_list (read_file s)) [] []) in
+    vm_hs.g_args <- (match more with [] -> [] | _ :: r -> r);
+    vm_init_prims vm_prim_table 0;
+    vm_process (vm_split_lines (String.to_list (read_file bc)) [] []) src_lines
+
+let () = vm_main ()

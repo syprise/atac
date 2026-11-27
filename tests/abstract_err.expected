@@ -1,0 +1,3 @@
+Tip hatası (satır 15, sütun 11): Bu ifadenin tipi `int Stack.t` ama `'a list` bekleniyordu
+  let bad = s @ [2]
+            ^

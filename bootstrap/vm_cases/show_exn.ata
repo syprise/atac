@@ -1,0 +1,4 @@
+exception Pair of int * string
+exception L of int list
+let () = try raise (Pair (-1, "a\nb\"c\\")) with Pair _ -> print_endline "p"
+let () = raise (L [1; -2; 3])

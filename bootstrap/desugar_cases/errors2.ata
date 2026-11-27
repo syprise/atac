@@ -1,0 +1,2 @@
+let a = 1
+let rec f = fun x -> x and y = (1, 2)

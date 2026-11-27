@@ -1,0 +1,4 @@
+(* alt modülün val tipi imzadan daha özel / farklı *)
+module type S = sig module Sub : sig val f : 'a -> 'a end end
+module M = struct module Sub = struct let f (x : int) = x end end
+let _ = (module M : S)

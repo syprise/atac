@@ -1,0 +1,116 @@
+(* desugar sürücüsü: `atac birleşik.ata dosya.ata` -> OCaml'daki `atac --desugar dosya.ata` ile aynı döküm.
+   Akış: yerleşikler (ds_prim_table) yuva atar, prelude_src (gömülü prelude) ayrıştırılıp açılır ve indirilir
+   (yuva sayacı/yapıcı tabloları böylece kurulur), sonra hedef: ayrıştır -> modül aç -> her öğe
+   için tip denetle -> indir -> dök. Prelude gömülüdür (prelude_str.ata), herhangi bir dizinden çalışır. *)
+
+exception Ds_exit
+
+let kd_q s = "\"" ^ dump_escape s ^ "\""
+let kd_par l = "(" ^ String.concat " " l ^ ")"
+let kd_opt f o = match o with None -> "-" | Some x -> f x
+let kd_bs b = if b then "true" else "false"
+
+let kd_value v =
+  match v with
+  | KVInt n -> kd_par ["int"; string_of_int n]
+  | KVFloat f -> kd_par ["float"; string_of_float f]
+  | KVStr s -> kd_par ["str"; kd_q s]
+  | KVChar c -> kd_par ["char"; string_of_int c]
+  | KVBool b -> kd_par ["bool"; kd_bs b]
+  | KVUnit -> "unit"
+
+let rec kd_pat p =
+  match p with
+  | KPWild -> "pwild"
+  | KPVar k -> kd_par ["pvar"; string_of_int k]
+  | KPInt n -> kd_par ["pint"; string_of_int n]
+  | KPStr s -> kd_par ["pstr"; kd_q s]
+  | KPChar c -> kd_par ["pchar"; string_of_int c]
+  | KPCharRange (a, b) -> kd_par ["prange"; string_of_int a; string_of_int b]
+  | KPBool b -> kd_par ["pbool"; kd_bs b]
+  | KPUnit -> "punit"
+  | KPTuple ps -> kd_par ("ptuple" :: List.map kd_pat ps)
+  | KPCon (c, t, a) -> kd_par ["pcon"; kd_q c; string_of_int t; kd_opt kd_pat a]
+  | KPOr (a, b) -> kd_par ["por"; kd_pat a; kd_pat b]
+  | KPAs (p, k) -> kd_par ["pas"; kd_pat p; string_of_int k]
+  | KPRecord fs -> kd_par ("prec" :: List.map (fun (i, p) -> kd_par [string_of_int i; kd_pat p]) fs)
+
+let rec kd_expr e =
+  match e with
+  | KConst v -> kd_value v
+  | KLocal i -> kd_par ["local"; string_of_int i]
+  | KGlobal s -> kd_par ["global"; string_of_int s]
+  | KCon0 (c, t) -> kd_par ["con0"; kd_q c; string_of_int t]
+  | KConFn (c, t) -> kd_par ["confn"; kd_q c; string_of_int t]
+  | KConApp (c, t, a) -> kd_par ["conapp"; kd_q c; string_of_int t; kd_expr a]
+  | KTuple es -> kd_par ("tuple" :: List.map kd_expr es)
+  | KFun b -> kd_par ["fun"; kd_expr b]
+  | KApp (f, a) -> kd_par ["app"; kd_expr f; kd_expr a]
+  | KPrim1 (p, a) -> kd_par ["prim1"; kd_q p; kd_expr a]
+  | KPrim2 (p, a, b) -> kd_par ["prim2"; kd_q p; kd_expr a; kd_expr b]
+  | KLet (a, b) -> kd_par ["let"; kd_expr a; kd_expr b]
+  | KLetRec (rs, b) -> kd_par ["letrec"; kd_par (List.map kd_expr rs); kd_expr b]
+  | KIf (c, t, f) -> kd_par ["if"; kd_expr c; kd_expr t; kd_expr f]
+  | KMatch (s, arms, msg) -> kd_par ["match"; kd_expr s; kd_par (List.map kd_arm arms); kd_q msg]
+  | KSeq (a, b) -> kd_par ["seq"; kd_expr a; kd_expr b]
+  | KRecord (names, es) ->
+    kd_par ("record" :: ds_map2 (fun n x -> kd_par [kd_q n; kd_expr x]) names es)
+  | KField (r, i) -> kd_par ["field"; kd_expr r; string_of_int i]
+  | KSetField (r, i, v) -> kd_par ["setfield"; kd_expr r; string_of_int i; kd_expr v]
+  | KWith (r, fs) ->
+    kd_par ("with" :: kd_expr r :: List.map (fun (i, x) -> kd_par [string_of_int i; kd_expr x]) fs)
+  | KTry (b, arms) -> kd_par ["try"; kd_expr b; kd_par (List.map kd_arm arms)]
+and kd_arm a =
+  kd_par ["arm"; kd_pat a.ka_pat; string_of_int a.ka_nvars; kd_opt kd_expr a.ka_guard; kd_expr a.ka_body]
+
+let kd_item it =
+  match it with
+  | KIExpr e -> kd_par ["expr"; kd_expr e]
+  | KILet (e, p, n, binds) ->
+    kd_par ["let"; kd_expr e; kd_pat p; string_of_int n;
+            kd_par (List.map (fun (x, s) -> kd_par [kd_q x; string_of_int s]) binds)]
+  | KILetRec binds ->
+    kd_par ["letrec"; kd_par (List.map (fun (x, s, e) -> kd_par [kd_q x; string_of_int s; kd_expr e]) binds)]
+  | KIType n -> kd_par ["type"; kd_q n]
+  | KIException n -> kd_par ["exception"; kd_q n]
+
+(* ---- başlangıç durumu ---- *)
+
+let kd_init () =
+  List.iter (fun (n, ar) -> ds_add_prim n ar) ds_prim_table;
+  let (st, items) = types_init_items (prelude_src) in
+  List.iter (fun it -> let _ = ds_desugar_item it in ()) items;
+  st
+
+let kd_dump src =
+  let st = kd_init () in
+  let out = ref [] in
+  let add s = out := (s ^ "\n") :: (!out) in
+  let err kind m l c = add ("ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ kind ^ " " ^ m) in
+  let show_item item =
+    let _ =
+      try check_item st item
+      with
+      | Type_error (m, l, c) -> (err "Tip hatası" m l c; raise Ds_exit)
+    in
+    let k =
+      try ds_desugar_item item
+      with Compile_error (m, (l, c)) -> (err "Derleme hatası" m l c; raise Ds_exit)
+    in
+    add (kd_item k)
+  in
+  (try
+     let items = parse_program src in
+     (try
+        let items2 = elab_program items in
+        (try List.iter show_item items2 with Ds_exit -> ())
+      with Compile_error (m, (l, c)) -> err "Modül hatası" m l c)
+   with
+   | Lex_error (m, l, c) -> err "Sözdizimi hatası" m l c
+   | Parse_error (m, l, c) -> err "Sözdizimi hatası" m l c);
+  String.concat "" (List.rev (!out))
+
+let () =
+  match Sys.args () with
+  | [path] -> print_string (kd_dump (read_file path))
+  | _ -> print_endline "kullanım: atac birleşik.ata dosya.ata"

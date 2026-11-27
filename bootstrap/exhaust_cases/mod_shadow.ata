@@ -1,0 +1,40 @@
+(* modül içinde tip/yapıcı gölgeleme: aynı yapıcı adı farklı modüllerde ve üst düzeyde *)
+type t = A | B | C
+module M = struct
+  type t = A | B
+  let f x = match x with A -> 1
+  let g x = match x with B -> 2 | A -> 3
+  type u = B of int | C
+  let h x = match x with B n -> n
+  let k = function C -> 0 | B 1 -> 1
+end
+let top x = match x with A -> 1 | B -> 2
+let qual x = match x with M.A -> 1
+let qual2 x = match x with M.B n -> n | M.C -> 0 | M.C -> 1
+module N = struct
+  type t = D | E
+  module Inner = struct
+    type t = F | G of t
+    let z x = match x with F -> 0 | G F -> 1
+  end
+  let w x = match x with D -> 1
+  let v x = match x with Inner.G _ -> 2
+end
+let nn x = match x with N.E -> 1 | N.D -> 2
+let nn2 x = match x with N.Inner.F -> 1
+(* tip adı gölgeleme: aynı ad yeniden tanımlanır *)
+type s = P | Q
+let s1 x = match x with P -> 1
+type s = R | S | T
+let s2 x = match x with R -> 1 | S -> 2
+module M = struct type s = P | Q | Z let s3 x = match x with P -> 1 | Q -> 2 end
+let s4 x = match x with M.Z -> 1
+(* kayıtlar *)
+type r = { a : int; b : bool }
+module R = struct
+  type r = { b : bool; a : int }
+  let f { b = true; a } = a
+  let g x = match x with { b = true; a = 0 } -> 1 | { b = false; a = _ } -> 2
+end
+let rr x = match x with { a = 0; b = true } -> 1
+let rr2 x = match x with { a = 0; b = _ } -> 1 | { b = true; a = _ } -> 2

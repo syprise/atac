@@ -1,0 +1,1 @@
+module M : sig type a type t = M2.u end = struct type a = int type t = int end

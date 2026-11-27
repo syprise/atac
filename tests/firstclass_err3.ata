@@ -1,0 +1,3 @@
+module type SHOW = sig type t val v : t val show : t -> string end
+module Bad = struct type t = int let v = 1 let show (s : string) = s end
+let p = (module Bad : SHOW)

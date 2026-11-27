@@ -1,0 +1,34 @@
+module type STACK = sig
+  type 'a t
+  val empty : 'a t
+  val push : 'a -> 'a t -> 'a t
+  val top : 'a t -> 'a option
+end
+module Stack : STACK = struct
+  type 'a t = Nil | Cons of 'a * 'a t
+  let empty = Nil
+  let push x s = Cons (x, s)
+  let top s = match s with Cons (x, _) -> Some x
+  let size s = match s with Nil -> 0 | Cons (_, Nil) -> 1
+end
+module type OPEN = sig type t = Red | Green | Blue val name : t -> string end
+module Color : OPEN = struct
+  type t = Red | Green | Blue
+  let name c = match c with Red -> "r" | Green -> "g"
+end
+let c1 x = match x with Color.Red -> 1 | Color.Green -> 2
+module type HALF = sig type t val mk : int -> t end
+module Half : HALF = struct
+  type t = Zero | Pos of int
+  let mk n = if n = 0 then Zero else Pos n
+  let isz x = match x with Zero -> true
+end
+let o1 = Stack.top (Stack.push 1 Stack.empty)
+let o2 = match o1 with Some n -> n
+let o3 = match Stack.top Stack.empty with None -> 0 | Some (_ : int) -> 1
+module Priv = struct
+  type secret = S1 | S2 of int
+  type pub = secret
+  let f x = match x with S1 -> 0
+end
+let o4 x = match (x : Priv.pub) with Priv.S1 -> 1

@@ -1,0 +1,2 @@
+let f = fun (a, b) -> (let rec x = fun y -> y in x) a (let rec z = 1 in z)
+let g = function (Some x) when (let rec y = 1 in y) = 1 -> (let rec z = 2 in z) | _ -> 0

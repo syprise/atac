@@ -1,0 +1,38 @@
+(* paket imzalarında `with type`: (module S with type t = int) *)
+module type SHOW = sig
+  type t
+  val v : t
+  val show : t -> string
+end
+module IntShow = struct type t = int let v = 42 let show = string_of_int end
+module Other = struct type t = int let v = 7 let show n = "#" ^ string_of_int n end
+module StrShow = struct type t = string let v = "s" let show s = s end
+
+(* somutlaşmış tip: paketin dışından `t` = int bilinir, soyut tip yok *)
+let p : (module SHOW with type t = int) = (module IntShow : SHOW with type t = int)
+let inc (m : (module SHOW with type t = int)) =
+  let module M = (val m) in
+  M.show (M.v + 1)
+let () = print_endline (inc p)
+let () = print_endline (inc (module Other : SHOW with type t = int))
+
+(* aynı imza + aynı kısıt = aynı paket tipi; listede karışabilir *)
+let l = [ p; (module Other : SHOW with type t = int) ]
+let () = List.iter (fun m -> print_endline (inc m)) l
+
+(* somutlaşmış paket üst düzeyde de açılabilir (soyut tip kalmadı) *)
+module Opened = (val p : SHOW with type t = int)
+let () = print_int (Opened.v + 1); print_newline ()
+
+(* iç içe kısıt, `and type`, imza takma adı üzerinden *)
+module type PAIR = sig type a type b val make : a -> b -> a * b end
+module IS = struct type a = int type b = string let make x y = (x, y) end
+module type PAIR_IS = PAIR with type a = int and type b = string
+let q = (module IS : PAIR_IS)
+let () = let module P = (val q) in let (n, s) = P.make 3 "x" in print_int n; print_endline s
+let r = (module IS : PAIR with type a = int and type b = string)
+let () = let module P = (val r) in let (n, s) = P.make 4 "y" in print_int n; print_endline s
+
+(* kısıtlı ve kısıtsız tipler farklı paket tipleridir *)
+let plain = (module IntShow : SHOW)
+let () = let module M = (val plain) in print_endline (M.show M.v)

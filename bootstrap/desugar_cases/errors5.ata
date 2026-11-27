@@ -1,0 +1,1 @@
+let f = fun a -> let rec g = a in g

@@ -1,0 +1,20 @@
+let prim_names =
+  ["Char.code"; "Char.chr"; "Char.to_string"; "String.get"; "String.make"; "String.length";
+   "String.sub"; "String.concat"; "Sys.args"; "String.to_list"; "String.of_list"; "Sys.command"; "Obj.magic"]
+
+let elab_dump src =
+  try
+    register_prim_modules prim_names;
+    let _ = elab_program (parse_program (prelude_src)) in
+    let items = parse_program src in
+    let out = elab_program items in
+    String.concat "" (List.map (fun it -> item it ^ "\n") out)
+  with
+  | Lex_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+  | Parse_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+  | Compile_error (m, (l, c)) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+
+let () =
+  match Sys.args () with
+  | [path] -> print_string (elab_dump (read_file path))
+  | _ -> print_endline "kullanım: atac modules_birlesik.ata dosya.ata"

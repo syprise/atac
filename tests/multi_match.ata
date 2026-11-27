@@ -1,0 +1,75 @@
+(* Demetsiz çoklu eşleme: match a, b with ... *)
+let tr s v = print_endline ("ev " ^ s); v
+
+let f1 a b =
+  match a, b with
+  | [], l -> l
+  | l, [] -> l
+  | x :: xt, y :: yt -> if x <= y then x :: xt else y :: yt
+
+let () = print_endline (string_of_int (List.length (f1 [1] [2; 3])))
+let () = print_endline (string_of_int (List.length (f1 [] [2; 3])))
+
+(* değerlendirme sırası *)
+let () =
+  match tr "a" 1, tr "b" 2 with
+  | 1, 2 -> print_endline "12"
+  | _ -> print_endline "other"
+
+let () =
+  match tr "x" 1, tr "y" 2, tr "z" 3 with
+  | _, _, 4 -> print_endline "no"
+  | a, b, c -> print_endline (string_of_int (a + b + c))
+
+(* when korumaları ve sonraki kola düşme *)
+let g a b =
+  match a, b with
+  | x, y when x > y -> "gt"
+  | x, y when x = y -> "eq"
+  | _ -> "lt"
+let () = print_endline (g 3 2 ^ g 2 2 ^ g 1 2)
+
+(* as, or, iç içe demet *)
+let h a b =
+  match a, b with
+  | ((1 | 2) as p), q -> p * 10 + q
+  | x, (3 | 4 | 5) -> x
+  | _ -> -1
+let () = print_endline (string_of_int (h 2 5 + h 7 4 + h 9 9))
+
+let h2 p q =
+  match p, q with
+  | (1, 2), Some (a, b) -> a + b
+  | (x, _), None -> x
+  | _, Some ((c as d), _) -> c + d
+let () = print_endline (string_of_int (h2 (1, 2) (Some (3, 4)) + h2 (5, 6) None + h2 (7, 8) (Some (9, 0))))
+
+(* 4 bileşen, kapanış yakalama, kuyruk çağrısı *)
+let rec loop a b c d acc =
+  match a, b, c, d with
+  | 0, _, _, _ -> acc
+  | n, x, y, z -> loop (n - 1) y z x (acc + x)
+let () = print_endline (string_of_int (loop 10 1 2 3 0))
+
+let mk a b = match a, b with | x, y -> (fun () -> x + y)
+let () = print_endline (string_of_int (mk 3 4 ()))
+
+(* kapsamlı olmayan: Match_failure *)
+let k a b = match a, b with | 1, 2 -> "ok" | 3, _ -> "three"
+let () = print_endline (k 1 2 ^ k 3 0)
+let () = try print_endline (k 5 5) with Match_failure m -> print_endline ("mf: " ^ m)
+
+(* 5 bileşen ve değişken kollu: eski yol *)
+let () =
+  match 1, 2, 3, 4, 5 with
+  | a, _, _, _, e -> print_endline (string_of_int (a + e))
+let () =
+  match 1, 2 with
+  | p -> print_endline (string_of_int (fst p))
+
+(* kolda istisna ve try içinde *)
+let r a b = try (match a, b with | 0, _ -> failwith "sifir" | x, y -> x / y) with Failure s -> (print_endline s; -1)
+let () = print_endline (string_of_int (r 0 1 + r 6 3))
+
+(* let demet deseni *)
+let () = let (a, b) = (tr "l" 1, tr "r" 2) in print_endline (string_of_int (a + b))

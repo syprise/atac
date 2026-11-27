@@ -1,0 +1,60 @@
+(* Yerel kod: bilinen işlevlere doğrudan C çağrısı, derinlik sayacı, istisnaların doğrudan çağrı düzeylerinden geçişi,
+   kendine kuyruk çağrısı (döngü) ve GC yoklaması. Çıktı VM ile özdeş olmalıdır. *)
+exception Boom of int
+
+let rec down n = if n = 0 then raise (Boom 42) else 1 + down (n - 1)
+let () = (try print_int (down 10) with Boom x -> print_int x); print_newline ()
+let () = (try print_int (down 5000) with Boom x -> print_int x); print_newline ()
+
+(* her düzeyde işleyici: en içte fırlatılan istisna en yakın işleyicide yakalanır *)
+let rec catch_each n = if n = 0 then raise (Boom 1) else (try 1 + catch_each (n - 1) with Boom x -> x + n)
+let () = print_int (catch_each 3); print_newline ()
+let () = print_int (catch_each 3000); print_newline ()
+
+(* eşleşmeyen işleyiciler: istisna birçok düzeyi atlar, uzaktaki işleyiciye ulaşır *)
+let rec pass n = if n = 0 then raise (Boom 7) else (try 1 + pass (n - 1) with Failure _ -> 0)
+let () = (try print_int (pass 4500) with Boom x -> print_int (x + 1)); print_newline ()
+let () = (try print_int (pass 3) with Boom x -> print_int (x + 1)); print_newline ()
+
+(* işleyici yakaladıktan sonra aynı düzeyde devam eder *)
+let rec safe_div n = if n = 0 then 0 else (try (if n mod 3 = 0 then raise (Boom n) else n) + safe_div (n - 1) with Boom x -> x * 100 + safe_div (n - 1))
+let () = print_int (safe_div 20); print_newline ()
+let () = print_int (safe_div 2500); print_newline ()
+
+(* karşılıklı özyineleme (kuyruk), kısmi/fazla uygulama *)
+let string_of_bool b = if b then "true" else "false"
+let rec even n = if n = 0 then true else odd (n - 1)
+and odd n = if n = 0 then false else even (n - 1)
+let () = print_endline (string_of_bool (even 100001) ^ " " ^ string_of_bool (even 100000))
+let add3 a b c = a + b + c
+let p = add3 1
+let q = p 2
+let () = print_int (q 3 + add3 10 20 30 + (add3 1 2) 3); print_newline ()
+let rec ack m n = if m = 0 then n + 1 else if n = 0 then ack (m - 1) 1 else ack (m - 1) (ack m (n - 1))
+let () = print_int (ack 2 300); print_newline ()
+let () = print_int (ack 3 6); print_newline ()
+
+(* kendine kuyruk çağrısı: ayırmasız döngü ve ayıran döngü (GC) *)
+let rec count i acc = if i = 0 then acc else count (i - 1) (acc + i)
+let () = print_int (count 3000000 0); print_newline ()
+let rec build i acc = if i = 0 then acc else build (i - 1) (i :: acc)
+let rec sum l acc = match l with [] -> acc | x :: t -> sum t (acc + x)
+let () = print_int (sum (build 8000 []) 0); print_newline ()
+let rec strs i acc = if i = 0 then acc else strs (i - 1) (acc + String.length (string_of_int i ^ "x"))
+let () = print_int (strs 20000 0); print_newline ()
+
+(* kapanışlar: bilinen işlev bir kapanışın içinden çağrılır, kapanış ortamı doğrudan çağrılar boyunca korunur *)
+let rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
+let mk k = fun x -> fib (x mod 15) + k + String.length (string_of_int (fib 10 + k))
+let () = print_int (mk 5 20 + mk 7 21); print_newline ()
+let rec walk f n = if n = 0 then 0 else f n + walk f (n - 1)
+let () = print_int (walk (fun x -> x * 2 + fib 5) 4000); print_newline ()
+let rec mkl n k = if n = 0 then [] else (fun () -> n + k + fib 3) :: mkl (n - 1) (k + 1)
+let () = print_int (List.fold_left (fun a f -> a + f ()) 0 (mkl 3000 1)); print_newline ()
+
+(* tamsayı sabitiyle karşılaştırma ve karakter/dizgi karşılaştırmaları *)
+let rec cls n = if n < 0 then "neg" else if n = 0 then "sıfır" else if n <= 10 then "küçük" else if n >= 100 then "büyük" else "orta"
+let () = print_endline (String.concat "," (List.map cls [-5; 0; 7; 50; 100]))
+let rec cmpc c = if c = 'a' then 1 else if c <> 'b' then 2 else 3
+let () = print_int (cmpc 'a' + cmpc 'b' + cmpc 'z'); print_newline ()
+let () = print_endline (string_of_bool ("abc" < "abd") ^ string_of_bool (1.5 < 2.5))

@@ -1,0 +1,1 @@
+let a = let module X = A.B.C in 1

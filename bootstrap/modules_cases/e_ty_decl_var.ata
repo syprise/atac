@@ -1,0 +1,2 @@
+module M = struct type t = int end
+type r = A of M.u | B

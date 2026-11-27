@@ -1,0 +1,3 @@
+Tip hatası (satır 1, sütun 9): `x` bu desende birden fazla kez bağlanıyor
+  let f = function
+          ^

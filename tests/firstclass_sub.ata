@@ -1,0 +1,82 @@
+(* Birinci sınıf modül paketlerinde alt modüller: val'lar ve tipler X.Sub.f ile erişilir *)
+module type S2 = sig
+  type t
+  val zero : t
+  val inc : t -> t
+  val to_int : t -> int
+end
+module type CFG = sig
+  type id
+  val name : string
+  val first : id
+  module Counter : S2
+  module Info : sig
+    type label = string
+    val label : label
+    val twice : 'a -> 'a * 'a
+    module Deep : sig
+      type n = int
+      val answer : n
+    end
+  end
+  val show : id -> string
+end
+module Impl = struct
+  type id = string
+  let name = "impl"
+  let first = "a1"
+  module Counter = struct
+    type t = int
+    let zero = 0
+    let inc x = x + 1
+    let to_int x = x
+  end
+  module Info = struct
+    type label = string
+    let label = "bilgi"
+    let twice x = (x, x)
+    module Deep = struct type n = int let answer = 42 end
+  end
+  let show s = "<" ^ s ^ ">"
+end
+module Other = struct
+  type id = int
+  let name = "other"
+  let first = 7
+  module Counter = struct
+    type t = string
+    let zero = ""
+    let inc s = s ^ "x"
+    let to_int = String.length
+  end
+  module Info = struct
+    type label = string
+    let label = "öteki"
+    let twice x = (x, x)
+    module Deep = struct type n = int let answer = 7 end
+  end
+  let show = string_of_int
+end
+let describe (c : (module CFG)) =
+  let module C = (val c : CFG) in
+  let n = C.Counter.to_int (C.Counter.inc (C.Counter.inc C.Counter.zero)) in
+  let (p, _) = C.Info.twice 3 in
+  let (q, _) = C.Info.twice "s" in
+  let l : C.Info.label = C.Info.label in
+  C.name ^ " " ^ C.show C.first ^ " " ^ string_of_int n ^ " " ^ l ^ " " ^ string_of_int (p + C.Info.Deep.answer)
+  ^ q
+let () = print_endline (describe (module Impl : CFG))
+let () = print_endline (describe (module Other : CFG))
+
+(* üst düzeyde açma: alt modülün soyut tipi yoksa olur *)
+module type PLAIN = sig
+  val v : int
+  module Sub : sig type k = int val f : k -> k module Inner : sig val g : int end end
+end
+module PI = struct
+  let v = 1
+  module Sub = struct type k = int let f x = x * 2 module Inner = struct let g = 99 end end
+end
+module U = (val (module PI : PLAIN) : PLAIN)
+let () = print_int (U.Sub.f U.v + U.Sub.Inner.g); print_newline ()
+let () = let open U in print_int (Sub.f 21); print_newline ()

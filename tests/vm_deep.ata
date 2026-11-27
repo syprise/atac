@@ -1,0 +1,8 @@
+(* Bayt kodu VM'inde Atac çağrıları OCaml yığınını kullanmaz: derin özyineleme çalışır. *)
+let rec build n = if n = 0 then [] else n :: build (n - 1)
+let rec len l = match l with [] -> 0 | _ :: t -> 1 + len t
+let rec sum l = match l with [] -> 0 | x :: t -> x + sum t
+let () = print_int (len (build 1000000)); print_newline ()
+let () = print_int (sum (build 500000)); print_newline ()
+let rec forever n = 1 + forever (n + 1)
+let () = try print_int (forever 0) with _ -> print_endline "yakalandi"

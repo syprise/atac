@@ -1,0 +1,17 @@
+type color = Red | Green | Blue
+type shape = Circle of int | Rect of int * int | Tri of int * int * int | Empty
+let f1 c = match c with Red -> 1 | Green -> 2
+let f2 c = match c with Red -> 1 | Green -> 2 | Blue -> 3 | Red -> 4
+let f3 c = match c with Red -> 1 | _ -> 2 | Blue -> 3
+let f4 s = match s with Circle n -> n | Rect (a, b) -> a + b
+let f5 s = match s with Circle 0 -> 0 | Rect (0, _) -> 1 | Tri (_, _, 1) -> 2 | Empty -> 3
+let f6 s = match s with Rect (a, b) when a > b -> 1 | Circle _ -> 2 | Tri _ -> 3 | Empty -> 4
+let f7 c = match c with Red | Green -> 1
+let f8 c = match c with Red | Green -> 1 | Blue | Red -> 2
+let f9 c = match c with (Red | Green) as x -> x | Blue -> Red
+let f10 (a, b) = match (a, b) with (Red, Red) -> 1 | (Green, _) -> 2 | (_, Blue) -> 3
+let f11 b = match b with true -> 1
+let f12 b = match b with true -> 1 | false -> 2 | _ -> 3
+let f13 u = match u with () -> 1
+let f14 (a, b) = match a, b with true, true -> 1 | false, false -> 2
+let _ = f1 Red

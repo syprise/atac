@@ -1,0 +1,6 @@
+let r = ref []
+let f = fun x -> x
+let g = f f
+let h = (fun x -> x) (fun y -> y)
+let l = []
+let p = (l, ref l)

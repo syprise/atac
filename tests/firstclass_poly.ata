@@ -1,0 +1,82 @@
+(* paket imzalarında çok biçimli `val` ve parametreli takma ad tipleri *)
+module type TOOLS = sig
+  val id : 'a -> 'a
+  val pair : 'a -> 'b -> 'a * 'b
+  val map : ('a -> 'b) -> 'a list -> 'b list
+  val name : string
+end
+module Std = struct
+  let id x = x
+  let pair a b = (a, b)
+  let map = List.map
+  let name = "std"
+end
+module Twice = struct
+  let id x = x
+  let pair a b = (a, b)
+  let map f l = List.map f (List.map (fun x -> x) l)
+  let name = "twice"
+end
+
+(* açılan paketteki `val` her kullanımda yeniden örneklenir *)
+let run (t : (module TOOLS)) =
+  let module T = (val t : TOOLS) in
+  let a = T.id 3 in
+  let b = T.id "x" in
+  let (p, q) = T.pair a b in
+  print_endline (T.name ^ " " ^ string_of_int p ^ q);
+  List.iter print_endline (T.map string_of_int [ 1; 2 ]);
+  print_int (List.length (T.map (fun s -> s ^ "!") [ "a"; "b"; "c" ])); print_newline ()
+let () = run (module Std : TOOLS); run (module Twice : TOOLS)
+
+(* soyut tip + çok biçimli `val` birlikte *)
+module type STACK = sig
+  type t
+  val empty : t
+  val push : int -> t -> t
+  val to_list : t -> int list
+  val apply : ('a -> 'b) -> 'a -> 'b
+end
+module S = struct
+  type t = int list
+  let empty = []
+  let push x l = x :: l
+  let to_list l = l
+  let apply f x = f x
+end
+let () =
+  let m = (module S : STACK) in
+  let module M = (val m) in
+  let s = M.push 1 (M.push 2 M.empty) in
+  print_int (M.apply List.length (M.to_list s)); print_endline (M.apply string_of_int 9)
+
+(* üst düzey açma: çok biçimli `val`lar şemalı kalır *)
+let pk = (module Std : TOOLS)
+module Opened = (val pk : TOOLS)
+let () = print_int (Opened.id 1); print_endline (Opened.id "s")
+
+(* parametreli takma ad tipi: `type 'a t = 'a list` ve `with type 'a t = ...` *)
+module type BAG = sig
+  type 'a t = 'a list
+  val empty : 'a t
+  val push : 'a -> 'a t -> 'a t
+  val size : 'a t -> int
+end
+module B = struct
+  type 'a t = 'a list
+  let empty = []
+  let push x l = x :: l
+  let size = List.length
+end
+let () =
+  let m = (module B : BAG) in
+  let module M = (val m) in
+  let a : int M.t = M.push 1 (M.push 2 M.empty) in
+  let b = M.push "x" M.empty in
+  print_int (M.size a); print_int (M.size b); print_newline ()
+module type SEQ = sig type 'a t val of_list : 'a list -> 'a t val length : 'a t -> int end
+module Q = struct type 'a t = 'a list let of_list l = l let length = List.length end
+let () =
+  let q = (module Q : SEQ with type 'a t = 'a list) in
+  let module M = (val q) in
+  print_int (M.length (M.of_list [ 1; 2; 3 ])); print_newline ()

@@ -1,0 +1,1 @@
+let f (module M : S with type t) = 1

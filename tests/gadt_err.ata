@@ -1,0 +1,9 @@
+(* GADT: boş vektörün başı alınamaz (tip hatası) *)
+type zero = Zero
+type 'n succ = Succ of 'n
+type (_, _) vec =
+  | Nil : ('a, zero) vec
+  | Cons : 'a * ('a, 'n) vec -> ('a, 'n succ) vec
+let vhead : type a n. (a, n succ) vec -> a = function Cons (x, _) -> x
+let () = print_int (vhead (Cons (1, Nil)))
+let () = print_int (vhead Nil)

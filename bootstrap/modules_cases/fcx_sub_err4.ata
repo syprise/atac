@@ -1,0 +1,4 @@
+(* alt modülde soyut tip varsa üst düzey açılamaz *)
+module type S = sig module Sub : sig type t val z : t end end
+module A = struct module Sub = struct type t = int let z = 0 end end
+module X = (val (module A : S) : S)

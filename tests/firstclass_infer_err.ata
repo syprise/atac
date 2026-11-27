@@ -1,0 +1,5 @@
+(* paket tipi yazımdan çıkarılamıyorsa `(val e)` hata verir *)
+module type SHOW = sig type t val v : t val show : t -> string end
+let use m =
+  let module M = (val m) in
+  M.show M.v

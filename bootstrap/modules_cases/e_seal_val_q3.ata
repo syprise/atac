@@ -1,0 +1,2 @@
+module N = struct type u = int end
+module M : sig val a : N.u -> Z.v end = struct let a x = x end

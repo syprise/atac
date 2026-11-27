@@ -1,0 +1,36 @@
+1057
+348
+Lbig
+Lzero
+Lp3
+Lpop
+L?
+Ljmp4
+OON
+O?
+OLp8
+OLadd
+O?
+O?
+N
+M6
+3 403 -1 2 2000 60 -8 -7 -9
+Uyarı (satır 67, sütun 3): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: S2 (M (Pop, _))
+    match x with
+    ^
+8 9 1 1 3 10 20 77 2 3 4 5
+5
+0,0,2
+Uyarı (satır 96, sütun 12): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: M _
+  let mf x = match x with L (Push n) -> n | L Pop -> 1 | L Add -> 2 | O (L Pop) -> 3 | N -> 4
+             ^
+14
+mf1: hiçbir desen eşleşmedi
+mf2: hiçbir desen eşleşmedi
+mf3: hiçbir desen eşleşmedi
+3
+20
+8
+105
+A?
+5

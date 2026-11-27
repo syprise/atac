@@ -1,0 +1,2 @@
+module type S = sig type t val v : t end
+let f x = match x with (module M : S) -> 1

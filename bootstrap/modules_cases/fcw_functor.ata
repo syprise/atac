@@ -1,0 +1,13 @@
+module type ELT = sig type t val show : t -> string end
+module type BOX = sig type t val v : t val show : t -> string end
+module Make (E : ELT) = struct
+  type t = E.t
+  let v : t option = None
+  let show = function None -> "none" | Some x -> E.show x
+end
+module IE = struct type t = int let show = string_of_int end
+module B = struct type t = int let v = 3 let show = string_of_int end
+module type OPT = sig type t val v : t option val show : t option -> string end
+module IM = Make (IE)
+let p = (module IM : OPT with type t = int)
+let n = let module X = (val p) in X.show X.v

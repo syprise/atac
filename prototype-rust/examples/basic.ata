@@ -1,0 +1,28 @@
+type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree
+
+let rec insert x = function
+  | Leaf -> Node (Leaf, x, Leaf)
+  | Node (l, v, r) ->
+    if x < v then Node (insert x l, v, r)
+    else if x > v then Node (l, v, insert x r)
+    else Node (l, v, r)
+
+let rec to_list = function
+  | Leaf -> []
+  | Node (l, v, r) -> to_list l @ [v] @ to_list r
+
+let rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
+
+let t = List.fold_left (fun acc x -> insert x acc) Leaf [5; 3; 8; 1; 4; 7; 9]
+let sorted = to_list t
+let words = List.map string_of_int sorted
+let () = print_endline (String.concat ", " words)
+let () = print_endline ("fib 25 = " ^ string_of_int (fib 25))
+let pair = (1, "a")
+let id2 = id
+let l = [1;2;3] |> List.map (fun x -> x * x)
+let r = ref 0
+let () = List.iter (fun x -> r := !r + x) [1;2;3;4]
+let total = !r
+let s = List.sort compare [3;1;2]
+let o = Some (Some (-1))

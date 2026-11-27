@@ -1,0 +1,13 @@
+(* paketleme ve açma modül gövdesinin içinde, imzalı modül, iç içe paketler *)
+module type COUNTER = sig type t = int val zero : t val next : t -> t end
+module type HOLDER = sig val get : (module COUNTER) -> int end
+module Up = struct type t = int let zero = 0 let next x = x + 1 end
+module Util : sig val p : (module COUNTER) val run : (module COUNTER) -> int end = struct
+  let p = (module Up : COUNTER)
+  let run c = let module C = (val c : COUNTER) in C.next (C.next C.zero)
+end
+module H : HOLDER = struct
+  let get c = Util.run c
+end
+module Packed = (val Util.p : COUNTER)
+let () = print_int (H.get Util.p + Packed.next Packed.zero); print_newline ()

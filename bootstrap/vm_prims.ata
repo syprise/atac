@@ -1,0 +1,94 @@
+(* Yerlesik islevler (src/eval.ml prim_defs nin Atac karsiligi). Sira, desugar yuva sirasiyla (0..50) aynidir. *)
+
+let vm_nop2 = fun _ _ -> VUnit
+let vm_nop3 = fun _ _ _ -> VUnit
+
+let vm_mk1 n f = { vp_name = n; vp_arity = 1; vp_f1 = f; vp_f2 = vm_nop2; vp_f3 = vm_nop3 }
+let vm_mk2 n f = { vp_name = n; vp_arity = 2; vp_f1 = (fun _ -> VUnit); vp_f2 = f; vp_f3 = vm_nop3 }
+let vm_mk3 n f = { vp_name = n; vp_arity = 3; vp_f1 = (fun _ -> VUnit); vp_f2 = vm_nop2; vp_f3 = f }
+
+let vm_int2 n f = vm_mk2 n (fun a b -> VInt (f (vm_int a) (vm_int b)))
+let vm_flt2 n f = vm_mk2 n (fun a b -> VFloat (f (vm_flt a) (vm_flt b)))
+let vm_cmp2 n p = vm_mk2 n (fun a b -> VBool (p (vm_compare a b)))
+
+let vm_div a b =
+  let d = vm_int b in
+  if d = 0 then raise (VmRuntime "Division_by_zero") else VInt (vm_int a / d)
+
+let vm_modulo a b =
+  let d = vm_int b in
+  if d = 0 then raise (VmRuntime "Division_by_zero") else VInt (vm_int a mod d)
+
+let rec vm_strs l =
+  match l with
+  | VCon (_, _, Some (VTup [h; t])) -> vm_str h :: vm_strs t
+  | _ -> []
+
+let rec vm_chars l =
+  match l with
+  | VCon (_, _, Some (VTup [h; t])) -> Char.chr (vm_chr h) :: vm_chars t
+  | _ -> []
+
+let vm_prim_table = [
+  vm_int2 "+" (fun x y -> x + y);
+  vm_int2 "-" (fun x y -> x - y);
+  vm_int2 "*" (fun x y -> x * y);
+  vm_mk2 "/" vm_div;
+  vm_mk2 "mod" vm_modulo;
+  vm_mk1 "~-" (fun a -> VInt (0 - vm_int a));
+  vm_flt2 "+." (fun x y -> x +. y);
+  vm_flt2 "-." (fun x y -> x -. y);
+  vm_flt2 "*." (fun x y -> x *. y);
+  vm_flt2 "/." (fun x y -> x /. y);
+  vm_mk1 "~-." (fun a -> VFloat ((-1.0) *. vm_flt a));
+  vm_mk1 "sqrt" (fun a -> VFloat (sqrt (vm_flt a)));
+  vm_mk2 "^" (fun a b -> VStr (vm_str a ^ vm_str b));
+  vm_cmp2 "=" (fun c -> c = 0);
+  vm_cmp2 "<>" (fun c -> c <> 0);
+  vm_cmp2 "<" (fun c -> c < 0);
+  vm_cmp2 ">" (fun c -> c > 0);
+  vm_cmp2 "<=" (fun c -> c <= 0);
+  vm_cmp2 ">=" (fun c -> c >= 0);
+  vm_mk2 "compare" (fun a b -> let c = vm_compare a b in VInt (if c < 0 then (-1) else if c > 0 then 1 else 0));
+  vm_mk1 "not" (fun a -> VBool (not (vm_bool a)));
+  vm_mk1 "print_string" (fun a -> print_string (vm_str a); VUnit);
+  vm_mk1 "print_endline" (fun a -> print_endline (vm_str a); VUnit);
+  vm_mk1 "print_int" (fun a -> print_string (string_of_int (vm_int a)); VUnit);
+  vm_mk1 "print_float" (fun a -> print_string (string_of_float (vm_flt a)); VUnit);
+  vm_mk1 "print_newline" (fun _ -> print_newline (); VUnit);
+  vm_mk1 "string_of_int" (fun a -> VStr (string_of_int (vm_int a)));
+  vm_mk1 "string_of_float" (fun a -> VStr (string_of_float (vm_flt a)));
+  vm_mk1 "int_of_string" (fun a -> VInt (int_of_string (vm_str a)));
+  vm_mk1 "float_of_int" (fun a -> VFloat (float_of_int (vm_int a)));
+  vm_mk1 "int_of_float" (fun a -> (let f = vm_flt a in VInt (if f >= (-4611686018427387904.0) && f < 4611686018427387904.0 then int_of_float f else 0)));
+  vm_mk1 "Char.code" (fun a -> VInt (vm_chr a));
+  vm_mk1 "Char.chr" (fun a -> let c = Char.chr (vm_int a) in VChar (Char.code c));
+  vm_mk1 "Char.to_string" (fun a -> VStr (Char.to_string (Char.chr (vm_chr a))));
+  vm_mk1 "print_char" (fun a -> print_string (Char.to_string (Char.chr (vm_chr a))); VUnit);
+  vm_mk2 "String.get" (fun a b -> VChar (Char.code (String.get (vm_str a) (vm_int b))));
+  vm_mk2 "String.make" (fun a b -> VStr (String.make (vm_int a) (Char.chr (vm_chr b))));
+  vm_mk1 "String.length" (fun a -> VInt (String.length (vm_str a)));
+  vm_mk3 "String.sub" (fun a b c -> VStr (String.sub (vm_str a) (vm_int b) (vm_int c)));
+  vm_mk2 "String.concat" (fun a b -> VStr (String.concat (vm_str a) (vm_strs b)));
+  vm_mk1 "float_of_string" (fun a -> VFloat (float_of_string (vm_str a)));
+  vm_mk1 "read_file" (fun a -> VStr (read_file (vm_str a)));
+  vm_mk1 "Sys.args" (fun _ -> vm_list_of_host (vm_map (fun s -> VStr s) vm_hs.g_args));
+  vm_mk1 "String.to_list" (fun a -> vm_list_of_host (vm_map (fun c -> VChar (Char.code c)) (String.to_list (vm_str a))));
+  vm_mk1 "String.of_list" (fun a -> VStr (String.of_list (vm_chars a)));
+  vm_mk1 "ref" (fun a -> VRefV (ref a));
+  vm_mk1 "!" (fun a -> match a with VRefV r -> !r | _ -> vm_bad "ref bekleniyordu");
+  vm_mk2 ":=" (fun a b -> match a with VRefV r -> r := b; VUnit | _ -> vm_bad "ref bekleniyordu");
+  vm_mk1 "raise" (fun a -> raise (VmRaise a));
+  vm_mk1 "failwith" (fun a -> raise (VmRuntime ("Failure: " ^ vm_str a)));
+  vm_mk1 "exit" (fun a -> exit (vm_int a));
+  vm_mk2 "write_file" (fun a b -> write_file (vm_str a) (vm_str b); VUnit);
+  vm_mk1 "Obj.magic" (fun a -> a);
+  vm_mk1 "Sys.command" (fun a -> VInt (Sys.command (vm_str a)))
+]
+
+let rec vm_prim_find name l =
+  match l with
+  | [] -> raise (VmRuntime ("iç hata: bilinmeyen yerleşik işlev " ^ name))
+  | p :: r -> if p.vp_name = name then p else vm_prim_find name r
+
+let vm_prim_of_name name = vm_prim_find name vm_prim_table

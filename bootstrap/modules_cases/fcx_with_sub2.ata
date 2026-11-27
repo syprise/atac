@@ -1,0 +1,21 @@
+(* adlandırılmış alt imza, kullanım yerinde tanımlı tip, mühürlemede ve functor sonucunda `with type Sub.t` *)
+module type SUB = sig type t val v : t val inc : t -> t end
+module type S = sig module Sub : SUB val name : string end
+type id = Id of int
+module M = struct
+  module Sub = struct type t = id let v = Id 1 let inc (Id n) = Id (n + 1) end
+  let name = "m"
+end
+let p = (module M : S with type Sub.t = id)
+let f (x : (module S with type Sub.t = id)) =
+  let module X = (val x : S with type Sub.t = id) in
+  match X.Sub.inc X.Sub.v with Id n -> X.name ^ string_of_int n
+let () = print_endline (f p)
+(* mühürleme: with ile kısıtlı imza, alt modül tipi somut kalır *)
+module Sealed : S with type Sub.t = id = M
+let () = match Sealed.Sub.inc Sealed.Sub.v with Id n -> print_int n; print_newline ()
+(* functor sonucu *)
+module F (X : SUB) = struct module Sub = X let name = "f" end
+module FM = F (struct type t = id let v = Id 10 let inc (Id n) = Id (n * 2) end)
+let q = (module FM : S with type Sub.t = id)
+let () = print_endline (f q)

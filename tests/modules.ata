@@ -1,0 +1,46 @@
+module Counter = struct
+  type t = { mutable n : int }
+  exception Overflow of int
+  let make () = { n = 0 }
+  let incr c = if c.n >= 3 then raise (Overflow c.n) else c.n <- c.n + 1
+  let get c = c.n
+end
+
+module type STACK = sig
+  type 'a t
+  val empty : 'a t
+  val push : 'a -> 'a t -> 'a t
+  val pop : 'a t -> ('a * 'a t) option
+  val size : 'a t -> int
+end
+
+module Stack : STACK = struct
+  type 'a t = Nil | Cons of 'a * 'a t
+  let empty = Nil
+  let push x s = Cons (x, s)
+  let pop = function Nil -> None | Cons (x, s) -> Some (x, s)
+  let rec size = function Nil -> 0 | Cons (_, s) -> 1 + size s
+end
+
+module Shape = struct
+  type shape = Circle of int | Rect of int * int
+  let area = function Circle r -> 3 * r * r | Rect (a, b) -> a * b
+  module Util = struct
+    let double x = x * 2
+    let quad x = double (double x)
+  end
+end
+
+open Shape
+let a = area (Rect (3, 4)) + Util.quad 2 + Shape.Util.double 1
+let c = Counter.make ()
+let _ = Counter.incr c; Counter.incr c
+let r = try Counter.incr c; Counter.incr c; 0 with Counter.Overflow k -> k
+let s = Stack.push 1 (Stack.push 2 Stack.empty)
+let sz = Stack.size s
+let top = match Stack.pop s with Some (x, _) -> x | None -> -1
+module L = List
+let l = L.map (fun x -> x + 1) [1; 2; 3]
+let l2 = let open List in rev (map succ [1; 2])
+let shape_is = match Circle 2 with Circle _ -> "c" | Rect _ -> "r"
+let _ = print_int (a + Counter.get c + r + sz + top + List.length l + List.length l2); print_newline ()

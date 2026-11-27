@@ -1,0 +1,22 @@
+module A = struct
+  let x = 1
+  let f y = x + y
+  module B = struct
+    let x = 10
+    let g y = x + y + A.x
+  end
+end
+open A
+let x = 100
+let r1 = f 1 + B.g 1 + x
+let map = 7
+let r2 = List.map (fun v -> v + map) [1]
+open List
+let r3 = length [1; 2; 3]
+let length = 42
+let r4 = length
+type color = Red | Green
+module C = struct type color = Blue | Yellow let all = [Blue; Yellow] end
+let g = function C.Blue -> 1
+let h c = match c with Red -> 0
+let _ = print_int (r1 + hd r2 + r3 + r4); print_newline ()

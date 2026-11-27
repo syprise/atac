@@ -1,0 +1,4 @@
+(* takma adın kapsamı `in` gövdesiyle sınırlıdır *)
+module A = struct let f () = 1 end
+let a = let module X = A in X.f ()
+let b = X.f ()

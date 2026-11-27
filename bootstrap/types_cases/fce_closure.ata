@@ -1,0 +1,2 @@
+module type S = sig type t val v : t val f : t -> int end
+let leak (m : (module S)) = let module X = (val m : S) in fun () -> X.v

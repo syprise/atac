@@ -1,0 +1,2 @@
+module type S = sig type 'a t end
+module M : S with type t = int = struct type 'a t = int end

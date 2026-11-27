@@ -1,0 +1,14 @@
+exception Neg of int
+exception Oops
+
+let safe_div a b = try a / b with Division_by_zero -> 0
+let check n = if n < 0 then raise (Neg n) else n
+let r1 = safe_div 10 0
+let r2 = try check (-5) with Neg k -> k * 2 | Oops -> 0
+let r3 = try failwith "boom" with Failure s -> String.length s
+let r4 = try (try raise Oops with Neg _ -> 1) with Oops -> 2
+let rec find p = function [] -> raise Not_found | x :: r -> if p x then x else find p r
+let r5 = try find (fun x -> x > 5) [1;2;3] with Not_found -> -1
+let r6 = try int_of_string "zz" with Failure _ -> 7
+let r7 = try 1 + 2 with _ -> 0
+let _ = print_int (r1 + r2 + r3 + r4 + r5 + r6 + r7); print_newline ()

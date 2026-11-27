@@ -1,0 +1,32 @@
+(library
+ (name atac)
+ (libraries unix)
+ (flags
+  (:standard -w +a-4-9-40-41-42-44-45-70 -warn-error -a)))
+
+; prelude.ata tek kaynaktır; derleme sırasında OCaml dizgisine gömülür.
+(rule
+ (targets prelude_src.ml)
+ (deps prelude.ata)
+ (action
+  (with-stdout-to
+   prelude_src.ml
+   (progn
+    (echo "let source = {atac|")
+    (cat prelude.ata)
+    (echo "|atac}")))))
+
+; C çalışma zamanı (yerel kod üretimi) OCaml dizgilerine gömülür.
+(rule
+ (targets cruntime.ml)
+ (deps runtime_a.c runtime_b.c runtime_c.c)
+ (action
+  (with-stdout-to
+   cruntime.ml
+   (progn
+    (echo "let a = {atac|")
+    (cat runtime_a.c)
+    (echo "|atac}\nlet b = {atac|")
+    (cat runtime_b.c)
+    (cat runtime_c.c)
+    (echo "|atac}\n")))))

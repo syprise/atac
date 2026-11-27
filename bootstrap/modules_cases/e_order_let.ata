@@ -1,0 +1,2 @@
+module M = struct type t = A end
+let f = let M.B = M.y1 in M.y2

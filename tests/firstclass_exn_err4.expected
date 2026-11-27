@@ -1,0 +1,3 @@
+Modül hatası (satır 6, sütun 16): `X.E` istisnası bir argüman alır; `X.E _` yazın
+    try X.v with X.E -> 0
+                 ^

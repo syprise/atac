@@ -1,0 +1,57 @@
+(* Kernel IR (src/kernel.ml'in Atac karşılığı): yüzey AST'nin indirgendiği çözümlenmiş ara dil.
+   Yerel değişkenler de Bruijn indeksi (0 = en içteki bağlayıcı), globaller yuva numarasıdır.
+   OCaml'daki çalışma zamanı değerleri/bayt kodu burada yoktur; yalnızca sabitler, ilkel işlev adı ve
+   kimlikleri (KPrim1/KPrim2: ad) taşınır. sym (int) yerine dize kullanılır. *)
+
+type kvalue =
+  | KVInt of int
+  | KVFloat of float
+  | KVBool of bool
+  | KVStr of string
+  | KVChar of int
+  | KVUnit
+
+type kexpr =
+  | KConst of kvalue
+  | KLocal of int
+  | KGlobal of int
+  | KCon0 of string * int
+  | KConFn of string * int
+  | KConApp of string * int * kexpr
+  | KTuple of kexpr list
+  | KFun of kexpr
+  | KApp of kexpr * kexpr
+  | KPrim1 of string * kexpr
+  | KPrim2 of string * kexpr * kexpr
+  | KLet of kexpr * kexpr
+  | KLetRec of kexpr list * kexpr
+  | KIf of kexpr * kexpr * kexpr
+  | KMatch of kexpr * karm list * string
+  | KSeq of kexpr * kexpr
+  | KRecord of string list * kexpr list
+  | KField of kexpr * int
+  | KSetField of kexpr * int * kexpr
+  | KWith of kexpr * (int * kexpr) list
+  | KTry of kexpr * karm list
+and karm = { ka_pat : kpat; ka_nvars : int; ka_guard : kexpr option; ka_body : kexpr }
+and kpat =
+  | KPWild
+  | KPVar of int
+  | KPInt of int
+  | KPStr of string
+  | KPChar of int
+  | KPCharRange of int * int
+  | KPBool of bool
+  | KPUnit
+  | KPTuple of kpat list
+  | KPCon of string * int * kpat option
+  | KPOr of kpat * kpat
+  | KPAs of kpat * int
+  | KPRecord of (int * kpat) list
+
+type kitem =
+  | KIExpr of kexpr
+  | KILet of kexpr * kpat * int * (string * int) list
+  | KILetRec of (string * int * kexpr) list
+  | KIType of string
+  | KIException of string

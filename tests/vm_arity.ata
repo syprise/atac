@@ -1,0 +1,29 @@
+(* Çok parametreli çağrılar: doğrudan giriş, kısmi uygulama, fazla argüman, uyumsuz arity *)
+let add3 a b c = a * 100 + b * 10 + c
+let () = print_endline (string_of_int (add3 1 2 3))
+let p1 = add3 4
+let p2 = p1 5
+let () = print_endline (string_of_int (p2 6) ^ " " ^ string_of_int (p1 7 8))
+
+(* fonksiyon döndüren fonksiyon: arity 1, 2 argümanla çağrılır (uyumsuz) *)
+let mk x = let k = x * 2 in fun y -> k + y
+let () = print_endline (string_of_int (mk 5 1))
+
+let twice f x = f (f x)
+let () = print_endline (string_of_int (twice (add3 1 1) 1))
+let () = print_endline (string_of_int (List.fold_left (+) 0 [1; 2; 3; 4]))
+let () = print_endline (string_of_int (List.fold_left (fun a b -> a * 2 + b) 0 [1; 0; 1; 1]))
+let () = print_endline (String.concat "," (List.map (fun n -> string_of_int (add3 0 0 n)) [1; 2; 3]))
+
+let apply2 f a b = f a b
+let () = print_endline (string_of_int (apply2 add3 1 2 3))   (* fazla argüman: apply2 arity 3, add3 curried *)
+let () = print_endline (string_of_int (apply2 (fun a b -> fun c -> a + b + c) 1 2 3))
+
+let rec count a b n = if n = 0 then a + b else count (a + 1) (b + 2) (n - 1)
+let () = print_endline (string_of_int (count 0 0 3000000))
+
+let compose f g x = f (g x)
+let inc = (+) 1
+let () = print_endline (string_of_int (compose inc (compose inc inc) 0))
+let () = print_endline (string_of_int ((fun a b c d -> a + b + c + d) 1 2 3 4))
+let () = print_endline (string_of_int ((fun a b c d e -> a + b + c + d + e) 1 2 3 4 5))

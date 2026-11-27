@@ -1,0 +1,13 @@
+module type ORD = sig type t val cmp : t -> t -> int end
+module Make (O : ORD) = struct
+  let max a b = if O.cmp a b > 0 then a else b
+end
+module IntOrd = struct type t = int let cmp a b = a - b end
+module MI = Make(IntOrd)
+let m = MI.max 3 4
+module R = struct type r = { x : int; mutable y : string } let mk () = { x = 1; y = "a" } end
+open R
+let r = mk ()
+let () = r.y <- "b"
+include R
+let z = r.x

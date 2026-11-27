@@ -1,0 +1,35 @@
+exception Foo of int
+exception Bar
+exception Baz of string * int
+type t = A | B of int | C of t * t
+type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree
+let t1 x = match x with A -> 0 | B n -> n | C (A, _) -> 1
+let t2 x = match x with A -> 0 | B 0 -> 1 | C (B _, C (_, _)) -> 2 | C (_, _) -> 3
+let t3 x = match x with C (A, A) -> 0 | C (B _, _) -> 1 | C (C _, _) -> 2
+let t4 tr = match tr with Leaf -> 0 | Node (Leaf, x, Leaf) -> x
+let t5 tr = match tr with Leaf -> 0 | Node (l, x, r) -> x | Node (Leaf, _, _) -> 1
+let t6 x = match x with B n when n > 0 -> 1 | A -> 2 | C _ -> 3
+let t7 x = match x with B n when n > 0 -> 1 | B n -> 2 | A -> 2 | C _ -> 3 | B _ -> 4
+let t8 x = try x () with Foo n -> n | Bar -> 0
+let t9 x = try x () with Foo 0 -> 1 | Foo _ -> 2 | Foo 3 -> 3
+let t10 x = match x with Foo _ -> 1 | Bar -> 2
+let t11 x = match x with Foo _ -> 1 | _ -> 2 | Bar -> 3
+let t12 x = match x with (A | B _), true -> 1 | C _, false -> 2
+let t13 (x : t) = match (x : t) with (A as a) -> a | B _ -> A
+let t14 x = match x with Some (A | B _) -> 1 | None -> 0
+let t15 x = match x with Some (a, (A | C (_, _))) -> 1 | None -> 0
+let t16 x = (match x with A -> 1); (match x with B _ -> 2)
+let t17 f = fun (A, _) -> f
+let t18 f g = (g (fun (Some x) -> x), (match f with Some _ -> 1))
+let t19 x = if (match x with A -> true | B _ -> false) then 1 else 2
+let t20 x = let r = ref 0 in (match x with A -> r := 1 | B _ -> r := 2 | C _ -> ()); !r
+let t21 x = let rec f y = match y with A -> 1 and g z = match z with B _ -> 2 in f x + g x
+let t22 x = (match x with A -> (1, 0) | B _ -> (2, 3))
+let t23 = let (A, B _) = (A, B 1) in 0
+let t24 x = match x with Baz (s, 1) -> s | Baz ("a", _) -> "b"
+let rec t25 l = match l with [] -> 0 | _ :: t -> 1 + t25 t | [_] -> 7
+let t26 f x = match f x with A -> (match x with A -> 1) | _ -> 0
+let t27 p = match p with (1, 2) | (3, 4) -> 0 | (1, _) -> 1
+let t28 p = match p with ((_, _) as a) -> a
+let t29 xs = List.map (function A -> 1 | B n -> n) xs
+let t30 x = match x with Some (Some (Some 1)) -> 1 | Some (Some None) -> 2 | Some None -> 3 | None -> 4

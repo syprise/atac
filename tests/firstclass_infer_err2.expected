@@ -1,0 +1,3 @@
+Modül hatası (satır 6, sütun 3): `(val e)` için paket tipi bilinmiyor; `(val e : S)` biçiminde imza yazın (paket tipi yalnızca `(module M : S)`, `(e : (module S))` ya da tipi yazılmış bir değişkenden çıkarılır)
+    let module M = (val p) in
+    ^

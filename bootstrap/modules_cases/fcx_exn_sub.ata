@@ -1,0 +1,42 @@
+(* istisna + alt modül birlikte: soyut tipli yük, korumalı kollar, let open, mühürlü modül *)
+module type BOX = sig
+  type t
+  val mk : int -> t
+  val show : t -> string
+  exception Wrong of t
+  module Err : sig
+    exception Fail of string
+    exception Nope
+    val fail : string -> 'a
+  end
+  val check : int -> unit
+end
+module Sealed : BOX = struct
+  type t = int
+  let mk n = n
+  let show n = "#" ^ string_of_int n
+  exception Wrong of t
+  module Err = struct
+    exception Fail of string
+    exception Nope
+    let fail s = raise (Fail s)
+  end
+  let check n = if n > 10 then raise (Wrong n) else if n < 0 then Err.fail "negatif" else if n = 5 then raise Err.Nope
+end
+let test (b : (module BOX)) n =
+  let module B = (val b : BOX) in
+  let open B in
+  try check n; "tamam" with
+  | Wrong w when String.length (show w) > 3 -> "büyük " ^ show w
+  | Wrong w -> "yanlış " ^ show w
+  | Err.Fail s -> "hata: " ^ s
+  | Err.Nope -> "nope"
+  | Failure s -> "failure " ^ s
+let () =
+  let b = (module Sealed : BOX) in
+  List.iter (fun n -> print_endline (test b n)) [ 1; 5; 11; 123; -1 ]
+(* paket dışında kalan istisna yeniden fırlatılır; iç içe try *)
+let () =
+  let module B = (val (module Sealed : BOX) : BOX) in
+  try (try B.check 12; () with B.Err.Fail _ -> print_endline "yanlış kol") with
+  | B.Wrong w -> print_endline ("dış " ^ B.show w)

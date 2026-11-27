@@ -1,0 +1,1 @@
+let rec f : type a. a list -> int = fun l -> match l with [] -> 0 | _ :: t -> 1 + f t

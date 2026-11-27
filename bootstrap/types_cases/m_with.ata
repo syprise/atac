@@ -1,0 +1,5 @@
+module type S = sig type t val v : t end
+module M : S with type t = int = struct type t = int let v = 1 end
+let x = M.v + 1
+module N : S = struct type t = string let v = "s" end
+let y = N.v + 1

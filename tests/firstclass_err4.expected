@@ -1,0 +1,3 @@
+Modül hatası (satır 4, sütun 12): soyut tip içeren paket yalnızca `let module ... in` ile açılabilir
+  module X = (val p : SHOW)
+             ^

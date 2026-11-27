@@ -1,0 +1,26 @@
+module type BASE = sig type t = X | Y | Z val f : t -> int end
+module A = struct type t = X | Y | Z let f x = match x with X -> 1 | Y -> 2 end
+module B = struct include A let g x = match x with Z -> 1 end
+module C = struct
+  include B
+  type t = Only
+  let h x = match x with Only -> 0
+  let i x = match x with Only -> 1 | Only -> 2
+end
+let u1 x = match x with B.X -> 1 | B.Y -> 2
+let u2 x = match x with C.Only -> 1
+module D : BASE = struct type t = X | Y | Z let f x = match x with Z -> 0 end
+let u3 x = match x with D.X -> 1 | D.Z -> 2
+open A
+let u4 x = match x with X -> 1 | Z -> 3
+open B
+let u5 x = match x with Y -> 1
+let u6 x = let open C in match x with Only -> 1
+let u7 x = let open D in match x with X -> 1 | Y -> 2
+module E = struct
+  open A
+  type e = E1 | E2 of t
+  let p x = match x with E2 X -> 1 | E1 -> 2
+  let q x = match x with E2 Y -> 1 | E2 Z -> 2 | E1 -> 3
+end
+let u8 x = match x with E.E2 A.X -> 1

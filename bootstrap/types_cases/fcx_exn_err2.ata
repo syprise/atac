@@ -1,0 +1,4 @@
+(* istisnanın argüman tipi imzayla uyuşmuyor: paketleme konumunda tip hatası *)
+module type S = sig exception E of int val v : int end
+module M = struct exception E of string let v = 1 end
+let _ = (module M : S)

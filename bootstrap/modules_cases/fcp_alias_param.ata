@@ -1,0 +1,6 @@
+module type P = sig type 'a t = 'a list type ('a, 'b) pair = 'a * 'b val mk : 'a -> 'b -> ('a, 'b) pair val l : int t end
+module M = struct type 'a t = 'a list type ('a, 'b) pair = 'a * 'b let mk a b = (a, b) let l = [1] end
+let p = (module M : P)
+let f (m : (module P)) = let module X = (val m) in (X.mk 1 "a", (X.l : int X.t))
+module Q = (val p : P)
+let g : (int, string) Q.pair = Q.mk 1 "x"

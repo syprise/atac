@@ -1,0 +1,3 @@
+let () = print_endline "cikiyor"
+let () = exit 3
+let () = print_endline "gelmez"

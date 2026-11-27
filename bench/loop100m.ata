@@ -1,0 +1,2 @@
+let rec loop i acc = if i = 0 then acc else loop (i - 1) (acc + i)
+let () = print_int (loop 100000000 0); print_newline ()

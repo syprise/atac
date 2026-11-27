@@ -1,0 +1,415 @@
+(* Kapsamlılık ve gereksiz-kol analizi (Maranget); src/exhaust.ml'in Atac karşılığı.
+   OCaml akışı gibi çalışır: Modules.elab_program çıktısı (düz, mangled adlı öğeler) üzerinde; yapıcı/alan
+   tabloları (Types durumundaki ctors/tycons/fields/records karşılığı) elabore edilmiş öğelerdeki
+   `type`/`exception` bildirimlerinden kurulur (prelude dahil). Tablolar, OCaml'daki Hashtbl.replace gibi
+   öne ekleme + ilk eşleşmeyi bulma ile gölgeleme anlamını korur. modules.ata'dan sonra birleştirilir. *)
+
+type sp =
+  | SWild
+  | SCon of string * sp list
+  | SOr of sp list
+
+(* ---------------------------------------------------------------- yardımcılar *)
+
+let rec ex_assoc_opt k l =
+  match l with
+  | [] -> None
+  | (a, b) :: t -> if a = k then Some b else ex_assoc_opt k t
+
+let rec ex_mem_assoc k l =
+  match l with
+  | [] -> false
+  | (a, _) :: t -> if a = k then true else ex_mem_assoc k t
+
+let rec ex_take n l =
+  if n <= 0 then [] else (match l with [] -> [] | x :: t -> x :: ex_take (n - 1) t)
+
+let rec ex_drop n l =
+  if n <= 0 then l else (match l with [] -> [] | _ :: t -> ex_drop (n - 1) t)
+
+let rec ex_find_opt p l =
+  match l with
+  | [] -> None
+  | x :: t -> if p x then Some x else ex_find_opt p t
+
+let rec ex_last_dot cs i best =
+  match cs with
+  | [] -> best
+  | c :: t -> if Char.code c = 46 then ex_last_dot t (i + 1) i else ex_last_dot t (i + 1) best
+
+let ex_first_code s =
+  match String.to_list s with
+  | [] -> 0 - 1
+  | c :: _ -> Char.code c
+
+let rec ex_hex n =
+  let d = n - (n / 16) * 16 in
+  let ds = Char.to_string (Char.chr (if d < 10 then 48 + d else 87 + d)) in
+  if n < 16 then ds else ex_hex (n / 16) ^ ds
+
+let rec ex_is_empty l = match l with [] -> true | _ -> false
+
+(* kod noktasının UTF-8 bayt dizisi (OCaml dizgeleri bayt tabanlı, %S baytları kaçışlar) *)
+let ex_utf8_bytes k =
+  if k < 128 then [k]
+  else if k < 2048 then [192 + k / 64; 128 + k - (k / 64) * 64]
+  else if k < 65536 then
+    [224 + k / 4096; 128 + (k / 64) - (k / 4096) * 64; 128 + k - (k / 64) * 64]
+  else
+    [240 + k / 262144; 128 + (k / 4096) - (k / 262144) * 64;
+     128 + (k / 64) - (k / 4096) * 64; 128 + k - (k / 64) * 64]
+
+let ex_dec3 k =
+  "\\" ^ (if k < 100 then "0" else "") ^ (if k < 10 then "0" else "") ^ string_of_int k
+
+(* OCaml'daki %S: String.escaped ile aynı kaçışlar (bayt bayt) *)
+let ex_quote s =
+  let rec go cs acc =
+    match cs with
+    | [] -> acc
+    | c :: r ->
+      let k = Char.code c in
+      let piece =
+        if k = 34 then "\\\""
+        else if k = 92 then "\\\\"
+        else if k = 10 then "\\n"
+        else if k = 9 then "\\t"
+        else if k = 13 then "\\r"
+        else if k = 8 then "\\b"
+        else if k < 32 || k >= 127 then
+          String.concat "" (List.map ex_dec3 (ex_utf8_bytes k))
+        else Char.to_string c
+      in
+      go r (acc ^ piece)
+  in
+  "\"" ^ go (String.to_list s) "" ^ "\""
+
+(* ---------------------------------------------------------------- tip tabloları *)
+
+(* ctors: ad -> (tip adı, argümanı var mı, gadt mi); tycons: tip adı -> yapıcı adları *)
+let ex_ctors = ref ([] : (string * (string * bool * bool)) list)
+let ex_tycons = ref ([] : (string * string list) list)
+let ex_fields = ref ([] : (string * string) list)
+let ex_records = ref ([] : (string * string list) list)
+
+let ex_def_ctor c ty has g = ex_ctors := (c, (ty, has, g)) :: (!ex_ctors)
+let ex_def_tycon n cs = ex_tycons := (n, cs) :: (!ex_tycons)
+
+let ex_init () =
+  ex_ctors := [];
+  ex_tycons := [];
+  ex_fields := [];
+  ex_records := [];
+  (* Types.create: yerleşik list *)
+  ex_def_tycon "list" ["[]"; "::"];
+  ex_def_ctor "[]" "list" false false;
+  ex_def_ctor "::" "list" true false
+
+let ex_declare_type d =
+  let n = d.tname in
+  match d.tbody with
+  | Record fs ->
+    ex_def_tycon n [];
+    ex_records := (n, List.map (fun (f, _, _) -> f) fs) :: (!ex_records);
+    List.iter (fun (f, _, _) -> ex_fields := (f, n) :: (!ex_fields)) fs
+  | Alias _ -> ex_def_tycon n []
+  | GVariant cs ->
+    ex_def_tycon n (List.map (fun (c, _, _) -> c) cs);
+    List.iter (fun (c, a, _) -> ex_def_ctor c n (a <> None) true) cs
+  | Variant cs ->
+    ex_def_tycon n (List.map (fun (c, _) -> c) cs);
+    List.iter (fun (c, a) -> ex_def_ctor c n (a <> None) false) cs
+
+(* ---------------------------------------------------------------- örnek desenler *)
+
+let rec ex_to_sp p =
+  match p with
+  | PRecord (fs, _) -> (
+    match fs with
+    | [] -> SWild
+    | (f0, _) :: _ -> (
+      match ex_assoc_opt f0 (!ex_fields) with
+      | None -> SWild
+      | Some tn -> (
+        match ex_assoc_opt tn (!ex_records) with
+        | None -> SWild
+        | Some decl ->
+          SCon ("(,)",
+                List.map
+                  (fun f -> match ex_assoc_opt f fs with Some q -> ex_to_sp q | None -> SWild)
+                  decl))))
+  | PWild -> SWild
+  | PVar _ -> SWild
+  | PInt n -> SCon ("#" ^ string_of_int n, [])
+  | PStr s -> SCon ("#" ^ ex_quote s, [])
+  | PCharRange (a, b) -> SCon ("#range " ^ string_of_int a ^ ".." ^ string_of_int b, [])
+  | PChar c ->
+    SCon ("#'" ^ (if c < 128 && c >= 32 then Char.to_string (Char.chr c)
+                  else "\\u{" ^ ex_hex c ^ "}") ^ "'", [])
+  | PBool b -> SCon ((if b then "true" else "false"), [])
+  | PUnit -> SCon ("()", [])
+  | PTuple ps -> SCon ("(,)", List.map ex_to_sp ps)
+  | PCon (c, arg, _) -> SCon (c, (match arg with Some a -> [ex_to_sp a] | None -> []))
+  | PAnnot (q, _) -> ex_to_sp q
+  | PAs (q, _) -> ex_to_sp q
+  | POr (a, b) -> SOr [ex_to_sp a; ex_to_sp b]
+
+let rec ex_show_sp atomic p =
+  match p with
+  | SWild -> "_"
+  | SOr alts -> "(" ^ String.concat " | " (List.map (ex_show_sp false) alts) ^ ")"
+  | SCon (c, args) ->
+    let nm =
+      if ex_first_code c >= 65 && ex_first_code c <= 90 then
+        (let cs = String.to_list c in
+         let i = ex_last_dot cs 0 (0 - 1) in
+         if i < 0 then c else String.sub c (i + 1) (String.length c - i - 1))
+      else c
+    in
+    if nm = "(,)" then "(" ^ String.concat ", " (List.map (ex_show_sp false) args) ^ ")"
+    else
+      (match (nm, args) with
+       | ("::", [SCon (_, [h; t])]) ->
+         let s = ex_show_sp true h ^ " :: " ^ ex_show_sp false t in
+         if atomic then "(" ^ s ^ ")" else s
+       | ("::", [SWild]) -> if atomic then "(_ :: _)" else "_ :: _"
+       | (_, _) ->
+         if ex_first_code nm = 35 then String.sub nm 1 (String.length nm - 1)
+         else
+           (match args with
+            | [] -> nm
+            | a :: _ ->
+              let s = nm ^ " " ^ ex_show_sp true a in
+              if atomic then "(" ^ s ^ ")" else s))
+
+(* ---------------------------------------------------------------- Maranget *)
+
+let rec ex_expand rows =
+  match rows with
+  | [] -> []
+  | (SOr alts :: rest) :: more -> ex_expand (List.map (fun a -> a :: rest) alts @ more)
+  | r :: more -> r :: ex_expand more
+
+let ex_wilds n = List.init n (fun _ -> SWild)
+
+let ex_specialize rows c a =
+  List.filter_map
+    (fun r ->
+      match r with
+      | SCon (d, args) :: rest -> if d = c then Some (args @ rest) else None
+      | SWild :: rest -> Some (ex_wilds a @ rest)
+      | _ -> None)
+    rows
+
+let ex_default_rows rows =
+  List.filter_map (fun r -> match r with SWild :: rest -> Some rest | _ -> None) rows
+
+let ex_heads rows =
+  List.fold_left
+    (fun acc r ->
+      match r with
+      | SCon (c, args) :: _ ->
+        if ex_mem_assoc c acc then acc else acc @ [(c, List.length args)]
+      | _ -> acc)
+    [] rows
+
+let ex_sig_of c arity =
+  if ex_first_code c = 35 then None
+  else if c = "(,)" then Some [(c, arity)]
+  else if c = "()" then Some [(c, 0)]
+  else if c = "true" || c = "false" then Some [("true", 0); ("false", 0)]
+  else
+    (match ex_assoc_opt c (!ex_ctors) with
+     | None -> None
+     | Some (tn, _, _) ->
+       if tn = "exn" then None
+       else
+         (match ex_assoc_opt tn (!ex_tycons) with
+          | None -> None
+          | Some cs ->
+            Some (List.map
+                    (fun k ->
+                      let has =
+                        match ex_assoc_opt k (!ex_ctors) with
+                        | Some (_, h, _) -> h
+                        | None -> false
+                      in
+                      (k, (if has then 1 else 0)))
+                    cs)))
+
+let ex_complete_sig hs =
+  match hs with
+  | [] -> None
+  | (c, a) :: _ -> (
+    match ex_sig_of c a with
+    | None -> None
+    | Some sg ->
+      if List.for_all (fun (k, _) -> ex_mem_assoc k hs) sg then Some sg else None)
+
+let rec ex_useful rows q =
+  match q with
+  | [] -> ex_is_empty rows
+  | q0 :: qrest -> (
+    let rows = ex_expand rows in
+    match q0 with
+    | SOr alts -> List.exists (fun a -> ex_useful rows (a :: qrest)) alts
+    | SCon (c, args) -> ex_useful (ex_specialize rows c (List.length args)) (args @ qrest)
+    | SWild -> (
+      let hs = ex_heads rows in
+      match ex_complete_sig hs with
+      | Some sg -> List.exists (fun (k, a) -> ex_useful (ex_specialize rows k a) (ex_wilds a @ qrest)) sg
+      | None -> ex_useful (ex_default_rows rows) qrest))
+
+let rec ex_missing rows n =
+  if n = 0 then (if ex_is_empty rows then Some [] else None)
+  else
+    (let rows = ex_expand rows in
+     let hs = ex_heads rows in
+     match ex_complete_sig hs with
+     | Some sg ->
+       let rec try_ctors l =
+         match l with
+         | [] -> None
+         | (k, a) :: rest -> (
+           match ex_missing (ex_specialize rows k a) (a + n - 1) with
+           | Some w -> Some (SCon (k, ex_take a w) :: ex_drop a w)
+           | None -> try_ctors rest)
+       in
+       try_ctors sg
+     | None -> (
+       match ex_missing (ex_default_rows rows) (n - 1) with
+       | None -> None
+       | Some w ->
+         let head =
+           match hs with
+           | (c, a) :: _ -> (
+             match ex_sig_of c a with
+             | Some sg -> (
+               match ex_find_opt (fun (k, _) -> not (ex_mem_assoc k hs)) sg with
+               | Some (k, a2) -> SCon (k, ex_wilds a2)
+               | None -> SWild)
+             | None -> SWild)
+           | [] -> SWild
+         in
+         Some (head :: w)))
+
+(* ---------------------------------------------------------------- uyarılar *)
+
+let ex_out = ref ([] : (int * int * string) list)
+
+let ex_warn l c msg = ex_out := (l, c, msg) :: (!ex_out)
+
+let ex_check_irrefutable p l c =
+  match ex_missing [[ex_to_sp p]] 1 with
+  | Some (w :: _) ->
+    ex_warn l c ("Bu desen kapsamlı değil; eşleşmeyen bir örnek: " ^ ex_show_sp false w)
+  | _ -> ()
+
+let rec ex_has_gadt p =
+  match p with
+  | PCon (k, a, _) ->
+    (match ex_assoc_opt k (!ex_ctors) with Some (_, _, g) -> g | None -> false)
+    || (match a with Some q -> ex_has_gadt q | None -> false)
+  | PTuple ps -> List.exists ex_has_gadt ps
+  | PAnnot (q, _) -> ex_has_gadt q
+  | PAs (q, _) -> ex_has_gadt q
+  | POr (a, b) -> ex_has_gadt a || ex_has_gadt b
+  | PRecord (fs, _) -> List.exists (fun (_, q) -> ex_has_gadt q) fs
+  | _ -> false
+
+let ex_check_match l c arms =
+  let rows = ref [] in
+  List.iter
+    (fun a ->
+      let s = ex_to_sp a.pat in
+      if not (ex_useful (!rows) [s]) then
+        ex_warn a.body.l a.body.c "Bu kol hiçbir zaman eşleşmez (önceki kollar kapsıyor)";
+      (match a.guard with None -> rows := (!rows) @ [[s]] | Some _ -> ()))
+    arms;
+  if not (List.exists (fun a -> ex_has_gadt a.pat) arms) then
+    (match ex_missing (!rows) 1 with
+     | Some (w :: _) ->
+       ex_warn l c ("Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: " ^ ex_show_sp false w)
+     | _ -> ())
+
+let rec ex_walk (e : expr) =
+  match e.e with
+  | Int _ -> ()
+  | Float _ -> ()
+  | Str _ -> ()
+  | Char _ -> ()
+  | Bool _ -> ()
+  | Unit -> ()
+  | Var _ -> ()
+  | Con _ -> ()
+  | Tuple es -> List.iter ex_walk es
+  | App (f, a) -> ex_walk f; ex_walk a
+  | Fun (p, b) -> ex_check_irrefutable p e.l e.c; ex_walk b
+  | Let (p, e1, e2) -> ex_check_irrefutable p e1.l e1.c; ex_walk e1; ex_walk e2
+  | LetRec (bs, body) -> List.iter (fun (_, x) -> ex_walk x) bs; ex_walk body
+  | If (a, b, d) -> ex_walk a; ex_walk b; ex_walk d
+  | Match (s, arms) ->
+    ex_walk s;
+    ex_check_match e.l e.c arms;
+    List.iter ex_walk_arm arms
+  | Seq (a, b) -> ex_walk a; ex_walk b
+  | Annot (x, _) -> ex_walk x
+  | LocAbs (_, _, x) -> ex_walk x
+  | LetOpen (_, x) -> ex_walk x
+  | Pack _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | LetModVal _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | LetModAlias _ -> failwith "Pack/LetModVal elaborasyondan sonra kalmamalı"
+  | ERecord fs -> List.iter (fun (_, x) -> ex_walk x) fs
+  | EField (x, _) -> ex_walk x
+  | EWith (x, fs) -> ex_walk x; List.iter (fun (_, y) -> ex_walk y) fs
+  | ESetField (x, _, y) -> ex_walk x; ex_walk y
+  | Try (b, arms) -> ex_walk b; List.iter ex_walk_arm arms
+
+and ex_walk_arm a =
+  (match a.guard with Some g -> ex_walk g | None -> ());
+  ex_walk a.body
+
+(* Bir öğe: bildirimleri tablolara işler (Types.check_item'ın ctors/tycons/fields/records etkisi),
+   ifadeleri denetler. Elabore edilmiş öğelerde modül öğesi kalmaz. *)
+let ex_check_item it =
+  match it with
+  | IExpr e -> ex_walk e
+  | ILet (p, e) -> ex_check_irrefutable p e.l e.c; ex_walk e
+  | ILetRec bs -> List.iter (fun (_, e) -> ex_walk e) bs
+  | IType d -> ex_declare_type d
+  | IException (c, a, _) -> ex_def_ctor c "exn" (a <> None) false
+  | IModule _ -> ()
+  | IModType (_, _, _) -> ()
+  | IOpen (_, _) -> ()
+  | IInclude (_, _) -> ()
+  | ICoerce _ -> ()
+
+(* Dönüş: uyarılar (satır, sütun, mesaj), öğe sırasıyla *)
+let ex_exhaust_item it =
+  ex_out := [];
+  ex_check_item it;
+  List.rev (!ex_out)
+
+let ex_prim_names =
+  ["Char.code"; "Char.chr"; "Char.to_string"; "String.get"; "String.make"; "String.length";
+   "String.sub"; "String.concat"; "Sys.args"; "String.to_list"; "String.of_list"; "Sys.command"; "Obj.magic"]
+
+let ex_exhaust_dump src =
+  ex_init ();
+  try
+    register_prim_modules ex_prim_names;
+    let pre = elab_program (parse_program (prelude_src)) in
+    List.iter (fun it -> ignore (ex_exhaust_item it)) pre;
+    let items = elab_program (parse_program src) in
+    String.concat ""
+      (List.map
+         (fun it ->
+           String.concat ""
+             (List.map
+                (fun (l, c, m) -> "WARN " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n")
+                (ex_exhaust_item it)))
+         items)
+  with
+  | Lex_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+  | Parse_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+  | Compile_error (m, (l, c)) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"

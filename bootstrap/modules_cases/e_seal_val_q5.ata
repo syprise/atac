@@ -1,0 +1,2 @@
+module N = struct type u = int end
+module M : sig type t val a : N.zz end = struct type t = int let a = 1 end

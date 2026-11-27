@@ -1,0 +1,6 @@
+module type ORDERED = sig
+  type t
+  val compare : t -> t -> int
+end
+module F (O : ORDERED) = struct let f = O.compare end
+module G = F (struct type t = int end)

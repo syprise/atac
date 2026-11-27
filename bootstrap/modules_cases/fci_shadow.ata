@@ -1,0 +1,5 @@
+module type S = sig type t val v : t end
+module M = struct type t = int let v = 1 end
+let p = (module M : S)
+let ok = let module X = (val p) in 1
+let bad1 = let p = 3 in let module X = (val p) in 1

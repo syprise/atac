@@ -1,0 +1,22 @@
+type pt = { x : int; y : int }
+type person = { name : string; mutable age : int; loc : pt }
+let p = { x = 1; y = 2 }
+let q = { y = 5; x = 6 }
+let r = { name = "a"; loc = p; age = 3 }
+let px = p.x
+let a1 = r.loc.y
+let () = r.age <- 4
+let s = { r with age = 5 }
+let t = { r with age = 6; name = "b" }
+let u = { p with y = (match 1 with 1 -> 2 | _ -> 3) }
+let f { x = a; y = b } = a + b
+let g = function { x = 0; _ } -> 0 | { y; _ } -> y
+let h = function { x = 0; y = 1 } -> 0 | { y = 2; x = _ } -> 1 | _ -> 2
+let i { loc = { x; y }; name; _ } = x + y
+let j = function ({ x; _ } as pp) -> pp.x + x
+let k = fun r -> r.age <- 1
+type m = { mutable c : int }
+let cnt = { c = 0 }
+let incr_c () = cnt.c <- cnt.c + 1; cnt.c
+let l = [ { x = 1; y = 2 }; { x = 3; y = 4 } ]
+let w = (fun r -> { r with x = r.y }) p

@@ -1,0 +1,9 @@
+module type P = sig val id : 'a -> 'a val twice : ('a -> 'a) -> 'a -> 'a end
+module M = struct let id x = x let twice f x = f (f x) end
+let p = (module M : P)
+module Q = (val p : P)
+let a = (Q.id 1, Q.id "s", Q.twice (fun x -> x + 1) 0)
+let use (m : (module P)) =
+  let module X = (val m) in
+  let f = X.id in
+  (f 1, f "s")

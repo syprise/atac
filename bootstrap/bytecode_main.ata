@@ -1,0 +1,165 @@
+(* bayt kodu sürücüsü: `atac birleşik.ata dosya.ata` -> OCaml'daki `atac --bcdump dosya.ata` ile aynı döküm.
+   Hat desugar_main.ata ile aynıdır; her Kernel öğesi bg_compile_toplevel ile derlenip dökülür. *)
+
+exception Ds_exit
+
+let kd_q s = "\"" ^ dump_escape s ^ "\""
+let kd_par l = "(" ^ String.concat " " l ^ ")"
+let kd_opt f o = match o with None -> "-" | Some x -> f x
+let kd_bs b = if b then "true" else "false"
+
+let rec kd_pat p =
+  match p with
+  | KPWild -> "pwild"
+  | KPVar k -> kd_par ["pvar"; string_of_int k]
+  | KPInt n -> kd_par ["pint"; string_of_int n]
+  | KPStr s -> kd_par ["pstr"; kd_q s]
+  | KPChar c -> kd_par ["pchar"; string_of_int c]
+  | KPCharRange (a, b) -> kd_par ["prange"; string_of_int a; string_of_int b]
+  | KPBool b -> kd_par ["pbool"; kd_bs b]
+  | KPUnit -> "punit"
+  | KPTuple ps -> kd_par ("ptuple" :: List.map kd_pat ps)
+  | KPCon (c, t, a) -> kd_par ["pcon"; kd_q c; string_of_int t; kd_opt kd_pat a]
+  | KPOr (a, b) -> kd_par ["por"; kd_pat a; kd_pat b]
+  | KPAs (p, k) -> kd_par ["pas"; kd_pat p; string_of_int k]
+  | KPRecord fs -> kd_par ("prec" :: List.map (fun (i, p) -> kd_par [string_of_int i; kd_pat p]) fs)
+
+let bd_i = string_of_int
+
+let rec bd_val v =
+  match v with
+  | BInt n -> kd_par ["int"; bd_i n]
+  | BFloat f -> kd_par ["float"; string_of_float f]
+  | BStr s -> kd_par ["str"; kd_q s]
+  | BChar c -> kd_par ["char"; bd_i c]
+  | BBool b -> kd_par ["bool"; kd_bs b]
+  | BUnit -> "unit"
+  | BTuple vs -> kd_par ("tuple" :: List.map bd_val vs)
+  | BCon (c, t, a) -> kd_par ["con"; kd_q c; bd_i t; kd_opt bd_val a]
+  | BConFn (c, t) -> kd_par ["confn"; kd_q c; bd_i t]
+  | BPrim p -> kd_par ["prim"; kd_q p]
+
+let bd_loc l =
+  match l with
+  | BLSlot n -> kd_par ["s"; bd_i n]
+  | BLCap n -> kd_par ["c"; bd_i n]
+  | BLDead -> "dead"
+
+let bd_opd o =
+  match o with
+  | BOStk -> "stk"
+  | BOLoc n -> kd_par ["l"; bd_i n]
+  | BOCap n -> kd_par ["c"; bd_i n]
+  | BOConst v -> kd_par ["k"; bd_val v]
+  | BOGlobal n -> kd_par ["g"; bd_i n]
+
+let bd_locs l = kd_par (List.map bd_loc l)
+
+let rec bd_code c =
+  kd_par ["code"; kd_q c.bc_name; bd_i c.bc_nparams; bd_i c.bc_maxstack;
+          kd_par (List.map bd_instr c.bc_instrs); kd_opt bd_ref c.bc_wrap]
+and bd_ref r =
+  match r with
+  | BCode c -> bd_code c
+  | BUp n -> kd_par ["up"; bd_i n]
+and bd_instr ins =
+  match ins with
+  | BIConst v -> kd_par ["const"; bd_val v]
+  | BILocal n -> kd_par ["local"; bd_i n]
+  | BICap n -> kd_par ["cap"; bd_i n]
+  | BIGlobal n -> kd_par ["global"; bd_i n]
+  | BIPop -> "pop"
+  | BISlide n -> kd_par ["slide"; bd_i n]
+  | BIDrop n -> kd_par ["drop"; bd_i n]
+  | BICon (c, t) -> kd_par ["con"; kd_q c; bd_i t]
+  | BITuple n -> kd_par ["tuple"; bd_i n]
+  | BIClosure (c, l) -> kd_par ["closure"; bd_ref c; bd_locs l]
+  | BIMkRec cs -> kd_par ["mkrec"; kd_par (List.map (fun (c, l) -> kd_par [bd_ref c; bd_locs l]) cs)]
+  | BICall -> "call"
+  | BITailCall -> "tailcall"
+  | BIRet -> "ret"
+  | BIPrim1 p -> kd_par ["prim1"; kd_q p]
+  | BIPrim2 p -> kd_par ["prim2"; kd_q p]
+  | BIArith (k, p, a, b) -> kd_par ["arith"; bd_i k; kd_q p; bd_opd a; bd_opd b]
+  | BIJmpCmp (k, p, a, b, t) -> kd_par ["jmpcmp"; bd_i k; kd_q p; bd_opd a; bd_opd b; bd_i t]
+  | BIPap c -> kd_par ["pap"; bd_ref c]
+  | BIEnter (c, n, m) -> kd_par ["enter"; bd_ref c; bd_i n; bd_i m]
+  | BICallN (n, o) -> kd_par ["calln"; bd_i n; bd_opd o]
+  | BITailCallN (n, o) -> kd_par ["tailcalln"; bd_i n; bd_opd o]
+  | BICallO o -> kd_par ["callo"; bd_opd o]
+  | BITailCallO o -> kd_par ["tailcallo"; bd_opd o]
+  | BIJmp t -> kd_par ["jmp"; bd_i t]
+  | BIJmpNot t -> kd_par ["jmpnot"; bd_i t]
+  | BIRecord fs -> kd_par ["record"; kd_par (List.map kd_q fs)]
+  | BIField n -> kd_par ["field"; bd_i n]
+  | BISetField n -> kd_par ["setfield"; bd_i n]
+  | BIWithCopy -> "withcopy"
+  | BIWithSet n -> kd_par ["withset"; bd_i n]
+  | BIMatch -> "match"
+  | BISwitch (t, d) -> kd_par ["switch"; kd_par (List.map bd_i t); bd_i d]
+  | BIReserve n -> kd_par ["reserve"; bd_i n]
+  | BIStoreSlot n -> kd_par ["storeslot"; bd_i n]
+  | BIDup -> "dup"
+  | BIPTag (a, b) -> kd_par ["ptag"; bd_i a; bd_i b]
+  | BIPArgStore n -> kd_par ["pargstore"; bd_i n]
+  | BIPNthStore (a, b) -> kd_par ["pnthstore"; bd_i a; bd_i b]
+  | BIPFieldStore (a, b) -> kd_par ["pfieldstore"; bd_i a; bd_i b]
+  | BIPArg -> "parg"
+  | BIPNth n -> kd_par ["pnth"; bd_i n]
+  | BIPField n -> kd_par ["pfield"; bd_i n]
+  | BIPInt (n, t) -> kd_par ["pint"; bd_i n; bd_i t]
+  | BIPStr (s, t) -> kd_par ["pstr"; kd_q s; bd_i t]
+  | BIPChar (n, t) -> kd_par ["pchar"; bd_i n; bd_i t]
+  | BIPCharRange (a, b, t) -> kd_par ["pcharrange"; bd_i a; bd_i b; bd_i t]
+  | BIPBool (b, t) -> kd_par ["pbool"; kd_bs b; bd_i t]
+  | BIFail m -> kd_par ["fail"; kd_q m]
+  | BITry t -> kd_par ["try"; bd_i t]
+  | BIPopTry -> "poptry"
+  | BIReraise -> "reraise"
+
+let bd_item it =
+  match it with
+  | KIExpr e -> kd_par ["expr"; bd_code (bg_compile_toplevel e)]
+  | KILet (e, p, n, binds) ->
+    kd_par ["let"; bd_code (bg_compile_toplevel e); kd_pat p; string_of_int n;
+            kd_par (List.map (fun (x, s) -> kd_par [kd_q x; string_of_int s]) binds)]
+  | KILetRec binds ->
+    kd_par ["letrec"; kd_par (List.map (fun (x, s, e) -> kd_par [kd_q x; string_of_int s; bd_code (bg_compile_toplevel e)]) binds)]
+  | KIType n -> kd_par ["type"; kd_q n]
+  | KIException n -> kd_par ["exception"; kd_q n]
+
+let bd_run src =
+  List.iter (fun (n, ar) -> ds_add_prim n ar) ds_prim_table;
+  let (st, items) = types_init_items (prelude_src) in
+  let out = ref [] in
+  let add s = out := (s ^ "\n") :: (!out) in
+  List.iter (fun it -> add (bd_item (ds_desugar_item it))) items;
+  add ";target";
+  let err kind m l c = add ("ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ kind ^ " " ^ m) in
+  let show_item item =
+    let _ =
+      try check_item st item
+      with
+      | Type_error (m, l, c) -> (err "Tip hatası" m l c; raise Ds_exit)
+    in
+    let k =
+      try ds_desugar_item item
+      with Compile_error (m, (l, c)) -> (err "Derleme hatası" m l c; raise Ds_exit)
+    in
+    add (bd_item k)
+  in
+  (try
+     let items = parse_program src in
+     (try
+        let items2 = elab_program items in
+        (try List.iter show_item items2 with Ds_exit -> ())
+      with Compile_error (m, (l, c)) -> err "Modül hatası" m l c)
+   with
+   | Lex_error (m, l, c) -> err "Sözdizimi hatası" m l c
+   | Parse_error (m, l, c) -> err "Sözdizimi hatası" m l c);
+  String.concat "" (List.rev (!out))
+
+let () =
+  match Sys.args () with
+  | [path] -> print_string (bd_run (read_file path))
+  | _ -> print_endline "kullanım: atac birleşik.ata dosya.ata"

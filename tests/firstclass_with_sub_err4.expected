@@ -1,0 +1,3 @@
+Tip hatası (satır 6, sütun 3): Bu ifadenin tipi `int` ama `string` bekleniyordu
+    X.Sub.v ^ "s"
+    ^

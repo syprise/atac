@@ -1,0 +1,3 @@
+Tip hatası (satır 1, sütun 41): Bu ifadenin tipi `string -> string` ama `int -> string` bekleniyordu
+  module type SHOW = sig type t val v : t val show : t -> string end
+                                          ^

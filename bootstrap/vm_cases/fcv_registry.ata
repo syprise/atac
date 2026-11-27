@@ -1,0 +1,46 @@
+(* paketlerden oluşan kayıt defteri: with type, çok biçimli val, imzasız (val e), paket parametresi *)
+module type CODEC = sig
+  type t
+  val name : string
+  val sample : t
+  val encode : t -> string
+  val map_all : ('a -> 'b) -> 'a list -> 'b list
+end
+module IntC = struct
+  type t = int
+  let name = "int" let sample = 7
+  let encode = string_of_int
+  let map_all = List.map
+end
+module StrC = struct
+  type t = string
+  let name = "str" let sample = "abc"
+  let encode s = "\"" ^ s ^ "\""
+  let map_all = List.map
+end
+module BoolC = struct
+  type t = bool
+  let name = "bool" let sample = true
+  let encode b = if b then "true" else "false"
+  let map_all = List.map
+end
+let registry : (module CODEC) list =
+  [ (module IntC : CODEC); (module StrC : CODEC); (module BoolC : CODEC) ]
+let line (module C : CODEC) =
+  C.name ^ "=" ^ C.encode C.sample ^ " " ^ String.concat "," (C.map_all string_of_int [ 1; 2; 3 ])
+let () = List.iter (fun m -> print_endline (line m)) registry
+let ints : (module CODEC with type t = int) = (module IntC : CODEC with type t = int)
+let bump (m : (module CODEC with type t = int)) =
+  let module M = (val m) in M.encode (M.sample + 1)
+let () = print_endline (bump ints)
+let find name =
+  let rec go = function
+    | [] -> None
+    | m :: rest -> let module M = (val m : CODEC) in if M.name = name then Some m else go rest
+  in
+  go registry
+let () =
+  match find "str" with
+  | Some m -> let module M = (val m : CODEC) in print_endline (M.encode M.sample)
+  | None -> print_endline "yok"
+let () = match find "x" with Some _ -> print_endline "var" | None -> print_endline "yok"

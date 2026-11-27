@@ -1,0 +1,7 @@
+module M = struct let x = 1 let f y = x + y end
+let x = 100
+let g = fun x -> M.x + x
+let h = let x = 5 in let open M in f x
+let i = match 3 with x -> M.f x
+let j = let rec x = fun y -> y and z = fun q -> x q in z 1
+let k = fun (M.f) -> 3

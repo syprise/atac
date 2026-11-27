@@ -1,0 +1,34 @@
+(* sembolik türev ve sadeleştirme *)
+type expr =
+  | Num of int
+  | Var of string
+  | Add of expr * expr
+  | Mul of expr * expr
+
+let rec deriv x = function
+  | Num _ -> Num 0
+  | Var y -> if x = y then Num 1 else Num 0
+  | Add (a, b) -> Add (deriv x a, deriv x b)
+  | Mul (a, b) -> Add (Mul (deriv x a, b), Mul (a, deriv x b))
+
+let rec simp = function
+  | Add (Num 0, e) | Add (e, Num 0) -> simp e
+  | Add (a, b) ->
+    (match simp a, simp b with
+     | Num m, Num n -> Num (m + n)
+     | a', b' -> Add (a', b'))
+  | Mul (Num 0, _) -> Num 0
+  | Mul (_, Num 0) -> Num 0
+  | Mul (Num 1, e) -> simp e
+  | Mul (e, Num 1) -> simp e
+  | Mul (a, b) -> Mul (simp a, simp b)
+  | e -> e
+
+let rec show = function
+  | Num n -> string_of_int n
+  | Var v -> v
+  | Add (a, b) -> "(" ^ show a ^ " + " ^ show b ^ ")"
+  | Mul (a, b) -> show a ^ " * " ^ show b
+
+let e = Add (Mul (Num 3, Mul (Var "x", Var "x")), Mul (Num 2, Var "x"))
+let () = print_endline (show (simp (deriv "x" e)))

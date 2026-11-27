@@ -1,0 +1,3 @@
+Tip hatası (satır 7, sütun 10): Bu ifadenin tipi `varoluşsal` ama `varoluşsal` bekleniyordu
+    X.show Y.v
+           ^

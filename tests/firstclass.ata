@@ -1,0 +1,63 @@
+(* Birinci sınıf modüller: paketleme (module M : S), açma let module X = (val e : S) in ... *)
+module type SHOW = sig
+  type t
+  val v : t
+  val show : t -> string
+end
+module IntShow = struct type t = int let v = 42 let show = string_of_int end
+module StrShow = struct type t = string let v = "merhaba" let show s = "\"" ^ s ^ "\"" end
+
+(* soyut tipli paket: varoluşsal *)
+let packs : (module SHOW) list = [ (module IntShow : SHOW); (module StrShow : SHOW) ]
+let use (m : (module SHOW)) =
+  let module M = (val m : SHOW) in
+  M.show M.v
+let () = List.iter (fun m -> print_endline (use m)) packs
+
+(* paketin içinden başka işlemler: let open ve nitelikli ad *)
+let twice m =
+  let module M = (val m : SHOW) in
+  let open M in
+  show v ^ "/" ^ show v
+let () = print_endline (twice (module IntShow : SHOW))
+
+(* somut tipli imza: takma ad tipi, modülün üst düzeyde açılması *)
+module type COUNTER = sig
+  type t = int
+  val zero : t
+  val next : t -> t
+  val name : string
+end
+module Up = struct type t = int let zero = 0 let next x = x + 1 let name = "up" end
+module Down = struct type t = int let zero = 100 let next x = x - 1 let name = "down" end
+let run (c : (module COUNTER)) n =
+  let module C = (val c : COUNTER) in
+  let rec go (i : C.t) k = if k = 0 then i else go (C.next i) (k - 1) in
+  C.name ^ " " ^ string_of_int (go C.zero n)
+let () = print_endline (run (module Up : COUNTER) 5)
+let () = print_endline (run (module Down : COUNTER) 5)
+let pk = (module Down : COUNTER)
+module Unpacked = (val pk : COUNTER)
+let () = print_int (Unpacked.next Unpacked.zero); print_newline ()
+
+(* paket, işlev sonucu olarak: çalışma zamanında seçim *)
+let choose b : (module COUNTER) = if b then (module Up : COUNTER) else (module Down : COUNTER)
+let () = print_endline (run (choose false) 2)
+
+(* functor sonucunun paketlenmesi *)
+module type ORD = sig type t val compare : t -> t -> int end
+module type MAXER = sig type t val max : t -> t -> t end
+module MakeMax (O : ORD) = struct
+  type t = O.t
+  let max a b = if O.compare a b >= 0 then a else b
+end
+module IntMax = MakeMax (struct type t = int let compare a b = a - b end)
+let () =
+  let m = (module IntMax : MAXER) in
+  let module M = (val m : MAXER) in
+  ()
+
+(* paket bir kayıt alanında *)
+type reg = { name : string; impl : (module SHOW) }
+let r = { name = "int"; impl = (module IntShow : SHOW) }
+let () = let module M = (val r.impl : SHOW) in print_endline (r.name ^ " " ^ M.show M.v)
