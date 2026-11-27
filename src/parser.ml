@@ -429,7 +429,7 @@ and parse_nonseq st =
     (* for i = a to b do e done  ==>  let %lo = a in let %hi = b in
        let rec %loop = fun i -> if i <= %hi then (e; %loop (i + 1)) else () in %loop %lo   (downto: >=, - 1) *)
     ignore (bump st);
-    let i = match bump st with IDENT s -> s | _ -> err st "döngü değişkeni bekleniyordu" in
+    let i = match bump st with IDENT s -> s | UNDERSCORE -> "_" | _ -> err st "döngü değişkeni bekleniyordu" in
     expect st EQ "`=`";
     let lo = parse_expr st in
     let up = match bump st with TO -> true | DOWNTO -> false | _ -> err st "`to` ya da `downto` bekleniyordu" in

@@ -25,3 +25,9 @@ let () =
   let c = ref 0 in
   for _i = 1 to 3000000 do incr c done;
   print_int !c; print_newline ()
+
+let () =
+  let n = ref 0 in
+  for _ = 1 to 5 do incr n done;
+  for _ = 3 downto 1 do incr n done;
+  print_int !n; print_newline ()

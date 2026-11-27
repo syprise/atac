@@ -14,7 +14,7 @@ let () =
   let b = Random.int 1000 in
   print_endline (if a = b then "same seed same value" else "differs");
   let ok = ref true in
-  for _i = 1 to 1000 do
+  for _ = 1 to 1000 do
     let n = Random.int 10 in
     if n < 0 || n >= 10 then ok := false;
     let f = Random.float 1.0 in

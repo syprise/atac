@@ -438,7 +438,7 @@ and parse_nonseq ts =
        ps, ts4)
   | FOR ->
     let ts0 = adv ts in
-    let (i, ts1) = (match tk ts0 with IDENT s -> (s, adv ts0) | _ -> err (adv ts0) "döngü değişkeni bekleniyordu") in
+    let (i, ts1) = (match tk ts0 with IDENT s -> (s, adv ts0) | UNDERSCORE -> ("_", adv ts0) | _ -> err (adv ts0) "döngü değişkeni bekleniyordu") in
     let ts2 = expect ts1 EQ "`=`" in
     let (lo, ts3) = parse_expr ts2 in
     let (up, ts4) =
