@@ -1,4 +1,4 @@
-(* bilinen sınır: yerleşik `exn` tip adı gölgelenirse (type exn = int) istisna taşıyan paketler tip denetimini geçemez *)
+(* yerleşik `exn` tip adı gölgelense de (type exn = int) paketli istisnalar çalışır *)
 module type S = sig exception E of int val v : int end
 module M = struct exception E of int let v = 1 end
 type exn = int

@@ -1,8 +1,5 @@
-(* `let` deseninde paket istisnası: çürütülebilir, reddedilir *)
+(* `module X = (val ...)` ile açılan paketin istisnası üst düzey `let` deseninde de reddedilir (iç içe) *)
 module type S = sig exception E of int val v : int end
 module M = struct exception E of int let v = 1 end
-let g (m : (module S)) =
-  let module X = (val m : S) in
-  let (X.E n) = Not_found in
-  n
-let _ = g (module M : S)
+module X = (val (module M : S) : S)
+let (Some (X.E n)) = None

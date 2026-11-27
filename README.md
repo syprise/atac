@@ -83,14 +83,15 @@ Bilinen sınırlar:
     gövdesi `match E%mt %exN with %Some alt_desen -> <gövde> | _ -> <hiç çalışmaz>` olur (iç içe paket istisnaları iç içe `match`lerle). Koruma başarısızsa sonraki kola düşülür; alt desen
     bağlamaları korumada ve gövdede görünür. Paket istisnası içeren `|` desenleri alternatiflerine açılır (her biri ayrı kol, gövde kopyalanır; sıra korunur, bu yüzden çok sayıda
     iç içe `|` kol sayısını çarpar). `try` kolunda eşleşmeyen istisna yeniden fırlatılır; `match`te joker yoksa olağan kapsamlılık uyarısı (paket kolları korumalı sayılır) ve `Match_failure` olur.
-    `fun`/`let` desenlerinde (çürütülebilir oldukları için) paket istisnası "yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir" hatası verir;
+    `fun`/`let` *ifadelerinde* de olur (`fun (X.E n) -> ...`, `let (X.E n) = e in ...`): tek kollu `match`e açılır (`fun %fa -> match %fa with ...`), eşleşmezse `Match_failure` ve olağan kapsamlılık uyarısı (`tests/firstclass_exn_fun.ata`);
+    yalnızca üst düzey `let` deseninde olamaz ("üst düzey `let` deseninde olamaz" hatası);
     argüman sayısı uyuşmazsa net hata verilir. Aynı paketin iki açılışı aynı kimliği paylaşır; farklı modüllerin aynı adlı istisnaları karışmaz. Üst düzey `module X = (val ...)` ile de olur.
     **Yük tipi denetimi:** yükü soyut tip içeren (ya da parametreli soyut tipli pakette) istisnalarda, paketlenirken modülün istisnasının yükü, imzadaki yük tipinin modülün kendi
     tipleriyle yazılmışına eşit olmalıdır (`exception Wrong of t` için `M.Wrong : M.t -> exn`); mühürlü modülde (`M : S`) istisna yükü gerçekleştirme tipiyle sızdığından denetim gerçekleştirme
     tipine karşı yapılır. Yanlış yük tipi paketleme konumunda tip hatası verir. Değerlerin kendisi tipe `Obj.magic` ile sokulur (`%magic`; soyut tip varoluşsal olduğundan), denetim bu yüzden ayrı yapılır.
     **Gölgeleme:** üretilen kod `Some`/`None`/`option`/`unit`/`raise` adlarını kullanmaz (yukarıdaki `%` adları ve sonsuz-döngü ifadesi); `Obj.magic` ilk (prelude) programda `%magic`e bağlanır.
-    Kullanıcı `Some`/`None`/`option`/`unit`/`raise`/`Obj`u gölgelese de paketler bozulmaz (`tests/firstclass_shadow.ata`). Bilinen sınır: yerleşik `exn` tip adı (`type exn = int`)
-    gölgelenirse paketli istisnalar tip denetimini geçemez (`tests/firstclass_shadow_exn.ata`; tip adı AST'de başka türlü yazılamaz).
+    Kullanıcı `Some`/`None`/`option`/`unit`/`raise`/`Obj`u gölgelese de paketler bozulmaz (`tests/firstclass_shadow.ata`). Yerleşik `exn` tip adı gölgelense de (`type exn = int`)
+    paketli istisnalar çalışır: üretilen kod kullanıcıca yazılamayan `%exn` tip adını kullanır, tip denetleyici bunu doğrudan yerleşik `exn`e çözer (`tests/firstclass_shadow_exn.ata`).
   - **Alt modüller:** imzada `module Sub : sig ... end` ya da `module Sub : S2` (iç içe de) olabilir. Alt modülün `val`ları, istisnaları, soyut ve takma ad tipleri düzleştirilerek paketin
     parçası olur (`Sub.f`), açılışta `X.Sub.f` / `X.Sub.Inner.g` ile erişilir; alt modüldeki soyut tipler varoluşsaldır (iki paketin `Sub.t`'si karışmaz) ve alt modülün yalın `t` adı yalnızca
     kendi kapsamında geçerlidir. Paketlenen modülde alt modül yoksa ya da `val` tipi uymuyorsa paketleme konumunda hata verilir. Alt modülde soyut tip varsa üst düzey `module X = (val ...)` açılamaz
@@ -295,5 +296,7 @@ Bağımsız `atac` (`atac dosya.ata`), OCaml sürümü gibi her öğeden önce k
 `sh bootstrap/check_all.sh` tüm kontrolleri sırayla ve ayrı geçici dizinlerle çalıştırıp özet tablo verir (`QUICK=1` hızlı küme).
 
 ## Henüz olmayanlar (sıradaki adımlar)
-Paket istisnası desenlerinin `fun`/`let` desenlerinde kullanılması (çürütülebilir oldukları için reddedilir), yerleşik `exn` tip adının gölgelenmesine dayanıklılık, Yerleşik işlev tablolarının gövdeleri üç yerde elle eşzamanlı tutuluyor (OCaml `prim_defs`, C `PRIMS`/`runtime_*.c`, `vm_prims.ata`); adlar/arite/sıra `prims.ata`'dan `check_prims.sh` ile denetlenir. OCaml sürümü artık derleme/test/tohum yenileme için gerekmez; silinirse `prim_defs` kopyası ve `--prims` karşılaştırması da gider.
-Tamsayılar OCaml'ın 63 bitlik `int`'idir (Rust prototipinde 64 bit).
+- Yerleşik işlev gövdeleri üç yerde elle eşzamanlı tutuluyor (OCaml `prim_defs`, C `runtime_*.c`, `vm_prims.ata`); ad/arite/sıra `prims.ata`'dan `check_prims.sh` ile denetlenir,
+  C kimlikleri ise C X-tablosundan okunur (emit_c.ata'da ayrı liste yok). OCaml sürümü derleme/test/tohum yenileme için gerekmez; silinirse `prim_defs` kopyası ve `--prims` karşılaştırması da gider.
+- Karar ağacı tipin kaç yapıcısı olduğunu bilmediğinden (KPCon sayı taşımaz) son etiketi de sınar; kapsamlı eşleşmede tek bir fazladan etiket sınaması kalır.
+- Tamsayılar 63 bitliktir (OCaml `int`, C çalışma zamanında etiketli değer); Rust prototipinde 64 bit.

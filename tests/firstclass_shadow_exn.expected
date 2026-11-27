@@ -1,3 +1,0 @@
-Tip hatası (satır 7, sütun 16): Bu ifadenin tipi `exn` ama `int` bekleniyordu
-    try X.v with X.E n -> n
-                 ^

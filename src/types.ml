@@ -388,6 +388,7 @@ let rec conv_type st te (vars : (string, ty) Hashtbl.t) allow_new pos =
   | TETuple ts ->
     TyTuple (List.map (fun t -> conv_type st t vars allow_new pos) ts)
   | TEPack _ -> failwith "TEPack elaborasyondan sonra kalmamalı"
+  | TECon ("%exn", []) -> TyCon ("exn", []) (* üretilen kod: kullanıcı `type exn = ...` ile gölgelese de yerleşik exn *)
   | TECon (name, args) -> (
     let info =
       match Hashtbl.find_opt st.tycons name with

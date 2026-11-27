@@ -1,0 +1,23 @@
+Uyarı (satır 7, sütun 11): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
+    let f = fun (X.E n) -> n + 100 in
+            ^
+Uyarı (satır 8, sütun 7): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
+    let g (X.Z (s, k)) = s ^ string_of_int k in
+        ^
+Uyarı (satır 9, sütun 3): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
+    let (X.E a) = X.E 7 in
+    ^
+Uyarı (satır 12, sütun 8): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
+    (try let (X.E b) = Not_found in print_int b with Match_failure _ -> print_endline "mf-let");
+         ^
+Uyarı (satır 13, sütun 11): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
+    let h = fun (X.E n, k) -> n + k in
+            ^
+105 z3 7
+mf-fun
+mf-let
+3
+105 z3 7
+mf-fun
+mf-let
+3

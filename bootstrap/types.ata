@@ -401,6 +401,7 @@ let rec conv_type st te vars allow_new pos =
     TyArrow (a2, b2)
   | TETuple ts -> TyTuple (List.map (fun t -> conv_type st t vars allow_new pos) ts)
   | TEPack _ -> failwith "TEPack elaborasyondan sonra kalmamalı"
+  | TECon ("%exn", []) -> TyCon ("exn", [])
   | TECon (name, args) ->
     let info =
       (match assoc_opt name st.tycons with

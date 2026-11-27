@@ -1,0 +1,15 @@
+(* paket istisnası `fun`/`let` deseninde de olur (çürütülebilir: eşleşmezse Match_failure) *)
+module type S = sig exception E of int exception Z of string * int val v : int end
+module M = struct exception E of int exception Z of string * int let v = 1 end
+module N = struct exception E of int exception Z of string * int let v = 2 end
+let run (m : (module S)) =
+  let module X = (val m : S) in
+  let f = fun (X.E n) -> n + 100 in
+  let g (X.Z (s, k)) = s ^ string_of_int k in
+  let (X.E a) = X.E 7 in
+  print_endline (string_of_int (f (X.E 5)) ^ " " ^ g (X.Z ("z", 3)) ^ " " ^ string_of_int a);
+  (try ignore (f Not_found) with Match_failure _ -> print_endline "mf-fun");
+  (try let (X.E b) = Not_found in print_int b with Match_failure _ -> print_endline "mf-let");
+  let h = fun (X.E n, k) -> n + k in
+  print_int (h (X.E 1, 2)); print_newline ()
+let () = run (module M : S); run (module N : S)

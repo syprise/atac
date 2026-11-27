@@ -1,3 +1,3 @@
-Modül hatası (satır 6, sütun 8): paket istisnası `X.E` yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir (`fun`/`let` deseninde olamaz)
-    let (X.E n) = Not_found in
-         ^
+Modül hatası (satır 5, sütun 12): paket istisnası `X.E` yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir (üst düzey `let` deseninde olamaz)
+  let (Some (X.E n)) = None
+             ^

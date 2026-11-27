@@ -281,7 +281,7 @@ let rec rn_pat_x allow env p =
         | Some l -> map_lr (fun (ap, t) -> (PCon (c2, Some ap, pos), t)) l)
      | Some has_arg ->
        if not allow then
-         merr ("paket istisnası `" ^ c ^ "` yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir (`fun`/`let` deseninde olamaz)") pos
+         merr ("paket istisnası `" ^ c ^ "` yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir (üst düzey `let` deseninde olamaz)") pos
        else
          ((match (has_arg, a) with
            | (true, None) ->
@@ -321,6 +321,21 @@ let rec rn_pat_x allow env p =
      | _ -> as_ @ bs)
   | PAs (q, x) -> map_lr (fun (qp, t) -> (PAs (qp, x), t)) (rn_pat_x allow env q)
   | p -> [ (p, []) ]
+
+let rec has_pkg_pat env p =
+  match p with
+  | PCon (c, a0, pos) ->
+    if String.length c > 8 && String.sub c 0 8 = "(module " then false
+    else
+      (match assoc_opt (res_c env c pos) (!pexn_tbl) with
+       | Some _ -> true
+       | None -> (match a0 with Some q -> has_pkg_pat env q | None -> false))
+  | PRecord (fs, _) -> List.exists (fun x -> match x with (_, q) -> has_pkg_pat env q) fs
+  | PTuple ps -> List.exists (has_pkg_pat env) ps
+  | PAnnot (q, _) -> has_pkg_pat env q
+  | PAs (q, _) -> has_pkg_pat env q
+  | POr (a, b) -> has_pkg_pat env a || has_pkg_pat env b
+  | _ -> false
 
 let rn_pat env p =
   match rn_pat_x false env p with
@@ -398,6 +413,12 @@ let rec rn_expr env lo e =
        | None -> Con n)
     | Tuple es -> Tuple (map_lr r es)
     | App (a, b) -> let b2 = r b in let a2 = r a in App (a2, b2)
+    | Fun (p, b) when has_pkg_pat env p ->
+      let arms2 = rn_arm env lo { pat = p; guard = None; body = b } in
+      Fun (PVar "%fa", mk (Match (mk (Var "%fa") pos, arms2)) pos)
+    | Let (p, e1, e2) when has_pkg_pat env p ->
+      let e1' = r e1 in
+      Match (e1', rn_arm env lo { pat = p; guard = None; body = e2 })
     | Fun (p, b) ->
       let b2 = rn_expr (pv_bind env p None) (bind_names lo (pat_vars p)) b in
       let p2 = rn_pat env p in
@@ -777,7 +798,7 @@ let rec pkg_items senv items prefix tbl abs_ aliases vals mods app_needed exn_ne
          vals := (prefix ^ f, t2) :: (!vals))
       | SExn (cn, arg, p) ->
         (let a = opt_map (fun te -> rn_texpr senv (subst_t (!tbl) te) p) arg in
-         let exnt = TECon ("exn", []) in
+         let exnt = TECon ("%exn", []) in
          exn_needed := true;
          match a with
          | Some at ->

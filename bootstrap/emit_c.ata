@@ -172,24 +172,49 @@ let ec_base_name s =
 
 (* ---------------------------------------------------------------- yerleşik adları *)
 
-let ec_prim_ids =
-  [ ("+", "add"); ("-", "sub"); ("*", "mul"); ("/", "div"); ("mod", "mod"); ("~-", "neg");
-    ("+.", "fadd"); ("-.", "fsub"); ("*.", "fmul"); ("/.", "fdiv"); ("~-.", "fneg"); ("sqrt", "sqrt");
-    ("^", "cat"); ("=", "eq"); ("<>", "ne"); ("<", "lt"); (">", "gt"); ("<=", "le"); (">=", "ge");
-    ("compare", "compare"); ("not", "not"); ("print_string", "print_string"); ("print_endline", "print_endline");
-    ("print_int", "print_int"); ("print_float", "print_float"); ("print_newline", "print_newline");
-    ("string_of_int", "string_of_int"); ("string_of_float", "string_of_float");
-    ("int_of_string", "int_of_string"); ("float_of_int", "float_of_int"); ("int_of_float", "int_of_float");
-    ("Char.code", "char_code"); ("Char.chr", "char_chr"); ("Char.to_string", "char_to_string");
-    ("print_char", "print_char"); ("String.get", "str_get"); ("String.make", "str_make");
-    ("String.length", "str_length"); ("String.sub", "str_sub"); ("String.concat", "str_concat");
-    ("float_of_string", "float_of_string"); ("read_file", "read_file"); ("Sys.args", "sys_args");
-    ("String.to_list", "str_to_list"); ("String.of_list", "str_of_list"); ("ref", "ref"); ("!", "deref");
-    (":=", "assign"); ("raise", "raise"); ("failwith", "failwith"); ("exit", "exit");
-    ("write_file", "write_file"); ("Obj.magic", "obj_magic"); ("Sys.command", "sys_command") ]
+(* Yerleşik ad -> C kimliği tek kaynaktan: C çalışma zamanındaki PRIMS X-tablosu (`X(kimlik, "ad", arite)`; runtime_a.c, ec_rt_a).
+   Elle yazılmış ikinci bir liste yoktur. *)
+let rec ec_x_ident cs acc =
+  match cs with
+  | ',' :: r -> Some (String.of_list (List.rev acc), r)
+  | c :: r -> if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '_' then ec_x_ident r (c :: acc) else None
+  | [] -> None
+
+let rec ec_x_str cs acc =
+  match cs with
+  | '"' :: r -> Some (String.of_list (List.rev acc), r)
+  | c :: r -> ec_x_str r (c :: acc)
+  | [] -> None
+
+let rec ec_x_scan cs prev acc =
+  match cs with
+  | [] -> List.rev acc
+  | 'X' :: '(' :: r ->
+    if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev = '_'
+    then ec_x_scan r '(' acc
+    else
+      (match ec_x_ident r [] with
+       | Some (id, r2) ->
+         (match r2 with
+          | ' ' :: '"' :: r3 ->
+            (match ec_x_str r3 [] with
+             | Some (nm, r4) -> ec_x_scan r4 '"' ((nm, id) :: acc)
+             | None -> ec_x_scan r '(' acc)
+          | _ -> ec_x_scan r '(' acc)
+       | None -> ec_x_scan r '(' acc)
+  | c :: r -> ec_x_scan r c acc
+
+let ec_prim_ids_cache = ref None
+
+let ec_prim_ids () =
+  match !ec_prim_ids_cache with
+  | Some l -> l
+  | None ->
+    let l = ec_x_scan (String.to_list ec_rt_a) ' ' [] in
+    (ec_prim_ids_cache := Some l; l)
 
 let ec_prim_id p =
-  match ec_assoc p ec_prim_ids with
+  match ec_assoc p (ec_prim_ids ()) with
   | Some i -> i
   | None -> failwith ("emit-c: bilinmeyen yerleşik: " ^ p)
 

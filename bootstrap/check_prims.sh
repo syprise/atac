@@ -3,7 +3,7 @@
 #  - OCaml `main.exe --prims` (Eval.prim_defs): ad + tip + arite + sıra
 #  - src/runtime_a.c PRIMS X-tablosu: ad + arite + sıra
 #  - bootstrap/vm_prims.ata vm_prim_table: ad + sıra
-#  - bootstrap/emit_c.ata ec_prim_ids: ad kümesi ve C kimliği (X-tablosundaki kimlikle)
+#  - bootstrap/emit_c.ata: C kimlikleri X-tablosundan okunur (ayrı liste yok)
 #  - exhaust.ata ex_prim_names / modules_main.ata prim_names: nitelikli (Modül.ad) adların kümesi
 # types_builtins.ata ve desugar_prims.ata prims.ata'dan Atac içinde türetildiğinden ayrıca üretim gerekmez.
 M=${M:-_build/default/bin/main.exe}
@@ -34,9 +34,7 @@ cut -f1,2 $T/c.tsv | cmp -s - $T/name_ar.tsv || { fail "src/runtime_a.c X-tablos
 # vm_prims.ata
 awk '/^let vm_prim_table/{f=1;next} f&&/^\]/{f=0} f' bootstrap/vm_prims.ata | grep -o '^  vm_[a-z0-9]* "[^"]*"' | sed 's/^[^"]*"\(.*\)"$/\1/' > $T/vm.txt
 cmp -s $T/vm.txt $T/names.txt || { fail "vm_prims.ata vm_prim_table adları/sırası <> prims.ata"; diff $T/vm.txt $T/names.txt | head -8; }
-# emit_c.ata ec_prim_ids: (ad, c_kimlik) çiftleri
-awk '/^let ec_prim_ids/{f=1;next} f&&/^let /{f=0} f' bootstrap/emit_c.ata | grep -o '("[^"]*", "[a-z_0-9]*")' | sed 's/^("\(.*\)", "\(.*\)")$/\1\t\2/' | sort > $T/ec.tsv
-cut -f1,3 $T/c.tsv | sort | cmp -s - $T/ec.tsv || { fail "emit_c.ata ec_prim_ids <> C X-tablosu/prims.ata (ad ve C kimliği)"; cut -f1,3 $T/c.tsv | sort | diff - $T/ec.tsv | head -8; }
+# emit_c.ata: C kimlikleri artık C X-tablosundan okunur (elle liste yok); ad kümesi yukarıda prims.ata ile karşılaştırıldı
 # nitelikli adlar
 grep '^[A-Z][A-Za-z_]*\.' $T/names.txt | sort > $T/dotted.txt
 for spec in "bootstrap/exhaust.ata:ex_prim_names" "bootstrap/modules_main.ata:prim_names"; do
