@@ -21,10 +21,16 @@ type field_info =
   { fi_ty_name : string; fi_arity : int; fi_idx : int; fi_mut : bool; fi_ty : ty; fi_res : ty }
 type tycon_info = { tc_arity : int; tc_alias : (string list * texpr) option; tc_ctors : string list }
 
+(* değişken ortamı: sıralı liste (yalnızca varoluşsal kaçış denetiminde gezilir; gölgelenenler dahil) + arama haritası *)
+type tenv = { tev_l : (string * scheme) list; tev_m : scheme SM.t }
+let tenv_empty = { tev_l = []; tev_m = SM.empty }
+let tenv_add x sc e = { tev_l = (x, sc) :: e.tev_l; tev_m = SM.add x sc e.tev_m }
+let tenv_find x e = SM.find_opt x e.tev_m
+
 type st = {
   mutable next_id : int;
   mutable level : int;
-  mutable env : (string * scheme) list;
+  mutable env : tenv;
   mutable ctors : (string * ctor_info) list;
   mutable tycons : (string * tycon_info) list;
   mutable fields : (string * field_info) list;
@@ -148,7 +154,7 @@ let show_scheme s = show (new_weak_namer ()) 0 s.sty
 
 let create () =
   let lst = TyCon ("list", [TyGen 0]) in
-  { next_id = 0; level = 0; env = [];
+  { next_id = 0; level = 0; env = tenv_empty;
     ctors = [ ("::", { ci_ty_name = "list"; ci_cn = 1; ci_arg = Some (TyTuple [TyGen 0; lst]);
                        ci_res = lst; ci_gadt = false; ci_univ = [] });
               ("[]", { ci_ty_name = "list"; ci_cn = 1; ci_arg = None; ci_res = lst;
@@ -314,7 +320,7 @@ let rec ex_mentions ids t =
 
 let ex_check ids env t pos =
   if ids <> [] then
-    (let esc id = ex_mentions [id] t || List.exists (fun (_, sc) -> ex_mentions [id] sc.sty) env in
+    (let esc id = ex_mentions [id] t || List.exists (fun (_, sc) -> ex_mentions [id] sc.sty) env.tev_l in
      if List.exists esc ids then
        terr pos "Varoluşsal tip (paketin soyut tipi) açıldığı kapsamdan kaçıyor: sonuç tipinde ya da çevredeki bir değişkenin tipinde geçemez")
 
@@ -605,7 +611,7 @@ let poli_scheme t =
      let t2 = walk t in
      { sn = List.length (!ids); sty = t2 })
 
-let push_all env binds = List.fold_left (fun env (x, t) -> (x, poli_scheme t) :: env) env binds
+let push_all env binds = List.fold_left (fun env (x, t) -> tenv_add x (poli_scheme t) env) env binds
 
 let bind_let st p (e : expr) t1 =
   match p with
@@ -675,7 +681,7 @@ let rec infer st env (e : expr) : ty =
   | Bool _ -> t_bool
   | Unit -> t_unit
   | Var x ->
-    (match assoc_opt x env with
+    (match tenv_find x env with
      | Some s -> instantiate st s
      | None -> terr (epos e) ("`" ++ x ++ "` değişkeni tanımlı değil"))
   | Con c ->
@@ -713,13 +719,13 @@ let rec infer st env (e : expr) : ty =
     let t1 = infer st env e1 in
     st.level <- st.level - 1;
     let (schemes, ids) = with_ex (fun () -> bind_let st p e1 t1) in
-    let env2 = List.fold_left (fun env (x, s) -> (x, s) :: env) env schemes in
+    let env2 = List.fold_left (fun env (x, s) -> tenv_add x s env) env schemes in
     let r = infer st env2 e2 in
     ex_check ids env r (epos e2);
     r
   | LetRec (binds, body) ->
     let schemes = rec_group st env binds in
-    let env2 = List.fold_left (fun env (x, s) -> (x, s) :: env) env schemes in
+    let env2 = List.fold_left (fun env (x, s) -> tenv_add x s env) env schemes in
     infer st env2 body
   | If (c, t, f) ->
     let tc = infer st env c in
@@ -851,7 +857,7 @@ and check st env (e : expr) (expected : ty) : unit =
     let t1 = infer st env e1 in
     st.level <- st.level - 1;
     let (schemes, ids) = with_ex (fun () -> bind_let st p e1 t1) in
-    let env2 = List.fold_left (fun env (x, s) -> (x, s) :: env) env schemes in
+    let env2 = List.fold_left (fun env (x, s) -> tenv_add x s env) env schemes in
     check st env2 e2 expected;
     ex_check ids env expected (epos e2)
   | If (c, t, f) ->
@@ -881,7 +887,7 @@ and rec_group st env binds =
   let env2 =
     fold2
       (fun env (x, v) a ->
-        match a with Some sc -> (x, sc) :: env | None -> (x, mono v) :: env)
+        match a with Some sc -> tenv_add x sc env | None -> tenv_add x (mono v) env)
       env (combine (List.map fst binds) vars) annotated
   in
   iter2
@@ -1016,16 +1022,16 @@ let check_item st (item : item) =
        let t1 = infer st st.env e in
        st.level <- st.level - 1;
        let schemes = bind_let st p e t1 in
-       List.iter (fun (x, s) -> st.env <- (x, s) :: st.env) schemes;
+       List.iter (fun (x, s) -> st.env <- tenv_add x s st.env) schemes;
        Values schemes
      | ILetRec binds ->
        let schemes = rec_group st st.env binds in
-       List.iter (fun (x, s) -> st.env <- (x, s) :: st.env) schemes;
+       List.iter (fun (x, s) -> st.env <- tenv_add x s st.env) schemes;
        Values schemes
      | IType d -> declare_type st d
      | ICoerce (nw, old, te_c, te_a, pos) ->
        let s =
-         (match assoc_opt old st.env with
+         (match tenv_find old st.env with
           | Some s -> s
           | None -> terr pos ("iç hata: `" ++ old ++ "` bulunamadı"))
        in
@@ -1061,7 +1067,7 @@ let check_item st (item : item) =
           iteri (fun i v -> vars2 := (v, TyGen i) :: (!vars2)) names;
           let t_a = conv_type st te_a vars2 false pos in
           let sc = { sn = List.length names; sty = t_a } in
-          st.env <- (nw, sc) :: st.env;
+          st.env <- tenv_add nw sc st.env;
           Values [ (nw, sc) ])
      | IException (c, arg, pos) ->
        let a =

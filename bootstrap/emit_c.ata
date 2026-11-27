@@ -962,7 +962,7 @@ let ec_collect src =
   (prelude, List.rev (!items), !err)
 
 let ec_ctor_ci nm =
-  match ds_assoc_opt nm (!ds_ctors) with
+  match Hashtbl.find_opt ds_ctors nm with
   | Some (tag, _) -> ec_ci_of nm tag
   | None -> ec_ci_of nm 0
 

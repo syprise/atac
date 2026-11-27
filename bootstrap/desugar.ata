@@ -32,11 +32,12 @@ let ds_opt_map f o = match o with None -> None | Some x -> Some (f x)
 
 let ds_next_exn_tag : int ref = ref 0
 let ds_nglobals : int ref = ref 0
-let ds_gscope : (string * int) list ref = ref []
+let ds_gscope : (string, int) Hashtbl.t = Hashtbl.create 1024
 (* yuva -> (ad, arite) *)
 let ds_prim_slots : (int * (string * int)) list ref = ref []
-let ds_ctors : (string * (int * bool)) list ref = ref [("[]", (0, false)); ("::", (1, true))]
-let ds_fields : (string * (int * string list)) list ref = ref []
+let ds_ctors : (string, int * bool) Hashtbl.t = Hashtbl.create 256
+let () = Hashtbl.replace ds_ctors "[]" (0, false); Hashtbl.replace ds_ctors "::" (1, true)
+let ds_fields : (string, int * string list) Hashtbl.t = Hashtbl.create 256
 
 let ds_new_global () =
   let i = (!ds_nglobals) in
@@ -45,12 +46,12 @@ let ds_new_global () =
 
 let ds_add_prim name arity =
   let s = ds_new_global () in
-  ds_gscope := (name, s) :: (!ds_gscope);
+  Hashtbl.replace ds_gscope name s;
   ds_prim_slots := (s, (name, arity)) :: (!ds_prim_slots)
 
-let ds_set_global x s = ds_gscope := (x, s) :: (!ds_gscope)
-let ds_set_ctor c tag has = ds_ctors := (c, (tag, has)) :: (!ds_ctors)
-let ds_set_field f i names = ds_fields := (f, (i, names)) :: (!ds_fields)
+let ds_set_global x s = Hashtbl.replace ds_gscope x s
+let ds_set_ctor c tag has = Hashtbl.replace ds_ctors c (tag, has)
+let ds_set_field f i names = Hashtbl.replace ds_fields f (i, names)
 
 (* ---------------------------------------------------------------- isim çözümü *)
 
@@ -62,7 +63,7 @@ let ds_resolve scope x pos =
   let rec go i l =
     match l with
     | [] ->
-      (match ds_assoc_opt x (!ds_gscope) with
+      (match Hashtbl.find_opt ds_gscope x with
        | Some s -> DGlobal s
        | None -> ds_cerr ("iç hata: `" ++ x ++ "` çözümlenemedi") pos)
     | y :: r -> if y = x then DLocal i else go (i + 1) r
@@ -70,12 +71,12 @@ let ds_resolve scope x pos =
   go 0 scope
 
 let ds_ctor_info c pos =
-  match ds_assoc_opt c (!ds_ctors) with
+  match Hashtbl.find_opt ds_ctors c with
   | Some i -> i
   | None -> ds_cerr ("iç hata: yapıcı `" ++ c ++ "` bilinmiyor") pos
 
 let ds_field_idx f pos =
-  match ds_assoc_opt f (!ds_fields) with
+  match Hashtbl.find_opt ds_fields f with
   | Some (i, _) -> i
   | None -> ds_cerr ("iç hata: alan `" ++ f ++ "` bilinmiyor") pos
 
@@ -193,7 +194,7 @@ let rec ds_ce scope (e : expr) : kexpr =
     (match fs with
      | [] -> ds_cerr "iç hata: boş kayıt" (ds_pos e)
      | (f0, _) :: _ ->
-       (match ds_assoc_opt f0 (!ds_fields) with
+       (match Hashtbl.find_opt ds_fields f0 with
         | None -> ds_cerr ("iç hata: alan `" ++ f0 ++ "` bilinmiyor") (ds_pos e)
         | Some (_, names) ->
           let es =
@@ -313,7 +314,7 @@ let ds_desugar_item (item : item) : kitem =
   | ICoerce (None, _, _, _, _) -> KIType ""
   | ICoerce (Some nw, old, _, _, pos) ->
     let src =
-      match ds_assoc_opt old (!ds_gscope) with
+      match Hashtbl.find_opt ds_gscope old with
       | Some s -> s
       | None -> ds_cerr ("iç hata: `" ++ old ++ "` global yuvası yok") pos
     in

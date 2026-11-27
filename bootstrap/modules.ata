@@ -90,10 +90,16 @@ type minfo = {
   mutable mods : (string * string) list;
   mutable tctors : (string * string list) list;
   mutable tfields : (string * string list) list;
+  vidx : (string, unit) Hashtbl.t;
 }
 
 let new_minfo () =
-  { vals = []; ctors = []; types = []; fields = []; mods = []; tctors = []; tfields = [] }
+  { vals = []; ctors = []; types = []; fields = []; mods = []; tctors = []; tfields = []; vidx = Hashtbl.create 16 }
+
+(* `vals` düzeni assoc_set ile aynı (en yeni başta); var olmayan anahtarda tarama yapılmaz *)
+let set_val mi k a =
+  if Hashtbl.mem mi.vidx k then mi.vals <- assoc_set mi.vals k a
+  else (Hashtbl.replace mi.vidx k (); mi.vals <- (k, a) :: mi.vals)
 
 let registry : (string * minfo) list ref = ref []
 
@@ -101,12 +107,18 @@ let reg_find k = assoc_opt k (!registry)
 let prim_mods : string list ref = ref []
 let reg_replace k mi = registry := (k, mi) :: remove_assoc k (!registry)
 
+module StrOrd = struct
+  type t = string
+  let compare (a : string) (b : string) = compare a b
+end
+module SM = Map.Make (StrOrd)
+
 type env = {
-  ev : (string * string) list;
-  ec : (string * string) list;
-  et : (string * string) list;
-  ef : (string * string) list;
-  em : (string * string) list;
+  ev : string SM.t;
+  ec : string SM.t;
+  et : string SM.t;
+  ef : string SM.t;
+  em : string SM.t;
   emt : (string * (sigexpr * env * int)) list;
   efn : (string * functor_def) list;
   epv : (string * (string * (string * string list * texpr) list)) list;
@@ -117,7 +129,7 @@ and functor_def = {
   fenv : env;
 }
 
-let empty_env = { ev = []; ec = []; et = []; ef = []; em = []; emt = []; efn = []; epv = [] }
+let empty_env = { ev = SM.empty; ec = SM.empty; et = SM.empty; ef = SM.empty; em = SM.empty; emt = []; efn = []; epv = [] }
 
 (* modül tipi bildirimlerine verilen sıra numarası *)
 let mt_ctr = ref 0
@@ -143,12 +155,12 @@ let resolve_modpath env path =
   match split_dots path with
   | [] -> None
   | h :: rest ->
-    (match assoc_opt h env.em with None -> None | Some abs -> follow abs rest)
+    (match SM.find_opt h env.em with None -> None | Some abs -> follow abs rest)
 
 (* map: ortam alanı, sel: minfo alanı *)
 let resolve map sel env s pos =
   if not (is_qualified s) then
-    (match assoc_opt s (map env) with Some a -> a | None -> s)
+    (match SM.find_opt s (map env) with Some a -> a | None -> s)
   else
     (let (pre, last) = split_last s in
      match resolve_modpath env pre with
@@ -167,7 +179,7 @@ let res_t env s pos = resolve (fun e -> e.et) (fun m -> m.types) env s pos
 let res_f env s pos = resolve (fun e -> e.ef) (fun m -> m.fields) env s pos
 
 let open_env env mi =
-  let add m l = List.fold_left (fun acc (k, a) -> (k, a) :: acc) m (List.rev l) in
+  let add m l = List.fold_left (fun acc (k, a) -> SM.add k a acc) m (List.rev l) in
   { env with
     ev = add env.ev mi.vals;
     ec = add env.ec mi.ctors;
@@ -593,7 +605,7 @@ let rec rn_expr env lo e =
       Match (e1', [ { pat = p; guard = None; body = body' } ])
     | LetModAlias (x, path, body) ->
       let (_, abs) = find_module env path pos in
-      (rn_expr { env with em = (x, abs) :: env.em } lo body).e
+      (rn_expr { env with em = SM.add x abs env.em } lo body).e
   in
   { e = d; l = e.l; c = e.c }
 
@@ -752,13 +764,13 @@ let seal env abs impl sg pos =
         out := IType { tname = t; params = d.params; tbody = Variant []; tl = d.tl; tc = d.tc } :: (!out);
         mo.types <- assoc_set mo.types d.tname t;
         mo.tctors <- assoc_set mo.tctors d.tname [];
-        env_o := { (!env_o) with et = (d.tname, t) :: (!env_o).et }
+        env_o := { (!env_o) with et = SM.add d.tname t (!env_o).et }
       | STypeR d ->
         let _ = impl_type d.tname d in
         let t = defabs abs d.tname in
         out := IType { tname = t; params = d.params; tbody = d.tbody; tl = d.tl; tc = d.tc } :: (!out);
         mo.types <- assoc_set mo.types d.tname t;
-        env_o := { (!env_o) with et = (d.tname, t) :: (!env_o).et }
+        env_o := { (!env_o) with et = SM.add d.tname t (!env_o).et }
       | SType (d, false) ->
         let inner = impl_type d.tname d in
         (match d.tbody with
@@ -767,7 +779,7 @@ let seal env abs impl sg pos =
            let te2 = rn_texpr (!env_o) te (d.tl, d.tc) in
            out := IType { tname = t; params = d.params; tbody = Alias te2; tl = d.tl; tc = d.tc } :: (!out);
            mo.types <- assoc_set mo.types d.tname t;
-           env_o := { (!env_o) with et = (d.tname, t) :: (!env_o).et }
+           env_o := { (!env_o) with et = SM.add d.tname t (!env_o).et }
          | _ ->
            mo.types <- assoc_set mo.types d.tname inner;
            let cs = (match assoc_opt d.tname impl.tctors with Some l -> l | None -> []) in
@@ -786,7 +798,7 @@ let seal env abs impl sg pos =
                | Some a -> mo.fields <- assoc_set mo.fields f a
                | None -> ())
              fs;
-           env_o := { (!env_o) with et = (d.tname, inner) :: (!env_o).et })
+           env_o := { (!env_o) with et = SM.add d.tname inner (!env_o).et })
       | SExn (c, _, p) ->
         (match assoc_opt c impl.ctors with
          | Some a -> mo.ctors <- assoc_set mo.ctors c a
@@ -809,7 +821,7 @@ let seal env abs impl sg pos =
            let t2 = rn_texpr (!env_o) te p in
            let t1 = rn_texpr env_c te p in
            out := ICoerce (Some outer, inner, t1, t2, p) :: (!out);
-           mo.vals <- assoc_set mo.vals f outer)
+           set_val mo f outer)
       | _ -> ())
     items;
   (mo, List.rev (!out))
@@ -1035,7 +1047,7 @@ let register_names abs mi pk pos =
       let (pre, last) = split_path f in
       let m = sub_minfo mi pre pos in
       let k = exn_kind last in
-      if k = 0 then m.vals <- assoc_set m.vals last (abs ++ "." ++ f)
+      if k = 0 then set_val m last (abs ++ "." ++ f)
       else if k = 1 || k = 2 then
         (let base = exn_base last k in
          let cabs = abs ++ "." ++ exn_base f k in
@@ -1188,14 +1200,14 @@ let () =
              pending := IType { tname = tn; params = params; tbody = Alias te; tl = fst pos; tc = snd pos } :: (!pending))
           else ())
         pk.palias;
-      ({ env with em = (x, abs) :: env.em }, pkg_pat pk locals pos))
+      ({ env with em = SM.add x abs env.em }, pkg_pat pk locals pos))
 
 (* ---------------------------------------------------------------- öğeler *)
 
 let add_val env mi prefix x =
   let abs = defabs prefix x in
-  mi.vals <- assoc_set mi.vals x abs;
-  { env with ev = (x, abs) :: env.ev }
+  set_val mi x abs;
+  { env with ev = SM.add x abs env.ev }
 
 let rec elab_items env prefix mi items =
   let (env2, acc) =
@@ -1241,7 +1253,7 @@ and elab_item0 env prefix mi it =
   | IType d ->
     let abs = defabs prefix d.tname in
     mi.types <- assoc_set mi.types d.tname abs;
-    let env1 = { env with et = (d.tname, abs) :: env.et } in
+    let env1 = { env with et = SM.add d.tname abs env.et } in
     (match d.tbody with
      | Variant cs ->
        let cs' =
@@ -1255,7 +1267,7 @@ and elab_item0 env prefix mi it =
          List.fold_left
            (fun en (c, _) ->
              mi.ctors <- assoc_set mi.ctors c (defabs prefix c);
-             { en with ec = (c, defabs prefix c) :: en.ec })
+             { en with ec = SM.add c (defabs prefix c) en.ec })
            env1 cs
        in
        mi.tctors <- assoc_set mi.tctors d.tname (List.map (fun (c, _) -> c) cs);
@@ -1273,7 +1285,7 @@ and elab_item0 env prefix mi it =
          List.fold_left
            (fun en (c, _, _) ->
              mi.ctors <- assoc_set mi.ctors c (defabs prefix c);
-             { en with ec = (c, defabs prefix c) :: en.ec })
+             { en with ec = SM.add c (defabs prefix c) en.ec })
            env1 cs
        in
        mi.tctors <- assoc_set mi.tctors d.tname (List.map (fun (c, _, _) -> c) cs);
@@ -1290,7 +1302,7 @@ and elab_item0 env prefix mi it =
          List.fold_left
            (fun en (f, _, _) ->
              mi.fields <- assoc_set mi.fields f (defabs prefix f);
-             { en with ef = (f, defabs prefix f) :: en.ef })
+             { en with ef = SM.add f (defabs prefix f) en.ef })
            env1 fs
        in
        mi.tfields <- assoc_set mi.tfields d.tname (List.map (fun (f, _, _) -> f) fs);
@@ -1302,7 +1314,7 @@ and elab_item0 env prefix mi it =
     let abs = defabs prefix c in
     mi.ctors <- assoc_set mi.ctors c abs;
     let arg' = opt_map (fun te -> rn_texpr env te pos) arg in
-    ({ env with ec = (c, abs) :: env.ec }, [IException (abs, arg', pos)])
+    ({ env with ec = SM.add c abs env.ec }, [IException (abs, arg', pos)])
   | IModType (n, sg, _) ->
     mt_ctr := (!mt_ctr) + 1;
     ({ env with emt = (n, (sg, env, !mt_ctr)) :: env.emt }, [])
@@ -1312,7 +1324,7 @@ and elab_item0 env prefix mi it =
   | IInclude (path, pos) ->
     let (m, _) = find_module env path pos in
     let setall l1 l2 = List.fold_left (fun l (k, a) -> assoc_set l k a) l1 l2 in
-    mi.vals <- setall mi.vals m.vals;
+    List.iter (fun (k, a) -> set_val mi k a) m.vals;
     mi.ctors <- setall mi.ctors m.ctors;
     mi.types <- setall mi.types m.types;
     mi.fields <- setall mi.fields m.fields;
@@ -1336,10 +1348,10 @@ and elab_module env prefix mi md =
      ({ env with efn = (md.mname, fd) :: env.efn }, []))
   else
     (let self_abs = (match md.msig with Some _ -> abs ++ "%impl" | None -> abs) in
-     let env_self = { env with em = (md.mname, self_abs) :: env.em } in
+     let env_self = { env with em = SM.add md.mname self_abs env.em } in
      let (_, abs', its) = elab_modexpr env_self abs body (md.mpl, md.mpc) in
      mi.mods <- assoc_set mi.mods md.mname abs';
-     ({ env with em = (md.mname, abs') :: env.em }, its))
+     ({ env with em = SM.add md.mname abs' env.em }, its))
 
 and elab_modexpr env abs me pos =
   let mepos = (me.mel, me.mec) in
@@ -1408,7 +1420,7 @@ and elab_modexpr env abs me pos =
             | Some i ->
               let first = String.sub fname 0 i in
               let rest = String.sub fname i (String.length fname - i) in
-              (match assoc_opt first env.em with Some a -> a ++ rest | None -> fname)
+              (match SM.find_opt first env.em with Some a -> a ++ rest | None -> fname)
             | None -> fname)
          in
          (match assoc_opt abs (!glob_fn) with
@@ -1437,7 +1449,7 @@ and elab_modexpr env abs me pos =
            args
        in
        let env_f =
-         fold2 (fun e (px, _) ((_, a), _) -> { e with em = (px, a) :: e.em }) fd.fenv fd.fd_params arg_abs
+         fold2 (fun e (px, _) ((_, a), _) -> { e with em = SM.add px a e.em }) fd.fenv fd.fd_params arg_abs
        in
        let checks =
          List.concat
@@ -1470,9 +1482,9 @@ let register_prim_modules names =
             | Some m -> m
             | None -> let m = new_minfo () in reg_replace pre m; m)
          in
-         mi.vals <- assoc_set mi.vals last n;
+         set_val mi last n;
          root_mi.mods <- assoc_set root_mi.mods pre pre;
-         root_env := { (!root_env) with em = (pre, pre) :: (!root_env).em })
+         root_env := { (!root_env) with em = SM.add pre pre (!root_env).em })
       else ())
     names
 

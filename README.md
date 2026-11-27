@@ -194,6 +194,10 @@ Boru hattı: `... → Desugar (Kernel) → Bytecode.comp → Vm.run_code`.
 - Başarım (OCaml 5.5, Apple silikon, `--vm`): fib 32 ≈ 0,19 sn, 100M yinelemeli kuyruk döngüsü ≈ 1,9 sn (yorumlayıcı 3,0 sn); `--emit-c` + `gcc -O2` ile aynı döngü ≈ 0,21 sn.
   `main.ml` GC'yi büyük küçük-yığına ayarlar (VM yığın yazımlarının GC maliyetini düşürür).
 
+- Bootstrap derleyicisinin ölçeklenmesi: modül ortamları (`SM = Map.Make(String)`), tip ortamı (liste + harita), `desugar` global tabloları ve `minfo.vals` dizini (`Hashtbl`)
+  eskiden doğrusal aranan listelerdi; derleme süresi program boyutuyla ikinci dereceden artıyordu (4000 fonksiyonluk dosya 1,43 sn → 0,21 sn, artık doğrusal).
+  Liste sırasının anlamlı olduğu yerlerde (açma/`include`, varoluşsal kaçış denetimi) liste korunur, harita yalnızca arama içindir; çıktılar OCaml ile bayt bayt aynı kalır.
+
 ## Bootstrap (derleyiciyi Atac ile yazma)
 `bootstrap/` altında derleyicinin ön yüzü Atac ile yazılıyor; her adım OCaml sürümüyle **birebir aynı çıktıyı** vermek zorunda:
 - `lexer.ata` (+ `lex_main.ata`): lexer. `atac --tokens F` ile aynı token dökümü.
