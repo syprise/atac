@@ -17,7 +17,7 @@ let bprintf = Printf.bprintf
 let prim_ids =
   [ ("+", "add"); ("-", "sub"); ("*", "mul"); ("/", "div"); ("mod", "mod"); ("~-", "neg");
     ("+.", "fadd"); ("-.", "fsub"); ("*.", "fmul"); ("/.", "fdiv"); ("~-.", "fneg"); ("sqrt", "sqrt");
-    ("^", "cat"); ("=", "eq"); ("<>", "ne"); ("<", "lt"); (">", "gt"); ("<=", "le"); (">=", "ge");
+    ("++", "cat"); ("=", "eq"); ("<>", "ne"); ("<", "lt"); (">", "gt"); ("<=", "le"); (">=", "ge");
     ("compare", "compare"); ("not", "not"); ("print_string", "print_string"); ("print_endline", "print_endline");
     ("print_int", "print_int"); ("print_float", "print_float"); ("print_newline", "print_newline");
     ("string_of_int", "string_of_int"); ("string_of_float", "string_of_float");

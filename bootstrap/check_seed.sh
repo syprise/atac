@@ -5,7 +5,7 @@ sh bootstrap/build_atac.sh $T/atac_tam_seed.ata >/dev/null
 if [ -x "$M" ] && [ -z "$NO_OCAML" ]; then
   $M --emit-c $T/atac_tam_seed.ata > $T/seed_now.c
 else
-  A=${A:-$T/atac_seed_native/atac}
+  if [ -z "$A" ]; then A=$T/atac_seed_native/atac; rm -rf "$(dirname "$A")"; fi  # önbellek yok: her seferinde mevcut tohumdan kur
   [ -x "$A" ] || SEED=1 NO_STAGE2=1 sh bootstrap/build_native.sh "$(dirname "$A")" >/dev/null
   "$A" --emit-c $T/atac_tam_seed.ata > $T/seed_now.c
 fi

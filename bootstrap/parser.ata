@@ -38,14 +38,14 @@ let fmt_g f =
 
 let token_text t =
   match t with
-  | INT n -> "`" ^ string_of_int n ^ "`"
-  | FLOAT f -> "`" ^ fmt_g f ^ "`"
-  | STR s -> "\"" ^ dump_escape s ^ "\""
-  | CHAR c -> "karakter sabiti (" ^ string_of_int c ^ ")"
-  | IDENT s -> "`" ^ s ^ "`"
-  | UIDENT s -> "`" ^ s ^ "`"
-  | OP s -> "`" ^ s ^ "`"
-  | TYVAR s -> "`'" ^ s ^ "`"
+  | INT n -> "`" ++ string_of_int n ++ "`"
+  | FLOAT f -> "`" ++ fmt_g f ++ "`"
+  | STR s -> "\"" ++ dump_escape s ++ "\""
+  | CHAR c -> "karakter sabiti (" ++ string_of_int c ++ ")"
+  | IDENT s -> "`" ++ s ++ "`"
+  | UIDENT s -> "`" ++ s ++ "`"
+  | OP s -> "`" ++ s ++ "`"
+  | TYVAR s -> "`'" ++ s ++ "`"
   | LET -> "`let`" | REC -> "`rec`" | IN -> "`in`" | FUN -> "`fun`"
   | FUNCTION -> "`function`" | MATCH -> "`match`" | WITH -> "`with`"
   | IF -> "`if`" | THEN -> "`then`" | ELSE -> "`else`" | LBRACE -> "`{`"
@@ -62,7 +62,7 @@ let token_text t =
 
 let expect ts t what =
   if tk ts = t then adv ts
-  else err ts (what ^ " bekleniyordu ama " ^ token_text (tk ts) ^ " bulundu")
+  else err ts (what ++ " bekleniyordu ama " ++ token_text (tk ts) ++ " bulundu")
 
 let starts_atom ts =
   match tk ts with
@@ -106,7 +106,7 @@ let cons_expr h t =
   mk (App (mk (Con "::") p, mk (Tuple [h; t]) p)) p
 
 (* `(module M : S)` deseni işaretçisi (src/parser.ml ile aynı): parametre/let konumlarında açılır *)
-let pkg_marker m sg ps = PCon ("(module " ^ m ^ ")", Some (PAnnot (PWild, TEPack sg)), ps)
+let pkg_marker m sg ps = PCon ("(module " ++ m ++ ")", Some (PAnnot (PWild, TEPack sg)), ps)
 
 let pkg_marker_of p =
   match p with
@@ -220,7 +220,7 @@ and parse_type_atom ts =
         | _ -> err (adv ts3) "tip yapıcısı adı bekleniyordu"))
     else
       (let ts2 = expect ts1 RPAREN "`)`" in (t, ts2))
-  | other -> err ts ("tip bekleniyordu ama " ^ token_text other ^ " bulundu")
+  | other -> err ts ("tip bekleniyordu ama " ++ token_text other ++ " bulundu")
 
 (* ------------------------------------------------------------ desenler *)
 
@@ -342,7 +342,7 @@ and parse_pat_atom ts =
            if tk ts2 = EQ then
              (let (p, ts3) = parse_pattern (adv ts2) in ((f, p) :: acc, ts3))
            else ((f, PVar f) :: acc, ts2)
-         | t -> err ts ("alan adı bekleniyordu ama " ^ token_text t ^ " bulundu"))
+         | t -> err ts ("alan adı bekleniyordu ama " ++ token_text t ++ " bulundu"))
       in
       if tk ts2 = SEMI then
         (if tk (adv ts2) = RBRACE then (acc2, adv ts2) else loop (adv ts2) acc2)
@@ -352,7 +352,7 @@ and parse_pat_atom ts =
     let ts3 = expect ts2 RBRACE "`}`" in
     if fields = [] then err ts3 "boş kayıt deseni"
     else (PRecord (List.rev fields, pos_of ts), ts3)
-  | other -> err_back ts ("desen bekleniyordu ama " ^ token_text other ^ " bulundu")
+  | other -> err_back ts ("desen bekleniyordu ama " ++ token_text other ++ " bulundu")
 
 (* ------------------------------------------------------------ ifadeler *)
 
@@ -509,8 +509,8 @@ and parse_cmp ts =
 and parse_concat ts =
   let (lhs, ts1) = parse_cons ts in
   match tk ts1 with
-  | OP "^" ->
-    let (rhs, ts2) = parse_concat (adv ts1) in (app2 "^" lhs rhs, ts2)
+  | OP "++" ->
+    let (rhs, ts2) = parse_concat (adv ts1) in (app2 "++" lhs rhs, ts2)
   | OP "@" ->
     let (rhs, ts2) = parse_concat (adv ts1) in (app2 "@" lhs rhs, ts2)
   | _ -> (lhs, ts1)
@@ -671,7 +671,7 @@ and parse_atom0 ts =
        let (elems, ts2) = loop ts1 [] in
        let ts3 = expect ts2 RBRACKET "`]`" in
        (build elems, ts3))
-  | other -> err_back ts ("ifade bekleniyordu ama " ^ token_text other ^ " bulundu")
+  | other -> err_back ts ("ifade bekleniyordu ama " ++ token_text other ++ " bulundu")
 
 (* ------------------------------------------------------------ let *)
 
@@ -788,7 +788,7 @@ let parse_type_decl_gen ts sig_ =
   let (tl, tc) = pos_of ts in
   let ts1 = adv ts in
   let anon = ref 0 in
-  let anon_name () = anon := !anon + 1; "_" ^ string_of_int (!anon) in
+  let anon_name () = anon := !anon + 1; "_" ++ string_of_int (!anon) in
   let (params, ts2) =
     (match tk ts1 with
      | TYVAR v -> ([v], adv ts1)
@@ -1000,7 +1000,7 @@ and parse_modexpr ts =
     in
     let ts3 = expect ts2 RPAREN "`)`" in
     (me2, ts3)
-  | t -> err ts ("modül ifadesi bekleniyordu ama " ^ token_text t ^ " bulundu")
+  | t -> err ts ("modül ifadesi bekleniyordu ama " ++ token_text t ++ " bulundu")
 
 (* `S with type 'a t = ... and type u = ...` *)
 and parse_with ts base =
@@ -1057,13 +1057,13 @@ and parse_sigexpr ts =
            | _ -> err ts2 "modül adı bekleniyordu")
          | t ->
            err ts
-             ("imza öğesi (val/type/exception/module) bekleniyordu ama " ^ token_text t ^ " bulundu"))
+             ("imza öğesi (val/type/exception/module) bekleniyordu ama " ++ token_text t ++ " bulundu"))
     in
     let (items, ts1) = loop (adv ts) [] in
     let ts2 = expect ts1 END "`end`" in
     parse_with ts2 (SigBody items)
   | UIDENT p -> parse_with (adv ts) (SigPath p)
-  | t -> err ts ("imza bekleniyordu ama " ^ token_text t ^ " bulundu")
+  | t -> err ts ("imza bekleniyordu ama " ++ token_text t ++ " bulundu")
 
 let rec rev_append l acc = match l with [] -> acc | x :: r -> rev_append r (x :: acc)
 
@@ -1086,6 +1086,6 @@ let parse_program src =
        | SEMISEMI | EOF | LET | TYPE | EXCEPTION | MODULE | OPEN | INCLUDE -> loop ts2 acc2
        | t ->
          err ts2
-           ("beklenmeyen " ^ token_text t ^ "; bir önceki tanımın sonunda `;;` eksik olabilir"))
+           ("beklenmeyen " ++ token_text t ++ "; bir önceki tanımın sonunda `;;` eksik olabilir"))
   in
   loop toks []

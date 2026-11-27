@@ -9,7 +9,7 @@ end
 let p = (module M : S with type Sub.t = id)
 let f (x : (module S with type Sub.t = id)) =
   let module X = (val x : S with type Sub.t = id) in
-  match X.Sub.inc X.Sub.v with Id n -> X.name ^ string_of_int n
+  match X.Sub.inc X.Sub.v with Id n -> X.name ++ string_of_int n
 let () = print_endline (f p)
 (* mühürleme: with ile kısıtlı imza, alt modül tipi somut kalır *)
 module Sealed : S with type Sub.t = id = M

@@ -45,7 +45,7 @@ let ex_first_code s =
 let rec ex_hex n =
   let d = n - (n / 16) * 16 in
   let ds = Char.to_string (Char.chr (if d < 10 then 48 + d else 87 + d)) in
-  if n < 16 then ds else ex_hex (n / 16) ^ ds
+  if n < 16 then ds else ex_hex (n / 16) ++ ds
 
 let rec ex_is_empty l = match l with [] -> true | _ -> false
 
@@ -60,7 +60,7 @@ let ex_utf8_bytes k =
      128 + (k / 64) - (k / 4096) * 64; 128 + k - (k / 64) * 64]
 
 let ex_dec3 k =
-  "\\" ^ (if k < 100 then "0" else "") ^ (if k < 10 then "0" else "") ^ string_of_int k
+  "\\" ++ (if k < 100 then "0" else "") ++ (if k < 10 then "0" else "") ++ string_of_int k
 
 (* OCaml'daki %S: String.escaped ile aynı kaçışlar (bayt bayt) *)
 let ex_quote s =
@@ -80,9 +80,9 @@ let ex_quote s =
           String.concat "" (List.map ex_dec3 (ex_utf8_bytes k))
         else Char.to_string c
       in
-      go r (acc ^ piece)
+      go r (acc ++ piece)
   in
-  "\"" ^ go (String.to_list s) "" ^ "\""
+  "\"" ++ go (String.to_list s) "" ++ "\""
 
 (* ---------------------------------------------------------------- tip tabloları *)
 
@@ -140,12 +140,12 @@ let rec ex_to_sp p =
                   decl))))
   | PWild -> SWild
   | PVar _ -> SWild
-  | PInt n -> SCon ("#" ^ string_of_int n, [])
-  | PStr s -> SCon ("#" ^ ex_quote s, [])
-  | PCharRange (a, b) -> SCon ("#range " ^ string_of_int a ^ ".." ^ string_of_int b, [])
+  | PInt n -> SCon ("#" ++ string_of_int n, [])
+  | PStr s -> SCon ("#" ++ ex_quote s, [])
+  | PCharRange (a, b) -> SCon ("#range " ++ string_of_int a ++ ".." ++ string_of_int b, [])
   | PChar c ->
-    SCon ("#'" ^ (if c < 128 && c >= 32 then Char.to_string (Char.chr c)
-                  else "\\u{" ^ ex_hex c ^ "}") ^ "'", [])
+    SCon ("#'" ++ (if c < 128 && c >= 32 then Char.to_string (Char.chr c)
+                  else "\\u{" ++ ex_hex c ++ "}") ++ "'", [])
   | PBool b -> SCon ((if b then "true" else "false"), [])
   | PUnit -> SCon ("()", [])
   | PTuple ps -> SCon ("(,)", List.map ex_to_sp ps)
@@ -157,7 +157,7 @@ let rec ex_to_sp p =
 let rec ex_show_sp atomic p =
   match p with
   | SWild -> "_"
-  | SOr alts -> "(" ^ String.concat " | " (List.map (ex_show_sp false) alts) ^ ")"
+  | SOr alts -> "(" ++ String.concat " | " (List.map (ex_show_sp false) alts) ++ ")"
   | SCon (c, args) ->
     let nm =
       if ex_first_code c >= 65 && ex_first_code c <= 90 then
@@ -166,12 +166,12 @@ let rec ex_show_sp atomic p =
          if i < 0 then c else String.sub c (i + 1) (String.length c - i - 1))
       else c
     in
-    if nm = "(,)" then "(" ^ String.concat ", " (List.map (ex_show_sp false) args) ^ ")"
+    if nm = "(,)" then "(" ++ String.concat ", " (List.map (ex_show_sp false) args) ++ ")"
     else
       (match (nm, args) with
        | ("::", [SCon (_, [h; t])]) ->
-         let s = ex_show_sp true h ^ " :: " ^ ex_show_sp false t in
-         if atomic then "(" ^ s ^ ")" else s
+         let s = ex_show_sp true h ++ " :: " ++ ex_show_sp false t in
+         if atomic then "(" ++ s ++ ")" else s
        | ("::", [SWild]) -> if atomic then "(_ :: _)" else "_ :: _"
        | (_, _) ->
          if ex_first_code nm = 35 then String.sub nm 1 (String.length nm - 1)
@@ -179,8 +179,8 @@ let rec ex_show_sp atomic p =
            (match args with
             | [] -> nm
             | a :: _ ->
-              let s = nm ^ " " ^ ex_show_sp true a in
-              if atomic then "(" ^ s ^ ")" else s))
+              let s = nm ++ " " ++ ex_show_sp true a in
+              if atomic then "(" ++ s ++ ")" else s))
 
 (* ---------------------------------------------------------------- Maranget *)
 
@@ -302,7 +302,7 @@ let ex_warn l c msg = ex_out := (l, c, msg) :: (!ex_out)
 let ex_check_irrefutable p l c =
   match ex_missing [[ex_to_sp p]] 1 with
   | Some (w :: _) ->
-    ex_warn l c ("Bu desen kapsamlı değil; eşleşmeyen bir örnek: " ^ ex_show_sp false w)
+    ex_warn l c ("Bu desen kapsamlı değil; eşleşmeyen bir örnek: " ++ ex_show_sp false w)
   | _ -> ()
 
 let rec ex_has_gadt p =
@@ -329,7 +329,7 @@ let ex_check_match l c arms =
   if not (List.exists (fun a -> ex_has_gadt a.pat) arms) then
     (match ex_missing (!rows) 1 with
      | Some (w :: _) ->
-       ex_warn l c ("Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: " ^ ex_show_sp false w)
+       ex_warn l c ("Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: " ++ ex_show_sp false w)
      | _ -> ())
 
 let rec ex_walk (e : expr) =
@@ -406,10 +406,10 @@ let ex_exhaust_dump src =
          (fun it ->
            String.concat ""
              (List.map
-                (fun (l, c, m) -> "WARN " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n")
+                (fun (l, c, m) -> "WARN " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n")
                 (ex_exhaust_item it)))
          items)
   with
-  | Lex_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
-  | Parse_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
-  | Compile_error (m, (l, c)) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+  | Lex_error (m, l, c) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"
+  | Parse_error (m, l, c) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"
+  | Compile_error (m, (l, c)) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"

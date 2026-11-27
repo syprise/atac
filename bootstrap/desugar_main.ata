@@ -5,8 +5,8 @@
 
 exception Ds_exit
 
-let kd_q s = "\"" ^ dump_escape s ^ "\""
-let kd_par l = "(" ^ String.concat " " l ^ ")"
+let kd_q s = "\"" ++ dump_escape s ++ "\""
+let kd_par l = "(" ++ String.concat " " l ++ ")"
 let kd_opt f o = match o with None -> "-" | Some x -> f x
 let kd_bs b = if b then "true" else "false"
 
@@ -85,8 +85,8 @@ let kd_init () =
 let kd_dump src =
   let st = kd_init () in
   let out = ref [] in
-  let add s = out := (s ^ "\n") :: (!out) in
-  let err kind m l c = add ("ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ kind ^ " " ^ m) in
+  let add s = out := (s ++ "\n") :: (!out) in
+  let err kind m l c = add ("ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ kind ++ " " ++ m) in
   let show_item item =
     let _ =
       try check_item st item

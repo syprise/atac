@@ -27,7 +27,7 @@ let g x =
   | Num n when n > 10 -> "big"
   | Num n when n > 5 -> "mid"
   | Add (_, _) -> "add"
-  | Num n -> "small" ^ string_of_int n
+  | Num n -> "small" ++ string_of_int n
   | Neg (Num n) when n < 0 -> "negneg"
   | _ -> "other"
 let () = List.iter (fun x -> print_endline (g x))
@@ -82,7 +82,7 @@ let m2b c x =
   | Num _, G -> "numg"
   | Nil, B -> "nilb"
   | _, G -> "g"
-  | Var s, _ -> "v" ^ s
+  | Var s, _ -> "v" ++ s
   | _, Y -> "y"
   | _ -> "?"
 let () = List.iter (fun (c, x) -> print_endline (m2b c x))
@@ -118,8 +118,8 @@ type w = P of r | Q of r | S
 let rw x =
   match x with
   | P { a = 0; _ } -> "p0"
-  | P { a; b = Num n } -> "p" ^ string_of_int (a + n)
-  | Q { b = Var s; _ } -> "q" ^ s
+  | P { a; b = Num n } -> "p" ++ string_of_int (a + n)
+  | Q { b = Var s; _ } -> "q" ++ s
   | Q { a; _ } when a > 1 -> "qbig"
   | S -> "s"
   | P _ -> "pother"
@@ -131,10 +131,10 @@ let () = List.iter (fun x -> print_endline (rw x))
 (* 8. kapsamlı olmayan eşleşme: Match_failure *)
 let mf x = match x with Num n -> n | Add (_, _) -> 1 | Neg _ -> 2
 let () = print_endline (string_of_int (mf (Num 3) + mf (Neg Nil)))
-let () = try print_endline (string_of_int (mf Nil)) with Match_failure m -> print_endline ("mf1: " ^ m)
+let () = try print_endline (string_of_int (mf Nil)) with Match_failure m -> print_endline ("mf1: " ++ m)
 let mfm x y = match x, y with Num a, _ -> a | Add (_, _), Nil -> 1 | Neg _, Num b -> b
-let () = try print_endline (string_of_int (mfm (Add (Nil, Nil)) (Num 0))) with Match_failure m -> print_endline ("mf2: " ^ m)
-let () = try print_endline (string_of_int (mfm Nil Nil)) with Match_failure m -> print_endline ("mf3: " ^ m)
+let () = try print_endline (string_of_int (mfm (Add (Nil, Nil)) (Num 0))) with Match_failure m -> print_endline ("mf2: " ++ m)
+let () = try print_endline (string_of_int (mfm Nil Nil)) with Match_failure m -> print_endline ("mf3: " ++ m)
 
 (* 9. try ile istisna desenleri *)
 exception E1 of int
@@ -147,7 +147,7 @@ let ex n =
   | E2 s -> String.length s + 10
   | E1 k -> k
   | E3 -> 33
-let () = List.iter (fun n -> print_endline (try string_of_int (ex n) with Failure m -> "F" ^ m)) [0; 1; 2; 3; 4]
+let () = List.iter (fun n -> print_endline (try string_of_int (ex n) with Failure m -> "F" ++ m)) [0; 1; 2; 3; 4]
 
 (* 10. kuyruk konumu ve yinelemeli yorumlayıcı *)
 let rec run st prog =

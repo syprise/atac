@@ -6,6 +6,6 @@ let s2 = (module I : CMP)
 let both (x : (module SHOW)) (y : (module CMP)) =
   let module X = (val x : SHOW) in
   let module Y = (val y : CMP) in
-  X.show X.v ^ (if Y.lt Y.a Y.b then "<" else ">")
+  X.show X.v ++ (if Y.lt Y.a Y.b then "<" else ">")
 let r = both s1 s2
 let ids = List.map (fun (m : (module SHOW)) -> let module M = (val m : SHOW) in M.show M.v) [s1; s1]

@@ -17,7 +17,7 @@ let t = List.fold_left (fun acc x -> insert x acc) Leaf [5; 3; 8; 1; 4; 7; 9]
 let sorted = to_list t
 let words = List.map string_of_int sorted
 let () = print_endline (String.concat ", " words)
-let () = print_endline ("fib 25 = " ^ string_of_int (fib 25))
+let () = print_endline ("fib 25 = " ++ string_of_int (fib 25))
 let pair = (1, "a")
 let id2 = id
 let l = [1;2;3] |> List.map (fun x -> x * x)

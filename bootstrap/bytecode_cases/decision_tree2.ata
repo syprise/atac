@@ -36,14 +36,14 @@ let d x =
   | L (Push 0) -> "Lzero"
   | L Pop -> "Lpop"
   | O (O N) -> "OON"
-  | L (Jmp n) -> "Ljmp" ^ string_of_int n
-  | O (L (Push n)) -> "OLp" ^ string_of_int n
+  | L (Jmp n) -> "Ljmp" ++ string_of_int n
+  | O (L (Push n)) -> "OLp" ++ string_of_int n
   | O (L Add) -> "OLadd"
-  | L (Push n) -> "Lp" ^ string_of_int n
+  | L (Push n) -> "Lp" ++ string_of_int n
   | O _ -> "O?"
   | N -> "N"
   | L _ -> "L?"
-  | M (_, k) -> "M" ^ string_of_int k
+  | M (_, k) -> "M" ++ string_of_int k
 let () = List.iter (fun x -> print_endline (d x))
   [L (Push 9); L (Push 0); L (Push 3); L Pop; L Add; L (Jmp 4); O (O N); O (O (L Pop)); O (L (Push 8)); O (L Add); O (L Mul); O N; N; M (Pop, 6)]
 
@@ -95,9 +95,9 @@ let () = print_endline (String.concat "," (List.map string_of_int (mm [Push 2; A
 (* Match_failure iç içe *)
 let mf x = match x with L (Push n) -> n | L Pop -> 1 | L Add -> 2 | O (L Pop) -> 3 | N -> 4
 let () = print_endline (string_of_int (mf (L (Push 5)) + mf (L Add) + mf (O (L Pop)) + mf N))
-let () = try print_endline (string_of_int (mf (L Mul))) with Match_failure m -> print_endline ("mf1: " ^ m)
-let () = try print_endline (string_of_int (mf (O N))) with Match_failure m -> print_endline ("mf2: " ^ m)
-let () = try print_endline (string_of_int (mf (M (Pop, 0)))) with Match_failure m -> print_endline ("mf3: " ^ m)
+let () = try print_endline (string_of_int (mf (L Mul))) with Match_failure m -> print_endline ("mf1: " ++ m)
+let () = try print_endline (string_of_int (mf (O N))) with Match_failure m -> print_endline ("mf2: " ++ m)
+let () = try print_endline (string_of_int (mf (M (Pop, 0)))) with Match_failure m -> print_endline ("mf3: " ++ m)
 
 (* try: iç içe istisna desenleri *)
 exception A of i
@@ -112,4 +112,4 @@ let ex n =
   | B (Add, k) -> k * 2
   | B (_, k) -> k
   | Cc k -> k + 100
-let () = List.iter (fun n -> print_endline (try string_of_int (ex n) with A _ -> "A?" | Failure m -> "F" ^ m)) [0; 1; 2; 3; 4; 5]
+let () = List.iter (fun n -> print_endline (try string_of_int (ex n) with A _ -> "A?" | Failure m -> "F" ++ m)) [0; 1; 2; 3; 4; 5]

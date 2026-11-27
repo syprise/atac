@@ -31,12 +31,12 @@ let run (m : (module S)) n =
   in
   let s =
     match (try X.fail n with e -> e) with
-    | X.E k -> "E" ^ string_of_int k
+    | X.E k -> "E" ++ string_of_int k
     | X.Z -> "Z"
     | _ -> "?"
   in
   (r, s, X.get (X.mk 42))
 let () =
   List.iter
-    (fun n -> let (r, s, g) = run p n in print_endline (string_of_int r ^ s ^ string_of_int g))
+    (fun n -> let (r, s, g) = run p n in print_endline (string_of_int r ++ s ++ string_of_int g))
     [ 0; 3; 9 ]

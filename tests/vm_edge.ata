@@ -4,10 +4,10 @@ exception B
 
 let f x = try (if x > 0 then raise (A x) else x) with A n when n > 5 -> n * 2
 let g x = try f x with A n -> n + 1000
-let () = print_endline (string_of_int (g 3) ^ " " ^ string_of_int (g 9) ^ " " ^ string_of_int (g (-4)))
+let () = print_endline (string_of_int (g 3) ++ " " ++ string_of_int (g 9) ++ " " ++ string_of_int (g (-4)))
 
 let h x = try (try 10 / x with B -> 0) with Division_by_zero -> -1
-let () = print_endline (string_of_int (h 0) ^ " " ^ string_of_int (h 5))
+let () = print_endline (string_of_int (h 0) ++ " " ++ string_of_int (h 5))
 
 let rec even n = if n = 0 then true else odd (n - 1)
 and odd n = if n = 0 then false else even (n - 1)
@@ -24,7 +24,7 @@ let () =
   let r = { x = 1; y = "a" } in
   let s = { r with x = 5 } in
   r.x <- 9;
-  print_endline (string_of_int r.x ^ string_of_int s.x ^ s.y)
+  print_endline (string_of_int r.x ++ string_of_int s.x ++ s.y)
 
 let classify n = match n with
   | 0 -> "zero"

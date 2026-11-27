@@ -10,7 +10,7 @@ let _ = b.v <- b.v + 1
 let pb = { v = "hi"; tag = "s" }
 let incr_all (b : int box) = b.v <- b.v + 1; b.v
 let who = { name = "Ada"; age = 36; score = 1.5 }
-let desc { name; age; _ } = name ^ ":" ^ string_of_int age
+let desc { name; age; _ } = name ++ ":" ++ string_of_int age
 let origin = function { x = 0; y = 0 } -> true | _ -> false
 let swap { x; y } = { x = y; y = x }
 let _ = print_endline (desc who)

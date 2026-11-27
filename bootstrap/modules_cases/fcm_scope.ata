@@ -5,7 +5,7 @@ module N = struct
   module type S = sig val x : string end
   module B = struct let x = "b" end
   let b = (module B : S)
-  let use2 (m : (module S)) = let module M = (val m) in M.x ^ "!"
+  let use2 (m : (module S)) = let module M = (val m) in M.x ++ "!"
 end
 let use1 (m : (module S)) = let module M = (val m) in M.x + 1
 let r1 = use1 a

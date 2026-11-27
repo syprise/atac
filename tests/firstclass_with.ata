@@ -5,7 +5,7 @@ module type SHOW = sig
   val show : t -> string
 end
 module IntShow = struct type t = int let v = 42 let show = string_of_int end
-module Other = struct type t = int let v = 7 let show n = "#" ^ string_of_int n end
+module Other = struct type t = int let v = 7 let show n = "#" ++ string_of_int n end
 module StrShow = struct type t = string let v = "s" let show s = s end
 
 (* somutlaşmış tip: paketin dışından `t` = int bilinir, soyut tip yok *)

@@ -8,11 +8,11 @@ let elab_dump src =
     let _ = elab_program (parse_program (prelude_src)) in
     let items = parse_program src in
     let out = elab_program items in
-    String.concat "" (List.map (fun it -> item it ^ "\n") out)
+    String.concat "" (List.map (fun it -> item it ++ "\n") out)
   with
-  | Lex_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
-  | Parse_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
-  | Compile_error (m, (l, c)) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+  | Lex_error (m, l, c) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"
+  | Parse_error (m, l, c) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"
+  | Compile_error (m, (l, c)) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"
 
 let () =
   match Sys.args () with

@@ -106,7 +106,7 @@ exception VmRuntime of string
 exception VmRaise of vv
 exception VmStackOverflow
 
-let vm_bad msg = raise (VmRuntime ("iç hata: " ^ msg))
+let vm_bad msg = raise (VmRuntime ("iç hata: " ++ msg))
 
 let vm_frame_limit = 4194304
 
@@ -216,7 +216,7 @@ let vm_escape_char c =
   else Char.to_string c
 
 let vm_escape_string s =
-  "\"" ^ String.concat "" (vm_map vm_escape_char (String.to_list s)) ^ "\""
+  "\"" ++ String.concat "" (vm_map vm_escape_char (String.to_list s)) ++ "\""
 
 let vm_show_char c =
   if c = 10 then "'\\n'"
@@ -224,7 +224,7 @@ let vm_show_char c =
   else if c = 13 then "'\\r'"
   else if c = 39 then "'\\''"
   else if c = 92 then "'\\\\'"
-  else "'" ^ Char.to_string (Char.chr c) ^ "'"
+  else "'" ++ Char.to_string (Char.chr c) ++ "'"
 
 let rec vm_rindex_dot cs i last =
   match cs with
@@ -239,34 +239,34 @@ let vm_base_name s =
 
 let rec vm_show_v atomic v =
   match v with
-  | VInt n -> if n < 0 && atomic then "(" ^ string_of_int n ^ ")" else string_of_int n
-  | VFloat f -> if f < 0.0 && atomic then "(" ^ string_of_float f ^ ")" else string_of_float f
+  | VInt n -> if n < 0 && atomic then "(" ++ string_of_int n ++ ")" else string_of_int n
+  | VFloat f -> if f < 0.0 && atomic then "(" ++ string_of_float f ++ ")" else string_of_float f
   | VBool b -> if b then "true" else "false"
   | VStr s -> vm_escape_string s
   | VChar c -> vm_show_char c
   | VUnit -> "()"
-  | VTup vs -> "(" ^ String.concat ", " (vm_map (vm_show_v false) vs) ^ ")"
+  | VTup vs -> "(" ++ String.concat ", " (vm_map (vm_show_v false) vs) ++ ")"
   | VCon (c, _, arg) ->
     let nm = vm_base_name c in
-    if nm = "[]" || nm = "::" then "[" ^ String.concat "; " (vm_map (vm_show_v false) (vm_host_of_list v)) ^ "]"
+    if nm = "[]" || nm = "::" then "[" ++ String.concat "; " (vm_map (vm_show_v false) (vm_host_of_list v)) ++ "]"
     else
       (match arg with
        | None -> nm
        | Some a ->
-         let s = nm ^ " " ^ vm_show_v true a in
-         if atomic then "(" ^ s ^ ")" else s)
+         let s = nm ++ " " ++ vm_show_v true a in
+         if atomic then "(" ++ s ++ ")" else s)
   | VClos _ -> "<fun>"
   | VConFn _ -> "<fun>"
   | VPrimV _ -> "<fun>"
-  | VRefV r -> "{contents = " ^ vm_show_v false (!r) ^ "}"
-  | VRec (names, vs) -> "{" ^ String.concat "; " (vm_show_fields names vs) ^ "}"
+  | VRefV r -> "{contents = " ++ vm_show_v false (!r) ++ "}"
+  | VRec (names, vs) -> "{" ++ String.concat "; " (vm_show_fields names vs) ++ "}"
 
 and vm_show_fields names vs =
   match names with
   | [] -> []
   | n :: nr ->
     (match vs with
-     | v :: vr -> (vm_base_name n ^ " = " ^ vm_show_v false (!v)) :: vm_show_fields nr vr
+     | v :: vr -> (vm_base_name n ++ " = " ++ vm_show_v false (!v)) :: vm_show_fields nr vr
      | [] -> [])
 
 let vm_show_value v = vm_show_v false v
@@ -648,9 +648,9 @@ let rec vm_exec pc stk d env fr =
   match (try VxDone (vm_loop pc stk d env fr) with
          | VmRaise x -> VxExn (VUnit, x)
          | VmRuntime m -> VxRt m
-         | Failure s -> VxRt ("Failure: " ^ s)
-         | Invalid_argument s -> VxRt ("Invalid_argument: " ^ s)
-         | Match_failure s -> VxRt ("Match_failure: " ^ s)
+         | Failure s -> VxRt ("Failure: " ++ s)
+         | Invalid_argument s -> VxRt ("Invalid_argument: " ++ s)
+         | Match_failure s -> VxRt ("Match_failure: " ++ s)
          | Division_by_zero -> VxRt "Division_by_zero") with
   | VxDone v -> v
   | VxExn (mk, x) -> vm_unwind mk x

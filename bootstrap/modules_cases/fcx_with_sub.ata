@@ -14,7 +14,7 @@ module M = struct
     type t = int
     let v = 5
     let show = string_of_int
-    module Deep = struct type d = string let d = "derin" let dshow s = s ^ "!" end
+    module Deep = struct type d = string let d = "derin" let dshow s = s ++ "!" end
   end
   type u = int
   let top x = x + 1
@@ -28,8 +28,8 @@ let () = print_int (f p); print_newline ()
 let q = (module M : S with type Sub.Deep.d = string and type Sub.t = int)
 let g (x : (module S with type Sub.Deep.d = string and type Sub.t = int)) =
   let module X = (val x : S with type Sub.Deep.d = string and type Sub.t = int) in
-  (X.Sub.Deep.d ^ "?", X.Sub.v * 2, X.Sub.show X.Sub.v)
-let () = let (a, b, c) = g q in print_endline (a ^ string_of_int b ^ c)
+  (X.Sub.Deep.d ++ "?", X.Sub.v * 2, X.Sub.show X.Sub.v)
+let () = let (a, b, c) = g q in print_endline (a ++ string_of_int b ++ c)
 (* üst düzey açma: soyut tip kalmadığı için olur *)
 module P = (val (module M : S with type Sub.t = int and type Sub.Deep.d = string and type u = int) : S with type Sub.t = int and type Sub.Deep.d = string and type u = int)
 let () = print_int (P.Sub.v + P.top 1 + 0); print_newline ()

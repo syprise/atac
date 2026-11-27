@@ -85,10 +85,10 @@ let ec_hex n = if n = 0 then "0" else String.concat "" (ec_hex_go n [])
 
 let ec_pad8 s =
   let l = String.length s in
-  if l >= 8 then s else String.make (8 - l) '0' ^ s
+  if l >= 8 then s else String.make (8 - l) '0' ++ s
 
 (* 64 bitlik işaretsiz değer: hi/lo 32 bitlik yarılar; "0x%LxULL" *)
-let ec_u64 hi lo = "0x" ^ (if hi = 0 then ec_hex lo else ec_hex hi ^ ec_pad8 (ec_hex lo)) ^ "ULL"
+let ec_u64 hi lo = "0x" ++ (if hi = 0 then ec_hex lo else ec_hex hi ++ ec_pad8 (ec_hex lo)) ++ "ULL"
 
 (* (n lsl 1) lor 1, 64 bit sarma; n 63 bitlik işaretli *)
 let ec_tag_int n =
@@ -131,7 +131,7 @@ let ec_bytes_of_code c =
   else if c < 65536 then [224 + c / 4096; 128 + (c / 64) mod 64; 128 + c mod 64]
   else [240 + c / 262144; 128 + (c / 4096) mod 64; 128 + (c / 64) mod 64; 128 + c mod 64]
 
-let ec_octal b = "\\" ^ ec_i (b / 64) ^ ec_i ((b / 8) mod 8) ^ ec_i (b mod 8)
+let ec_octal b = "\\" ++ ec_i (b / 64) ++ ec_i ((b / 8) mod 8) ++ ec_i (b mod 8)
 
 (* UTF-8 bayt sayısı (OCaml'daki String.length) *)
 let ec_blen s =
@@ -216,7 +216,7 @@ let ec_prim_ids () =
 let ec_prim_id p =
   match ec_assoc p (ec_prim_ids ()) with
   | Some i -> i
-  | None -> failwith ("emit-c: bilinmeyen yerleşik: " ^ p)
+  | None -> failwith ("emit-c: bilinmeyen yerleşik: " ++ p)
 
 (* ---------------------------------------------------------------- tablolar *)
 
@@ -226,7 +226,7 @@ let ec_ci_n = ref 0
 
 let ec_ci_of nm tag =
   let nm = ec_base_name nm in
-  let key = nm ^ "\n" ^ ec_i tag in
+  let key = nm ++ "\n" ++ ec_i tag in
   match ec_tbl_find ec_ci_tbl key with
   | Some i -> i
   | None ->
@@ -259,7 +259,7 @@ let ec_str_tbl : string ec_tn = ec_tn_new ()
 
 let ec_fresh pre =
   ec_nconst := !ec_nconst + 1;
-  pre ^ "_" ^ ec_i (!ec_nconst)
+  pre ++ "_" ++ ec_i (!ec_nconst)
 
 let ec_cpush s = ec_consts := s :: !ec_consts
 
@@ -271,7 +271,7 @@ let ec_str_const s =
     let len = ec_blen s in
     (ec_cpush (ec_cat ["static struct { uint64_t h; uint64_t len; char s["; ec_i (len + 1); "]; } "; nm;
                        " = { MKH(K_STR | H_STATIC, 0, 0), "; ec_i len; ", \""; ec_c_escape s; "\" };\n"]);
-     let e = "((Val)&" ^ nm ^ ")" in
+     let e = "((Val)&" ++ nm ++ ")" in
      (ec_tbl_add ec_str_tbl s e; e))
 
 let ec_static_obj pre kind aux words =
@@ -279,7 +279,7 @@ let ec_static_obj pre kind aux words =
   let n = List.length words in
   (ec_cpush (ec_cat ["static struct { uint64_t h; Val w["; ec_i n; "]; } "; nm; " = { MKH("; kind; " | H_STATIC, ";
                      ec_i aux; ", "; ec_i n; "), { "; String.concat ", " words; " } };\n"]);
-   "((Val)&" ^ nm ^ ")")
+   "((Val)&" ++ nm ++ ")")
 
 (* soldan sağa sıralı map (yan etkili işlevler için) *)
 let rec ec_map_seq f l =
@@ -292,19 +292,19 @@ let rec ec_const_val v =
   | BInt n -> ec_tag_int n
   | BBool b -> if b then "V_TRUE" else "V_FALSE"
   | BUnit -> "V_UNIT"
-  | BChar c -> "CHAR(" ^ ec_i c ^ ")"
+  | BChar c -> "CHAR(" ++ ec_i c ++ ")"
   | BStr s -> ec_str_const s
   | BFloat f -> let (hi, lo) = ec_float_bits f in ec_static_obj "flt" "K_FLOAT" 0 [ec_u64 hi lo]
   | BTuple vs -> let ws = ec_map_seq ec_const_val vs in ec_static_obj "tup" "K_TUPLE" 0 ws
-  | BCon (c, t, None) -> "NULLCON(" ^ ec_i (ec_ci_of c t) ^ ")"
+  | BCon (c, t, None) -> "NULLCON(" ++ ec_i (ec_ci_of c t) ++ ")"
   | BCon (c, t, Some a) ->
     let e = ec_const_val a in
     let ci = ec_ci_of c t in
-    ec_static_obj "con" "K_CON" t ["INT(" ^ ec_i ci ^ ")"; e]
+    ec_static_obj "con" "K_CON" t ["INT(" ++ ec_i ci ++ ")"; e]
   | BConFn (c, t) ->
     let ci = ec_ci_of c t in
-    ec_static_obj "cfn" "K_CONFN" t ["INT(" ^ ec_i ci ^ ")"]
-  | BPrim p -> ec_static_obj "prm" "K_PRIM" 0 ["INT(PID_" ^ ec_prim_id p ^ ")"]
+    ec_static_obj "cfn" "K_CONFN" t ["INT(" ++ ec_i ci ++ ")"]
+  | BPrim p -> ec_static_obj "prm" "K_PRIM" 0 ["INT(PID_" ++ ec_prim_id p ++ ")"]
 
 (* ---------------------------------------------------------------- kod birimleri *)
 
@@ -345,7 +345,7 @@ let ec_apply_stub n =
   | Some i -> i
   | None ->
     let rec calls k = if k > n then [] else BILocal k :: BICall :: calls (k + 1) in
-    let c = { bc_name = "apply" ^ ec_i n; bc_nparams = n + 1; bc_maxstack = n + 6;
+    let c = { bc_name = "apply" ++ ec_i n; bc_nparams = n + 1; bc_maxstack = n + 6;
               bc_instrs = [BILocal 0; BILocal 1; BICall] @ calls 2 @ [BIRet]; bc_wrap = None } in
     let i = ec_new_code c [] (n + 1) (0 - 1) in
     (ec_stubs := (n, i) :: !ec_stubs; i)
@@ -422,11 +422,11 @@ let ec_new_ent label =
   ec_ents := (!ec_nent, label) :: !ec_ents;
   !ec_nent
 
-let ec_new_ent_r () = ec_new_ent ("R" ^ ec_i (!ec_nent + 1))
+let ec_new_ent_r () = ec_new_ent ("R" ++ ec_i (!ec_nent + 1))
 
-let ec_s k = "S(" ^ ec_i k ^ ")"
-let ec_env k = "ENV(" ^ ec_i k ^ ")"
-let ec_g k = "G[" ^ ec_i k ^ "]"
+let ec_s k = "S(" ++ ec_i k ++ ")"
+let ec_env k = "ENV(" ++ ec_i k ++ ")"
+let ec_g k = "G[" ++ ec_i k ++ "]"
 
 let ec_loc_expr l =
   match l with
@@ -440,7 +440,7 @@ let ec_opd_fn name o =
   | BOCap j -> ec_env j
   | BOConst v -> ec_const_val v
   | BOGlobal g -> ec_g g
-  | BOStk -> failwith ("emit-c: " ^ name ^ " OStk")
+  | BOStk -> failwith ("emit-c: " ++ name ++ " OStk")
 
 let ec_cop op =
   match op with
@@ -476,13 +476,13 @@ let ec_move_args d k =
 (* Bir komutu çevirir; yeni yığın derinliğini (düşmeyen komutlarda -1) döner. *)
 let ec_instr ci lean quiet tgts pc d ins =
   let x = ec_i ci.ei_id in
-  let lbl t = "C" ^ x ^ "_" ^ ec_i t in
+  let lbl t = "C" ++ x ++ "_" ++ ec_i t in
   let target t dep =
     if t <= pc then failwith "emit-c: geri atlama desteklenmiyor"
     else
       (match ec_it_find (!tgts) t with
        | None -> tgts := ec_it_add (!tgts) t dep
-       | Some d0 -> if d0 <> dep then failwith ("emit-c: yığın derinliği uyuşmazlığı (kod " ^ ci.ei_code.bc_name ^ " #" ^ x ^ ", pc " ^ ec_i t ^ ")") else ())
+       | Some d0 -> if d0 <> dep then failwith ("emit-c: yığın derinliği uyuşmazlığı (kod " ++ ci.ei_code.bc_name ++ " #" ++ x ++ ", pc " ++ ec_i t ++ ")") else ())
   in
   let pr = ec_pr in
   match ins with
@@ -506,7 +506,7 @@ let ec_instr ci lean quiet tgts pc d ins =
         | BUp _ -> ())
      else ());
     ((if nc = 0 then
-        pr (ec_cat ["  S("; ec_i d; ") = "; ec_static_obj "clo" "K_CLOS" 0 ["INT(" ^ ec_i id ^ ")"]; ";\n"])
+        pr (ec_cat ["  S("; ec_i d; ") = "; ec_static_obj "clo" "K_CLOS" 0 ["INT(" ++ ec_i id ++ ")"]; ";\n"])
       else
         (pr (ec_cat ["  { Obj *o = mk_clos_raw("; ec_i id; ", "; ec_i nc; ");"]);
          ec_iteri (fun j l -> pr (ec_cat [" o->w["; ec_i (j + 1); "] = "; ec_loc_expr l; ";"])) caps;
@@ -771,7 +771,7 @@ let ec_emit_code ci =
         let pend = ec_it_find (!tgts) pc in
         let d =
           (match pend with
-           | Some td -> (if cur >= 0 && cur <> td then failwith ("emit-c: yığın derinliği uyuşmazlığı (kod " ^ c.bc_name ^ " #" ^ x ^ ", pc " ^ ec_i pc ^ ")") else ()); td
+           | Some td -> (if cur >= 0 && cur <> td then failwith ("emit-c: yığın derinliği uyuşmazlığı (kod " ++ c.bc_name ++ " #" ++ x ++ ", pc " ++ ec_i pc ++ ")") else ()); td
            | None -> cur)
         in
         let ncur =
@@ -809,14 +809,14 @@ let rec ec_gen_pat p v =
   | KPBool b -> ec_cat ["("; v; " == "; (if b then "V_TRUE" else "V_FALSE"); ")"]
   | KPTuple ps ->
     let parts = ec_map_seq (fun (i, sp) -> ec_gen_pat sp (ec_cat ["TUP("; v; ", "; ec_i i; ")"])) (List.mapi (fun i sp -> (i, sp)) ps) in
-    "(" ^ String.concat " && " (parts @ ["1"]) ^ ")"
+    "(" ++ String.concat " && " (parts @ ["1"]) ++ ")"
   | KPCon (_, tag, None) -> ec_cat ["(CON_TAG("; v; ") == "; ec_i tag; ")"]
   | KPCon (_, tag, Some sp) ->
     let sub = ec_gen_pat sp (ec_cat ["CON_ARG("; v; ")"]) in
     ec_cat ["(CON_TAG("; v; ") == "; ec_i tag; " && "; sub; ")"]
   | KPRecord fs ->
     let parts = ec_map_seq (fun (i, sp) -> ec_gen_pat sp (ec_cat ["REC_F("; v; ", "; ec_i i; ")"])) fs in
-    "(" ^ String.concat " && " (parts @ ["1"]) ^ ")"
+    "(" ++ String.concat " && " (parts @ ["1"]) ++ ")"
   | KPAs (sp, k) ->
     let sub = ec_gen_pat sp v in
     ec_cat ["((slots["; ec_i k; "] = "; v; ", 1) && "; sub; ")"]
@@ -828,7 +828,7 @@ let rec ec_gen_pat p v =
 
 let ec_pat_fn p =
   ec_npat := !ec_npat + 1;
-  let nm = "pat_" ^ ec_i (!ec_npat) in
+  let nm = "pat_" ++ ec_i (!ec_npat) in
   let body = ec_gen_pat p "v" in
   (ec_pat_fns := ec_cat ["static int "; nm; "(Val v, Val *slots) { return "; body; "; }\n"] :: !ec_pat_fns;
    nm)
@@ -925,7 +925,7 @@ let rec ec_line_at cs k cur =
 let ec_report src kind msg l c =
   let head = ec_cat [kind; " (satır "; ec_i l; ", sütun "; ec_i c; "): "; msg; "\n"] in
   match ec_line_at (String.to_list src) (l - 1) [] with
-  | Some line -> head ^ ec_cat ["  "; line; "\n  "; String.make (max 0 (c - 1)) ' '; "^\n"]
+  | Some line -> head ++ ec_cat ["  "; line; "\n  "; String.make (max 0 (c - 1)) ' '; "^\n"]
   | None -> head
 
 (* (prelude kernel öğeleri, hedef kernel öğeleri, hata metni) *)
@@ -1027,9 +1027,9 @@ let ec_gen items err =
     ec_iteri
       (fun i l ->
         po (ec_cat ["static const char *const RI_"; ec_i i; "[] = { ";
-                    String.concat ", " (List.map (fun s -> "\"" ^ ec_c_escape s ^ "\"") l); " };\n"]))
+                    String.concat ", " (List.map (fun s -> "\"" ++ ec_c_escape s ++ "\"") l); " };\n"]))
       (List.rev (!ec_ri_list));
-    (let rec names i = if i >= !ec_ri_n then [] else ("RI_" ^ ec_i i) :: names (i + 1) in
+    (let rec names i = if i >= !ec_ri_n then [] else ("RI_" ++ ec_i i) :: names (i + 1) in
      po (ec_cat ["static const char *const *const RITAB[] = { ";
                  String.concat ", " (names 0 @ (if !ec_ri_n = 0 then ["0"] else [])); " };\n"]));
     po "static const struct { int np; int wrap; } CODEINFO[] = {\n";

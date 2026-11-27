@@ -10,7 +10,7 @@ if [ -x "$M" ] && [ -z "$NO_OCAML" ]; then
   $M $T/atac_tam_seed.ata | grep -q '^kullan' || { echo "atac_tam.ata geçersiz: $M $T/atac_tam_seed.ata"; exit 1; }
   $M --emit-c $T/atac_tam_seed.ata > $T/atac_stage0.c
 else
-  A=${A:-$T/atac_seed_native/atac}
+  if [ -z "$A" ]; then A=$T/atac_seed_native/atac; rm -rf "$(dirname "$A")"; fi  # önbellek yok: her seferinde mevcut tohumdan kur
   [ -x "$A" ] || SEED=1 NO_STAGE2=1 sh bootstrap/build_native.sh "$(dirname "$A")" >/dev/null
   "$A" $T/atac_tam_seed.ata | grep -q '^kullan' || { echo "atac_tam.ata geçersiz"; exit 1; }
   "$A" --emit-c $T/atac_tam_seed.ata > $T/atac_stage0.c

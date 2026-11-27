@@ -39,7 +39,7 @@ let at_run src =
   register_prim_modules ex_prim_names;
   List.iter (fun it -> ignore (ex_exhaust_item it)) items;
   let err kind m l c =
-    vm_report_error ("ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ kind ^ " " ^ m) src_lines;
+    vm_report_error ("ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ kind ++ " " ++ m) src_lines;
     exit 1 in
   let run_item item =
     let _ =
@@ -48,7 +48,7 @@ let at_run src =
     in
     List.iter
       (fun (l, c, m) ->
-        vm_report_error ("ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " Uyarı " ^ m) src_lines)
+        vm_report_error ("ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " Uyarı " ++ m) src_lines)
       (ex_exhaust_item item);
     let k =
       try ds_desugar_item item
@@ -70,9 +70,9 @@ let atac_main () =
   | "--emit-c" :: path :: _ -> print_string (ec_run (read_file path) false)
   | "--build" :: out :: path :: _ ->
     (* kaynak -> C -> gcc -> çalıştırılabilir: `atac atac_tam.ata --build prog dosya.ata` *)
-    write_file (out ^ ".c") (ec_run (read_file path) false);
-    let rc = Sys.command ("gcc -O2 -w " ^ out ^ ".c -o " ^ out ^ " -lm") in
-    if rc <> 0 then (print_endline ("gcc hata kodu " ^ string_of_int rc); exit rc)
+    write_file (out ++ ".c") (ec_run (read_file path) false);
+    let rc = Sys.command ("gcc -O2 -w " ++ out ++ ".c -o " ++ out ++ " -lm") in
+    if rc <> 0 then (print_endline ("gcc hata kodu " ++ string_of_int rc); exit rc)
   | path :: more ->
     vm_hs.g_args <- more;
     vm_init_prims vm_prim_table 0;

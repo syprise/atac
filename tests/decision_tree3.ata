@@ -10,7 +10,7 @@ let cls c = match c with
   | '0'..'9' -> "dig"
   | _ -> "other"
 
-let () = List.iter (fun c -> print_string (cls c ^ " ")) ['a'; 'c'; 'g'; '_'; '5'; '!'; 'z']
+let () = List.iter (fun c -> print_string (cls c ++ " ")) ['a'; 'c'; 'g'; '_'; '5'; '!'; 'z']
 let () = print_newline ()
 
 let f1 p = match p with
@@ -40,7 +40,7 @@ let f2 (a, b) = match a, b with
   | _ -> "g"
 
 let () =
-  List.iter (fun a -> List.iter (fun b -> print_string (f2 (a, b) ^ ""))
+  List.iter (fun a -> List.iter (fun b -> print_string (f2 (a, b) ++ ""))
     [None; Some 1; Some 2; Some 200; Some 7]) [None; Some 1; Some 2; Some 5; Some 3];
   print_newline ()
 
@@ -49,10 +49,10 @@ let f3 r = match r with
   | { x; y = B n; z } when x + n = z -> "sum"
   | { y = C (_, E); z = 1; _ } -> "CE1"
   | { x = 1; _ } -> "x1"
-  | { z; _ } -> "z" ^ string_of_int z
+  | { z; _ } -> "z" ++ string_of_int z
 
 let () =
-  List.iter (fun r -> print_string (f3 r ^ " "))
+  List.iter (fun r -> print_string (f3 r ++ " "))
     [{x=0;y=A;z=0}; {x=1;y=B 2;z=3}; {x=1;y=B 2;z=4}; {x=5;y=C (A,E);z=1}; {x=9;y=E;z=8}];
   print_newline ()
 
@@ -76,9 +76,9 @@ exception E2 of string
 exception E3
 let f6 th = try th () with
   | E1 0 -> "e1-0" | E1 n when n > 5 -> "e1-big" | E1 _ -> "e1"
-  | E2 "x" -> "e2x" | E2 s -> "e2" ^ s | E3 -> "e3" | Failure m -> "f" ^ m
+  | E2 "x" -> "e2x" | E2 s -> "e2" ++ s | E3 -> "e3" | Failure m -> "f" ++ m
 let () =
-  List.iter (fun th -> print_string (f6 th ^ " "))
+  List.iter (fun th -> print_string (f6 th ++ " "))
     [(fun () -> raise (E1 0)); (fun () -> raise (E1 9)); (fun () -> raise (E1 2));
      (fun () -> raise (E2 "x")); (fun () -> raise (E2 "q")); (fun () -> raise E3);
      (fun () -> failwith "m"); (fun () -> "ok")];

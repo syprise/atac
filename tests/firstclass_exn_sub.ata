@@ -14,7 +14,7 @@ end
 module Sealed : BOX = struct
   type t = int
   let mk n = n
-  let show n = "#" ^ string_of_int n
+  let show n = "#" ++ string_of_int n
   exception Wrong of t
   module Err = struct
     exception Fail of string
@@ -27,11 +27,11 @@ let test (b : (module BOX)) n =
   let module B = (val b : BOX) in
   let open B in
   try check n; "tamam" with
-  | Wrong w when String.length (show w) > 3 -> "büyük " ^ show w
-  | Wrong w -> "yanlış " ^ show w
-  | Err.Fail s -> "hata: " ^ s
+  | Wrong w when String.length (show w) > 3 -> "büyük " ++ show w
+  | Wrong w -> "yanlış " ++ show w
+  | Err.Fail s -> "hata: " ++ s
   | Err.Nope -> "nope"
-  | Failure s -> "failure " ^ s
+  | Failure s -> "failure " ++ s
 let () =
   let b = (module Sealed : BOX) in
   List.iter (fun n -> print_endline (test b n)) [ 1; 5; 11; 123; -1 ]
@@ -39,4 +39,4 @@ let () =
 let () =
   let module B = (val (module Sealed : BOX) : BOX) in
   try (try B.check 12; () with B.Err.Fail _ -> print_endline "yanlış kol") with
-  | B.Wrong w -> print_endline ("dış " ^ B.show w)
+  | B.Wrong w -> print_endline ("dış " ++ B.show w)

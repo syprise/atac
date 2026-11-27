@@ -5,7 +5,7 @@ module type SHOW = sig
   val show : t -> string
 end
 module IntShow = struct type t = int let v = 42 let show = string_of_int end
-module StrShow = struct type t = string let v = "merhaba" let show s = "\"" ^ s ^ "\"" end
+module StrShow = struct type t = string let v = "merhaba" let show s = "\"" ++ s ++ "\"" end
 
 (* soyut tipli paket: varoluşsal *)
 let packs : (module SHOW) list = [ (module IntShow : SHOW); (module StrShow : SHOW) ]
@@ -18,7 +18,7 @@ let () = List.iter (fun m -> print_endline (use m)) packs
 let twice m =
   let module M = (val m : SHOW) in
   let open M in
-  show v ^ "/" ^ show v
+  show v ++ "/" ++ show v
 let () = print_endline (twice (module IntShow : SHOW))
 
 (* somut tipli imza: takma ad tipi, modülün üst düzeyde açılması *)
@@ -33,7 +33,7 @@ module Down = struct type t = int let zero = 100 let next x = x - 1 let name = "
 let run (c : (module COUNTER)) n =
   let module C = (val c : COUNTER) in
   let rec go (i : C.t) k = if k = 0 then i else go (C.next i) (k - 1) in
-  C.name ^ " " ^ string_of_int (go C.zero n)
+  C.name ++ " " ++ string_of_int (go C.zero n)
 let () = print_endline (run (module Up : COUNTER) 5)
 let () = print_endline (run (module Down : COUNTER) 5)
 let pk = (module Down : COUNTER)
@@ -60,4 +60,4 @@ let () =
 (* paket bir kayıt alanında *)
 type reg = { name : string; impl : (module SHOW) }
 let r = { name = "int"; impl = (module IntShow : SHOW) }
-let () = let module M = (val r.impl : SHOW) in print_endline (r.name ^ " " ^ M.show M.v)
+let () = let module M = (val r.impl : SHOW) in print_endline (r.name ++ " " ++ M.show M.v)

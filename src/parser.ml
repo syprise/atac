@@ -503,7 +503,7 @@ and parse_cmp st =
 and parse_concat st =
   let lhs = parse_cons st in
   match peek st with
-  | OP (("^" | "@") as s) ->
+  | OP (("++" | "@") as s) ->
     ignore (bump st);
     let rhs = parse_concat st in
     app2 s lhs rhs

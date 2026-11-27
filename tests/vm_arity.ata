@@ -3,7 +3,7 @@ let add3 a b c = a * 100 + b * 10 + c
 let () = print_endline (string_of_int (add3 1 2 3))
 let p1 = add3 4
 let p2 = p1 5
-let () = print_endline (string_of_int (p2 6) ^ " " ^ string_of_int (p1 7 8))
+let () = print_endline (string_of_int (p2 6) ++ " " ++ string_of_int (p1 7 8))
 
 (* fonksiyon döndüren fonksiyon: arity 1, 2 argümanla çağrılır (uyumsuz) *)
 let mk x = let k = x * 2 in fun y -> k + y

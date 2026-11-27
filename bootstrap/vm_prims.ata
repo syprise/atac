@@ -42,7 +42,7 @@ let vm_prim_table = [
   vm_flt2 "/." (fun x y -> x /. y);
   vm_mk1 "~-." (fun a -> VFloat ((-1.0) *. vm_flt a));
   vm_mk1 "sqrt" (fun a -> VFloat (sqrt (vm_flt a)));
-  vm_mk2 "^" (fun a b -> VStr (vm_str a ^ vm_str b));
+  vm_mk2 "++" (fun a b -> VStr (vm_str a ++ vm_str b));
   vm_cmp2 "=" (fun c -> c = 0);
   vm_cmp2 "<>" (fun c -> c <> 0);
   vm_cmp2 "<" (fun c -> c < 0);
@@ -79,7 +79,7 @@ let vm_prim_table = [
   vm_mk1 "!" (fun a -> match a with VRefV r -> !r | _ -> vm_bad "ref bekleniyordu");
   vm_mk2 ":=" (fun a b -> match a with VRefV r -> r := b; VUnit | _ -> vm_bad "ref bekleniyordu");
   vm_mk1 "raise" (fun a -> raise (VmRaise a));
-  vm_mk1 "failwith" (fun a -> raise (VmRuntime ("Failure: " ^ vm_str a)));
+  vm_mk1 "failwith" (fun a -> raise (VmRuntime ("Failure: " ++ vm_str a)));
   vm_mk1 "exit" (fun a -> exit (vm_int a));
   vm_mk2 "write_file" (fun a b -> write_file (vm_str a) (vm_str b); VUnit);
   vm_mk1 "Obj.magic" (fun a -> a);
@@ -88,7 +88,7 @@ let vm_prim_table = [
 
 let rec vm_prim_find name l =
   match l with
-  | [] -> raise (VmRuntime ("iç hata: bilinmeyen yerleşik işlev " ^ name))
+  | [] -> raise (VmRuntime ("iç hata: bilinmeyen yerleşik işlev " ++ name))
   | p :: r -> if p.vp_name = name then p else vm_prim_find name r
 
 let vm_prim_of_name name = vm_prim_find name vm_prim_table

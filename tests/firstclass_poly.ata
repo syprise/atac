@@ -24,9 +24,9 @@ let run (t : (module TOOLS)) =
   let a = T.id 3 in
   let b = T.id "x" in
   let (p, q) = T.pair a b in
-  print_endline (T.name ^ " " ^ string_of_int p ^ q);
+  print_endline (T.name ++ " " ++ string_of_int p ++ q);
   List.iter print_endline (T.map string_of_int [ 1; 2 ]);
-  print_int (List.length (T.map (fun s -> s ^ "!") [ "a"; "b"; "c" ])); print_newline ()
+  print_int (List.length (T.map (fun s -> s ++ "!") [ "a"; "b"; "c" ])); print_newline ()
 let () = run (module Std : TOOLS); run (module Twice : TOOLS)
 
 (* soyut tip + çok biçimli `val` birlikte *)

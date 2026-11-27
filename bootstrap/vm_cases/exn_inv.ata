@@ -1,9 +1,9 @@
-let () = try ignore (String.sub "abc" 2 5) with Invalid_argument m -> print_endline ("ia: " ^ m)
-let () = try ignore (String.get "abc" 10) with Invalid_argument m -> print_endline ("ia: " ^ m)
-let () = try ignore (Char.chr (-1)) with Invalid_argument m -> print_endline ("ia: " ^ m)
-let () = try ignore (List.hd []) with Failure m -> print_endline ("f: " ^ m)
-let () = try ignore (List.nth [1] 4) with Failure m -> print_endline ("f: " ^ m)
-let () = try ignore (float_of_string "x") with Failure m -> print_endline ("f: " ^ m)
+let () = try ignore (String.sub "abc" 2 5) with Invalid_argument m -> print_endline ("ia: " ++ m)
+let () = try ignore (String.get "abc" 10) with Invalid_argument m -> print_endline ("ia: " ++ m)
+let () = try ignore (Char.chr (-1)) with Invalid_argument m -> print_endline ("ia: " ++ m)
+let () = try ignore (List.hd []) with Failure m -> print_endline ("f: " ++ m)
+let () = try ignore (List.nth [1] 4) with Failure m -> print_endline ("f: " ++ m)
+let () = try ignore (float_of_string "x") with Failure m -> print_endline ("f: " ++ m)
 let () = try ignore (read_file "/yok/dosya") with Failure _ -> print_endline "okuma"
 let () = try invalid_arg "bad" with Invalid_argument m -> print_endline m
 let () = try raise Not_found with Not_found -> print_endline "nf"

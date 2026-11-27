@@ -37,7 +37,7 @@ module Impl = struct
     let twice x = (x, x)
     module Deep = struct type n = int let answer = 42 end
   end
-  let show s = "<" ^ s ^ ">"
+  let show s = "<" ++ s ++ ">"
 end
 module Other = struct
   type id = int
@@ -46,7 +46,7 @@ module Other = struct
   module Counter = struct
     type t = string
     let zero = ""
-    let inc s = s ^ "x"
+    let inc s = s ++ "x"
     let to_int = String.length
   end
   module Info = struct
@@ -63,8 +63,8 @@ let describe (c : (module CFG)) =
   let (p, _) = C.Info.twice 3 in
   let (q, _) = C.Info.twice "s" in
   let l : C.Info.label = C.Info.label in
-  C.name ^ " " ^ C.show C.first ^ " " ^ string_of_int n ^ " " ^ l ^ " " ^ string_of_int (p + C.Info.Deep.answer)
-  ^ q
+  C.name ++ " " ++ C.show C.first ++ " " ++ string_of_int n ++ " " ++ l ++ " " ++ string_of_int (p + C.Info.Deep.answer)
+  ++ q
 let () = print_endline (describe (module Impl : CFG))
 let () = print_endline (describe (module Other : CFG))
 

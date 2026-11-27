@@ -33,20 +33,20 @@ let (q, r2) = (3, "k")
 let { x = rx; z = rz; _ } = rc
 
 let show c = match c with
-  | A -> "A" | B n -> "B" ^ string_of_int n | C (s, f) -> "C" ^ s ^ string_of_float f
+  | A -> "A" | B n -> "B" ++ string_of_int n | C (s, f) -> "C" ++ s ++ string_of_float f
 
 let () =
-  print_endline (string_of_float f1 ^ " " ^ string_of_float f2 ^ " " ^ string_of_float f3 ^ " " ^ string_of_float f4);
-  print_endline (string_of_float f5 ^ " " ^ string_of_float f6 ^ " " ^ string_of_float f7 ^ " " ^ string_of_float f8);
-  print_endline (string_of_float f9 ^ " " ^ string_of_float f10 ^ " " ^ string_of_float f11 ^ " " ^ string_of_float f12);
+  print_endline (string_of_float f1 ++ " " ++ string_of_float f2 ++ " " ++ string_of_float f3 ++ " " ++ string_of_float f4);
+  print_endline (string_of_float f5 ++ " " ++ string_of_float f6 ++ " " ++ string_of_float f7 ++ " " ++ string_of_float f8);
+  print_endline (string_of_float f9 ++ " " ++ string_of_float f10 ++ " " ++ string_of_float f11 ++ " " ++ string_of_float f12);
   List.iter (fun n -> print_endline (string_of_int n)) ints;
   print_endline s1; print_endline s2; print_endline (string_of_int (String.length s1));
   print_endline s3;
   (match tup with (a, b, c, d, e, _, g, h) ->
-    print_endline (string_of_int a ^ b ^ string_of_float c ^ Char.to_string d ^ (if e then "T" else "F") ^ Char.to_string g ^ h));
+    print_endline (string_of_int a ++ b ++ string_of_float c ++ Char.to_string d ++ (if e then "T" else "F") ++ Char.to_string g ++ h));
   List.iter (fun o -> match o with Some n -> print_int n | None -> print_string "N") cons; print_newline ();
   List.iter (fun c -> print_endline (show c)) cs;
-  print_endline (string_of_int rc.x ^ " " ^ string_of_float rc.y ^ rc.z ^ string_of_int p ^ string_of_int q ^ r2 ^ string_of_int rx ^ rz);
+  print_endline (string_of_int rc.x ++ " " ++ string_of_float rc.y ++ rc.z ++ string_of_int p ++ string_of_int q ++ r2 ++ string_of_int rx ++ rz);
   rc.y <- 9.75;
   print_endline (string_of_float rc.y);
   (try raise (E1 "boom") with E1 m -> print_endline m | E2 -> print_endline "e2");

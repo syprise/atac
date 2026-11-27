@@ -64,7 +64,7 @@ let ds_resolve scope x pos =
     | [] ->
       (match ds_assoc_opt x (!ds_gscope) with
        | Some s -> DGlobal s
-       | None -> ds_cerr ("iç hata: `" ^ x ^ "` çözümlenemedi") pos)
+       | None -> ds_cerr ("iç hata: `" ++ x ++ "` çözümlenemedi") pos)
     | y :: r -> if y = x then DLocal i else go (i + 1) r
   in
   go 0 scope
@@ -72,12 +72,12 @@ let ds_resolve scope x pos =
 let ds_ctor_info c pos =
   match ds_assoc_opt c (!ds_ctors) with
   | Some i -> i
-  | None -> ds_cerr ("iç hata: yapıcı `" ^ c ^ "` bilinmiyor") pos
+  | None -> ds_cerr ("iç hata: yapıcı `" ++ c ++ "` bilinmiyor") pos
 
 let ds_field_idx f pos =
   match ds_assoc_opt f (!ds_fields) with
   | Some (i, _) -> i
-  | None -> ds_cerr ("iç hata: alan `" ^ f ^ "` bilinmiyor") pos
+  | None -> ds_cerr ("iç hata: alan `" ++ f ++ "` bilinmiyor") pos
 
 let rec strip_pat p = match p with PAnnot (q, _) -> strip_pat q | _ -> p
 
@@ -194,14 +194,14 @@ let rec ds_ce scope (e : expr) : kexpr =
      | [] -> ds_cerr "iç hata: boş kayıt" (ds_pos e)
      | (f0, _) :: _ ->
        (match ds_assoc_opt f0 (!ds_fields) with
-        | None -> ds_cerr ("iç hata: alan `" ^ f0 ^ "` bilinmiyor") (ds_pos e)
+        | None -> ds_cerr ("iç hata: alan `" ++ f0 ++ "` bilinmiyor") (ds_pos e)
         | Some (_, names) ->
           let es =
             ds_map
               (fun n ->
                 match ds_assoc_opt n fs with
                 | Some x -> ds_ce scope x
-                | None -> ds_cerr ("iç hata: alan `" ^ n ^ "` eksik") (ds_pos e))
+                | None -> ds_cerr ("iç hata: alan `" ++ n ++ "` eksik") (ds_pos e))
               names
           in
           KRecord (names, es)))
@@ -315,7 +315,7 @@ let ds_desugar_item (item : item) : kitem =
     let src =
       match ds_assoc_opt old (!ds_gscope) with
       | Some s -> s
-      | None -> ds_cerr ("iç hata: `" ^ old ^ "` global yuvası yok") pos
+      | None -> ds_cerr ("iç hata: `" ++ old ++ "` global yuvası yok") pos
     in
     let slot = ds_new_global () in
     ds_set_global nw slot;

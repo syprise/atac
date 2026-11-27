@@ -1,7 +1,7 @@
 let twice f x = f (f x)
 let compose f g x = f (g x)
 let () = print_int (twice (fun x -> x + 3) 10); print_newline ()
-let () = print_endline (twice (fun s -> s ^ "!") "hey")
+let () = print_endline (twice (fun s -> s ++ "!") "hey")
 let inc = compose (fun x -> x + 1) (fun x -> x * 2)
 let () = print_int (inc 5); print_newline ()
 let counter =

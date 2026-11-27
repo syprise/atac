@@ -190,7 +190,7 @@ let prim_defs : (string * string * int * (value array -> value)) list =
     ("/.", "float -> float -> float", 2, flt2 ( /. ));
     ("~-.", "float -> float", 1, fun a -> VFloat (-. (vflt a.(0))));
     ("sqrt", "float -> float", 1, fun a -> VFloat (sqrt (vflt a.(0))));
-    ("^", "string -> string -> string", 2, fun a -> VStr (vstr a.(0) ^ vstr a.(1)));
+    ("++", "string -> string -> string", 2, fun a -> VStr (vstr a.(0) ^ vstr a.(1)));
     ("=", "'a -> 'a -> bool", 2, cmp (fun c -> c = 0));
     ("<>", "'a -> 'a -> bool", 2, cmp (fun c -> c <> 0));
     ("<", "'a -> 'a -> bool", 2, cmp (fun c -> c < 0));

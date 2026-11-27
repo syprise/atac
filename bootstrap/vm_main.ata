@@ -7,7 +7,7 @@ type sx = SAtom of string | SStr of string | SList of sx list
 
 exception VmFormat of string
 
-let vm_fmt_err what = raise (VmFormat ("döküm biçimi hatası: " ^ what))
+let vm_fmt_err what = raise (VmFormat ("döküm biçimi hatası: " ++ what))
 
 (* ---------------------------------------------------------------- s-ifade okuyucu *)
 
@@ -436,7 +436,7 @@ let rec vm_split_lines cs cur acc =
 let rec vm_rest_text lines =
   match lines with
   | [] -> ""
-  | l :: r -> String.of_list l ^ (match r with [] -> "" | _ -> "\n" ^ vm_rest_text r)
+  | l :: r -> String.of_list l ++ (match r with [] -> "" | _ -> "\n" ++ vm_rest_text r)
 
 let rec vm_digits cs acc =
   match cs with
@@ -449,7 +449,7 @@ let rec vm_split_kind s kinds =
   match kinds with
   | [] -> ("", s)
   | k :: r ->
-    (match vm_prefix_rest (k ^ " ") s with
+    (match vm_prefix_rest (k ++ " ") s with
      | Some m -> (k, m)
      | None -> vm_split_kind s r)
 
@@ -467,20 +467,20 @@ let vm_report_error line_text src_lines =
   let l = int_of_string (String.of_list ls) in
   let c = int_of_string (String.of_list cstr) in
   let (kind, msg) = vm_split_kind (String.of_list r4) vm_kinds in
-  print_string (kind ^ " (satır " ^ string_of_int l ^ ", sütun " ^ string_of_int c ^ "): " ^ msg ^ "\n");
+  print_string (kind ++ " (satır " ++ string_of_int l ++ ", sütun " ++ string_of_int c ++ "): " ++ msg ++ "\n");
   (match vm_nth_opt src_lines (l - 1) with
    | Some sl ->
-     print_string ("  " ^ String.of_list sl ^ "\n  " ^ String.make (if c - 1 > 0 then c - 1 else 0) ' ' ^ "^\n")
+     print_string ("  " ++ String.of_list sl ++ "\n  " ++ String.make (if c - 1 > 0 then c - 1 else 0) ' ' ++ "^\n")
    | None -> ())
 
 let vm_fail_run msg =
-  print_string ("Çalışma zamanı hatası: " ^ msg ^ "\n");
+  print_string ("Çalışma zamanı hatası: " ++ msg ++ "\n");
   exit 1
 
 let vm_exec_item it =
   try vm_run_item it with
   | VmRuntime m -> vm_fail_run m
-  | VmRaise v -> vm_fail_run ("yakalanmamış istisna " ^ vm_show_value v)
+  | VmRaise v -> vm_fail_run ("yakalanmamış istisna " ++ vm_show_value v)
   | VmStackOverflow -> vm_fail_run "Stack_overflow: özyineleme çok derin"
 
 let rec vm_process lines src_lines =

@@ -1,7 +1,7 @@
 (* AST'nin tek satırlık metin dökümü; src/astdump.ml ile aynı biçimi üretir. *)
 
-let q s = "\"" ^ dump_escape s ^ "\""
-let par l = "(" ^ String.concat " " l ^ ")"
+let q s = "\"" ++ dump_escape s ++ "\""
+let par l = "(" ++ String.concat " " l ++ ")"
 let opt f o = match o with None -> "-" | Some x -> f x
 let bs b = if b then "true" else "false"
 
@@ -118,7 +118,7 @@ and modexpr me =
   | MVal (e, sg) -> par ["MVal"; expr e; opt psg sg]
 
 let ast_dump src =
-  try String.concat "" (List.map (fun it -> item it ^ "\n") (parse_program src))
+  try String.concat "" (List.map (fun it -> item it ++ "\n") (parse_program src))
   with
-  | Lex_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
-  | Parse_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+  | Lex_error (m, l, c) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"
+  | Parse_error (m, l, c) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"

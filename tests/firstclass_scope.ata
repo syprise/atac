@@ -4,7 +4,7 @@ module A = struct let x = 1 end
 
 module Inner = struct
   module type S = sig type t val make : int -> t val show : t -> string end
-  module Impl = struct type t = string let make n = "inner" ^ string_of_int n let show s = s end
+  module Impl = struct type t = string let make n = "inner" ++ string_of_int n let show s = s end
   let p = (module Impl : S)
   let run (m : (module S)) =
     let module M = (val m) in
@@ -30,7 +30,7 @@ let () = print_endline (show_new t2)
 module type U = sig val u : int end
 module F (X : sig val seed : int end) = struct
   module type U = sig val u : string end
-  module Impl = struct let u = "f" ^ string_of_int X.seed end
+  module Impl = struct let u = "f" ++ string_of_int X.seed end
   let pk = (module Impl : U)
   let read (m : (module U)) = let module M = (val m) in M.u
 end

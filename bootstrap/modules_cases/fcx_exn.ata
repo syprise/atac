@@ -23,8 +23,8 @@ end
 let run (m : (module CELL)) n =
   let module M = (val m : CELL) in
   try string_of_int (M.get (M.make n)) with
-  | M.Bad k when k < -50 -> "çok kötü " ^ string_of_int k
-  | M.Bad k -> "kötü " ^ string_of_int k
+  | M.Bad k when k < -50 -> "çok kötü " ++ string_of_int k
+  | M.Bad k -> "kötü " ++ string_of_int k
   | M.Empty -> "boş"
 let a = (module A : CELL)
 let b = (module B : CELL)
@@ -45,7 +45,7 @@ let () = print_endline (try cross a b with Failure _ -> "x")
 let () =
   let module X = (val a : CELL) in
   let module Y = (val a : CELL) in
-  (try raise (X.Bad 7) with Y.Bad n -> print_endline ("ortak kimlik " ^ string_of_int n));
+  (try raise (X.Bad 7) with Y.Bad n -> print_endline ("ortak kimlik " ++ string_of_int n));
   (try raise X.Empty with
    | Failure _ -> print_endline "hayır"
    | Y.Empty -> print_endline "Empty ortak");
@@ -53,7 +53,7 @@ let () =
   (try (try raise Not_found with X.Bad _ -> print_endline "hayır") with Not_found -> print_endline "yeniden fırlatıldı");
   (* normal kollar ve paket kolları karışık *)
   (try raise (Failure "f") with
-   | Failure s -> print_endline ("normal " ^ s)
+   | Failure s -> print_endline ("normal " ++ s)
    | X.Bad _ -> print_endline "hayır")
 
 (* somut tipli imza ve üst düzey açma *)
@@ -68,4 +68,4 @@ module E2m = struct
   let boom n s = raise (Boom (n, s))
 end
 module P = (val (module E2m : E2) : E2)
-let () = try P.boom 3 "üst" with P.Boom (n, s) -> print_endline (s ^ string_of_int n)
+let () = try P.boom 3 "üst" with P.Boom (n, s) -> print_endline (s ++ string_of_int n)

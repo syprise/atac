@@ -157,7 +157,7 @@ let resolve map sel env s pos =
         | Some mi ->
           (match assoc_opt last (sel mi) with
            | Some a -> a
-           | None -> merr ("`" ^ pre ^ "` modülünde `" ^ last ^ "` tanımlı değil") pos)))
+           | None -> merr ("`" ++ pre ++ "` modülünde `" ++ last ++ "` tanımlı değil") pos)))
 
 let res_v env s pos = resolve (fun e -> e.ev) (fun m -> m.vals) env s pos
 let res_c env s pos = resolve (fun e -> e.ec) (fun m -> m.ctors) env s pos
@@ -175,11 +175,11 @@ let open_env env mi =
 
 let find_module env path pos =
   match resolve_modpath env path with
-  | None -> merr ("`" ^ path ^ "` adlı modül tanımlı değil") pos
+  | None -> merr ("`" ++ path ++ "` adlı modül tanımlı değil") pos
   | Some abs ->
     (match reg_find abs with
      | Some mi -> (mi, abs)
-     | None -> merr ("`" ^ path ^ "` adlı modül tanımlı değil") pos)
+     | None -> merr ("`" ++ path ++ "` adlı modül tanımlı değil") pos)
 
 (* ---------------------------------------------------------------- desen yardımcıları *)
 
@@ -281,17 +281,17 @@ let rec rn_pat_x allow env p =
         | Some l -> map_lr (fun (ap, t) -> (PCon (c2, Some ap, pos), t)) l)
      | Some has_arg ->
        if not allow then
-         merr ("paket istisnası `" ^ c ^ "` yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir (üst düzey `let` deseninde olamaz)") pos
+         merr ("paket istisnası `" ++ c ++ "` yalnızca `match`/`function`/`try ... with` kollarının deseninde olabilir (üst düzey `let` deseninde olamaz)") pos
        else
          ((match (has_arg, a) with
            | (true, None) ->
-             merr ("`" ^ c ^ "` istisnası bir argüman alır; `" ^ c ^ " _` yazın") pos
+             merr ("`" ++ c ++ "` istisnası bir argüman alır; `" ++ c ++ " _` yazın") pos
            | (false, Some _) ->
-             merr ("`" ^ c ^ "` istisnasının argümanı yok") pos
+             merr ("`" ++ c ++ "` istisnasının argümanı yok") pos
            | _ -> ());
           let subs = (match a2 with Some l -> l | None -> [ (PWild, []) ]) in
           pkg_ctr := (!pkg_ctr) + 1;
-          let v = "%ex" ^ string_of_int (!pkg_ctr) in
+          let v = "%ex" ++ string_of_int (!pkg_ctr) in
           map_lr
             (fun (sp, st) -> (PVar v, [ { xv = v; xn = c2; xsub = sp; xts = st; xpos = pos } ]))
             subs))
@@ -354,7 +354,7 @@ let rec nest_tests tests inner fail =
     let pos = t.xpos in
     mk
       (Match
-         ( mk (App (mk (Var (t.xn ^ "%mt")) pos, mk (Var t.xv) pos)) pos,
+         ( mk (App (mk (Var (t.xn ++ "%mt")) pos, mk (Var t.xv) pos)) pos,
            [ { pat = PCon ("%Some", Some t.xsub, pos); guard = None;
                body = nest_tests (t.xts @ rest) inner fail };
              { pat = PWild; guard = None; body = fail t } ] ))
@@ -408,8 +408,8 @@ let rec rn_expr env lo e =
     | Con c ->
       let n = res_c env c pos in
       (match assoc_opt n (!pexn_tbl) with
-       | Some true -> Var (n ^ "%mk")
-       | Some false -> Var (n ^ "%mk0")
+       | Some true -> Var (n ++ "%mk")
+       | Some false -> Var (n ++ "%mk0")
        | None -> Con n)
     | Tuple es -> Tuple (map_lr r es)
     | App (a, b) -> let b2 = r b in let a2 = r a in App (a2, b2)
@@ -502,7 +502,7 @@ and rn_arm env lo a =
 
 (* ---------------------------------------------------------------- imzalar *)
 
-let defabs prefix x = if prefix = "" then x else prefix ^ "." ^ x
+let defabs prefix x = if prefix = "" then x else prefix ++ "." ++ x
 
 let rec sig_items env sg pos =
   match sg with
@@ -517,7 +517,7 @@ let rec sig_items env sg pos =
     (match assoc_opt p env.emt with
      | Some (SigBody items, denv, _) -> sig_items denv (SigBody items) pos
      | Some (sg2, denv, _) -> sig_items denv sg2 pos
-     | None -> merr ("`" ^ p ^ "` adlı modül tipi tanımlı değil") pos)
+     | None -> merr ("`" ++ p ++ "` adlı modül tipi tanımlı değil") pos)
   | SigWith (base, cs) ->
     let (items, benv) = sig_items env base pos in
     List.fold_left
@@ -540,7 +540,7 @@ and apply_with items benv n full params te' pos =
             if d.tname = n then
               (found := true;
                if List.length params <> List.length d.params then
-                 merr ("`with type " ^ full ^ "`: tip parametre sayısı uyuşmuyor") pos
+                 merr ("`with type " ++ full ++ "`: tip parametre sayısı uyuşmuyor") pos
                else
                  STypeR { tname = d.tname; params = params; tbody = Alias te'; tl = d.tl; tc = d.tc })
             else it
@@ -548,7 +548,7 @@ and apply_with items benv n full params te' pos =
         items
     in
     if not (!found) then
-      merr ("`with type " ^ full ^ "`: imzada soyut bir `type " ^ full ^ "` yok") pos
+      merr ("`with type " ++ full ++ "`: imzada soyut bir `type " ++ full ++ "` yok") pos
     else (items', benv)
   | m :: restl ->
     let rest = String.concat "." restl in
@@ -561,12 +561,12 @@ and apply_with items benv n full params te' pos =
         None items
     in
     (match sub_sg with
-     | None -> merr ("`with type " ^ full ^ "`: imzada `module " ^ m ^ "` yok") pos
+     | None -> merr ("`with type " ++ full ++ "`: imzada `module " ++ m ++ "` yok") pos
      | Some sg ->
        let (sub_items, sub_env) = sig_items benv sg pos in
        let (sub_items', sub_env') = apply_with sub_items sub_env rest full params te' pos in
        mt_ctr := (!mt_ctr) + 1;
-       let nm = "%w" ^ string_of_int (!mt_ctr) in
+       let nm = "%w" ++ string_of_int (!mt_ctr) in
        let items' =
          map_lr (fun it -> match it with SMod (x, _) -> if x = m then SMod (x, SigPath nm) else it | _ -> it) items
        in
@@ -579,29 +579,29 @@ let rec check_items deep env_c items mi pos =
       match it with
       | SVal (f, te, p) ->
         (match assoc_opt f mi.vals with
-         | None -> merr ("imzada `val " ^ f ^ "` var ama modülde tanımlı değil") p
+         | None -> merr ("imzada `val " ++ f ++ "` var ama modülde tanımlı değil") p
          | Some inner ->
            let tc = rn_texpr env_c te p in
            out := ICoerce (None, inner, tc, tc, p) :: (!out))
       | SType (d, _) ->
         if not (has_key d.tname mi.types) then
-          merr ("imzada `type " ^ d.tname ^ "` var ama modülde tanımlı değil") (d.tl, d.tc)
+          merr ("imzada `type " ++ d.tname ++ "` var ama modülde tanımlı değil") (d.tl, d.tc)
         else ()
       | STypeR d ->
         if not (has_key d.tname mi.types) then
-          merr ("imzada `type " ^ d.tname ^ "` var ama modülde tanımlı değil") (d.tl, d.tc)
+          merr ("imzada `type " ++ d.tname ++ "` var ama modülde tanımlı değil") (d.tl, d.tc)
         else ()
       | SExn (c, _, p) ->
         if not (has_key c mi.ctors) then
-          merr ("imzada `exception " ^ c ^ "` var ama modülde tanımlı değil") p
+          merr ("imzada `exception " ++ c ++ "` var ama modülde tanımlı değil") p
         else ()
       | SMod (n, sg) ->
         if deep then
           (match assoc_opt n mi.mods with
-           | None -> merr ("imzada `module " ^ n ^ "` var ama modülde tanımlı değil") pos
+           | None -> merr ("imzada `module " ++ n ++ "` var ama modülde tanımlı değil") pos
            | Some a ->
              (match reg_find a with
-              | None -> merr ("imzada `module " ^ n ^ "` var ama modülde tanımlı değil") pos
+              | None -> merr ("imzada `module " ++ n ++ "` var ama modülde tanımlı değil") pos
               | Some sub ->
                 let (items2, senv2) = sig_items env_c sg pos in
                 out := rev_append (check_items true (open_env senv2 sub) items2 sub pos) (!out)))
@@ -625,7 +625,7 @@ let seal env abs impl sg pos =
   let impl_type n d =
     match assoc_opt n impl.types with
     | Some a -> a
-    | None -> merr ("imzada `type " ^ n ^ "` var ama modülde tanımlı değil") (d.tl, d.tc)
+    | None -> merr ("imzada `type " ++ n ++ "` var ama modülde tanımlı değil") (d.tl, d.tc)
   in
   List.iter
     (fun it ->
@@ -675,7 +675,7 @@ let seal env abs impl sg pos =
       | SExn (c, _, p) ->
         (match assoc_opt c impl.ctors with
          | Some a -> mo.ctors <- assoc_set mo.ctors c a
-         | None -> merr ("imzada `exception " ^ c ^ "` var ama modülde tanımlı değil") p)
+         | None -> merr ("imzada `exception " ++ c ++ "` var ama modülde tanımlı değil") p)
       | SMod (n, _) ->
         (match assoc_opt n impl.mods with
          | Some a -> mo.mods <- assoc_set mo.mods n a
@@ -688,7 +688,7 @@ let seal env abs impl sg pos =
       match it with
       | SVal (f, te, p) ->
         (match assoc_opt f impl.vals with
-         | None -> merr ("imzada `val " ^ f ^ "` var ama modülde tanımlı değil") p
+         | None -> merr ("imzada `val " ++ f ++ "` var ama modülde tanımlı değil") p
          | Some inner ->
            let outer = defabs abs f in
            let t2 = rn_texpr (!env_o) te p in
@@ -737,7 +737,7 @@ let rec has_abs_tvar te =
 
 let rec poly_vars te =
   match te with
-  | TEVar v -> TEVar ("p%" ^ v)
+  | TEVar v -> TEVar ("p%" ++ v)
   | TECon (n, l) -> TECon (n, List.map poly_vars l)
   | TEArrow (a, b) -> TEArrow (poly_vars a, poly_vars b)
   | TETuple l -> TETuple (List.map poly_vars l)
@@ -745,13 +745,13 @@ let rec poly_vars te =
 
 let rec show_te te =
   match te with
-  | TEVar v -> "'" ^ v
+  | TEVar v -> "'" ++ v
   | TECon (n, []) -> n
-  | TECon (n, [a]) -> show_te a ^ " " ^ n
-  | TECon (n, l) -> "(" ^ String.concat ", " (List.map show_te l) ^ ") " ^ n
-  | TEArrow (a, b) -> "(" ^ show_te a ^ " -> " ^ show_te b ^ ")"
-  | TETuple l -> "(" ^ String.concat " * " (List.map show_te l) ^ ")"
-  | TEPack (n, cs) -> "(module " ^ n ^ show_cons cs ^ ")"
+  | TECon (n, [a]) -> show_te a ++ " " ++ n
+  | TECon (n, l) -> "(" ++ String.concat ", " (List.map show_te l) ++ ") " ++ n
+  | TEArrow (a, b) -> "(" ++ show_te a ++ " -> " ++ show_te b ++ ")"
+  | TETuple l -> "(" ++ String.concat " * " (List.map show_te l) ++ ")"
+  | TEPack (n, cs) -> "(module " ++ n ++ show_cons cs ++ ")"
 
 and show_cons cs =
   String.concat ""
@@ -760,10 +760,10 @@ and show_cons cs =
          let pt =
            (match ps with
             | [] -> ""
-            | [v] -> "'" ^ v ^ " "
-            | l -> "(" ^ String.concat ", " (List.map (fun v -> "'" ^ v) l) ^ ") ")
+            | [v] -> "'" ++ v ++ " "
+            | l -> "(" ++ String.concat ", " (List.map (fun v -> "'" ++ v) l) ++ ") ")
          in
-         " with type " ^ pt ^ n ^ " = " ^ show_te te)
+         " with type " ++ pt ++ n ++ " = " ++ show_te te)
        cs)
 
 let pkg_sigexpr sp cs = if cs = [] then SigPath sp else SigWith (SigPath sp, cs)
@@ -774,7 +774,7 @@ let pkg_alias prefix senv tbl aliases d resolved =
     let te' = subst_t (!tbl) te in
     tbl := (d.tname, (d.params, te')) :: (!tbl);
     let t2 = if resolved then te' else rn_texpr senv te' (d.tl, d.tc) in
-    aliases := (prefix ^ d.tname, d.params, t2) :: (!aliases)
+    aliases := (prefix ++ d.tname, d.params, t2) :: (!aliases)
   | _ -> merr "birinci sınıf modül imzasında yalnızca soyut ya da takma ad tipleri olabilir" (d.tl, d.tc)
 
 (* İmza öğelerini düz paket listelerine açar (src/modules.ml `pkg_items`) *)
@@ -784,10 +784,10 @@ let rec pkg_items senv items prefix tbl abs_ aliases vals mods app_needed exn_ne
     (fun it ->
       match it with
       | SType (d, true) ->
-        (let full = prefix ^ d.tname in
+        (let full = prefix ++ d.tname in
          abs_ := full :: (!abs_);
          let body =
-           List.fold_left (fun acc v -> TECon ("%app", [acc; TEVar v])) (TEVar ("t%" ^ full)) d.params
+           List.fold_left (fun acc v -> TECon ("%app", [acc; TEVar v])) (TEVar ("t%" ++ full)) d.params
          in
          if d.params <> [] then app_needed := true;
          tbl := (d.tname, (d.params, body)) :: (!tbl))
@@ -795,28 +795,28 @@ let rec pkg_items senv items prefix tbl abs_ aliases vals mods app_needed exn_ne
       | SType (d, false) -> pkg_alias prefix senv tbl aliases d false
       | SVal (f, te, p) ->
         (let t2 = rn_texpr senv (subst_t (!tbl) (poly_vars te)) p in
-         vals := (prefix ^ f, t2) :: (!vals))
+         vals := (prefix ++ f, t2) :: (!vals))
       | SExn (cn, arg, p) ->
         (let a = opt_map (fun te -> rn_texpr senv (subst_t (!tbl) te) p) arg in
          let exnt = TECon ("%exn", []) in
          exn_needed := true;
          match a with
          | Some at ->
-           (vals := (prefix ^ cn ^ "%mk", TEArrow (at, exnt)) :: (!vals);
-            vals := (prefix ^ cn ^ "%mt", TEArrow (exnt, TECon ("%opt", [ at ]))) :: (!vals))
+           (vals := (prefix ++ cn ++ "%mk", TEArrow (at, exnt)) :: (!vals);
+            vals := (prefix ++ cn ++ "%mt", TEArrow (exnt, TECon ("%opt", [ at ]))) :: (!vals))
          | None ->
-           (vals := (prefix ^ cn ^ "%mk0", exnt) :: (!vals);
+           (vals := (prefix ++ cn ++ "%mk0", exnt) :: (!vals);
             vals :=
-              (prefix ^ cn ^ "%mt", TEArrow (exnt, TECon ("%opt", [ TECon ("%unit", []) ])))
+              (prefix ++ cn ++ "%mt", TEArrow (exnt, TECon ("%opt", [ TECon ("%unit", []) ])))
               :: (!vals)))
       | SMod (n, sg) ->
         (let (items2, senv2) = sig_items senv sg pos in
-         mods := (prefix ^ n) :: (!mods);
+         mods := (prefix ++ n) :: (!mods);
          let sub_tbl = ref (!tbl) in
          let exported =
-           pkg_items senv2 items2 (prefix ^ n ^ ".") sub_tbl abs_ aliases vals mods app_needed exn_needed pos
+           pkg_items senv2 items2 (prefix ++ n ++ ".") sub_tbl abs_ aliases vals mods app_needed exn_needed pos
          in
-         List.iter (fun (k, e) -> tbl := (n ^ "." ^ k, e) :: (!tbl)) (List.rev exported))
+         List.iter (fun (k, e) -> tbl := (n ++ "." ++ k, e) :: (!tbl)) (List.rev exported))
       | SInclude _ -> ())
     items;
   take (List.length (!tbl) - n0) (!tbl)
@@ -830,10 +830,10 @@ let get_pkg env sg pos =
   let id =
     (match assoc_opt sp env.emt with
      | Some (_, _, id) -> id
-     | None -> merr ("`" ^ sp ^ "` adlı modül tipi tanımlı değil") pos)
+     | None -> merr ("`" ++ sp ++ "` adlı modül tipi tanımlı değil") pos)
   in
   let ctext = show_cons (List.map (fun (n, ps, te) -> (n, ps, rn_texpr env te pos)) cs) in
-  let key = string_of_int id ^ "|" ^ sp ^ ctext in
+  let key = string_of_int id ++ "|" ++ sp ++ ctext in
   match assoc_opt key (!pkg_tbl) with
   | Some p -> p
   | None ->
@@ -848,14 +848,14 @@ let get_pkg env sg pos =
        let abs_ = ref [] in
        let mods = ref [] in
        ignore (pkg_items senv items "" tbl abs_ aliases vals mods app_needed exn_needed pos);
-       let base = "(module " ^ sp ^ ctext ^ ")" in
+       let base = "(module " ++ sp ++ ctext ++ ")" in
        let pname =
          if List.exists (fun (_, p) -> p.pname = base) (!pkg_tbl) then
-           "(module " ^ sp ^ ctext ^ "%" ^ string_of_int id ^ ")"
+           "(module " ++ sp ++ ctext ++ "%" ++ string_of_int id ++ ")"
          else base
        in
        let pk =
-         { pname = pname; pctor = "%Pkg." ^ String.sub pname 8 (String.length pname - 9);
+         { pname = pname; pctor = "%Pkg." ++ String.sub pname 8 (String.length pname - 9);
            pvals = List.rev (!vals); pabs = List.rev (!abs_); palias = List.rev (!aliases);
            pcast = !app_needed; pmods = List.rev (!mods) }
        in
@@ -911,7 +911,7 @@ let register_names abs mi pk pos =
     (fun path ->
       let (pre, last) = split_path path in
       let parent = sub_minfo mi pre pos in
-      let a = abs ^ "." ^ path in
+      let a = abs ++ "." ++ path in
       reg_replace a (new_minfo ());
       parent.mods <- assoc_set parent.mods last a)
     pk.pmods;
@@ -920,10 +920,10 @@ let register_names abs mi pk pos =
       let (pre, last) = split_path f in
       let m = sub_minfo mi pre pos in
       let k = exn_kind last in
-      if k = 0 then m.vals <- assoc_set m.vals last (abs ^ "." ^ f)
+      if k = 0 then m.vals <- assoc_set m.vals last (abs ++ "." ++ f)
       else if k = 1 || k = 2 then
         (let base = exn_base last k in
-         let cabs = abs ^ "." ^ exn_base f k in
+         let cabs = abs ++ "." ++ exn_base f k in
          m.ctors <- assoc_set m.ctors base cabs;
          pexn_tbl := (cabs, k = 1) :: (!pexn_tbl))
       else ())
@@ -932,7 +932,7 @@ let register_names abs mi pk pos =
 let register_alias abs mi t pos =
   let (pre, last) = split_path t in
   let m = sub_minfo mi pre pos in
-  let tn = abs ^ "." ^ t in
+  let tn = abs ++ "." ++ t in
   m.types <- assoc_set m.types last tn;
   tn
 
@@ -985,7 +985,7 @@ let () =
           (fun it ->
             match it with
             | SExn (c, Some te, _) ->
-              (match (assoc_opt (prefix ^ c ^ "%mk") pk.pvals, assoc_opt c mi2.ctors) with
+              (match (assoc_opt (prefix ++ c ++ "%mk") pk.pvals, assoc_opt c mi2.ctors) with
                | (Some t, Some ca) ->
                  if pk.pcast || has_abs_tvar t then
                    (let te_c = unseal_te (rn_texpr env_c2 te pos) in
@@ -1003,7 +1003,7 @@ let () =
                   | None -> []
                   | Some sub ->
                     let (items2, senv2) = sig_items env_c2 sg pos in
-                    alias_checks (prefix ^ n ^ ".") (open_env senv2 sub) items2 sub))
+                    alias_checks (prefix ++ n ++ ".") (open_env senv2 sub) items2 sub))
             | _ -> [])
           its
       in
@@ -1027,7 +1027,7 @@ let () =
                    mk (Fun (PVar "%x", mk (App (mk (Con c) pos, mk (Var "%x") pos)) pos)) pos
                  else if k = 2 then mk (Con c) pos
                  else
-                   (let nullary = has_key (exn_base f 1 ^ "%mk0") pk.pvals in
+                   (let nullary = has_key (exn_base f 1 ++ "%mk0") pk.pvals in
                     mk
                       (Fun
                          ( PVar "%e",
@@ -1061,9 +1061,9 @@ let () =
   unpack_hook :=
     (fun env x pk pos ->
       pkg_ctr := (!pkg_ctr) + 1;
-      let abs = x ^ "%" ^ string_of_int (!pkg_ctr) in
+      let abs = x ++ "%" ++ string_of_int (!pkg_ctr) in
       let mi = new_minfo () in
-      let locals = List.map (fun (f, _) -> abs ^ "." ^ f) pk.pvals in
+      let locals = List.map (fun (f, _) -> abs ++ "." ++ f) pk.pvals in
       reg_replace abs mi;
       register_names abs mi pk pos;
       List.iter
@@ -1219,7 +1219,7 @@ and elab_module env prefix mi md =
     (let fd = { fd_params = md.mparams; fbody = body; fenv = env } in
      ({ env with efn = (md.mname, fd) :: env.efn }, []))
   else
-    (let self_abs = (match md.msig with Some _ -> abs ^ "%impl" | None -> abs) in
+    (let self_abs = (match md.msig with Some _ -> abs ++ "%impl" | None -> abs) in
      let env_self = { env with em = (md.mname, self_abs) :: env.em } in
      let (_, abs', its) = elab_modexpr env_self abs body (md.mpl, md.mpc) in
      mi.mods <- assoc_set mi.mods md.mname abs';
@@ -1237,7 +1237,7 @@ and elab_modexpr env abs me pos =
     let (mi, a) = find_module env p mepos in
     (mi, a, [])
   | MConstraint (inner, sg) ->
-    let impl_abs = abs ^ "%impl" in
+    let impl_abs = abs ++ "%impl" in
     let (sub, _, its) = elab_modexpr env impl_abs inner pos in
     let (outer, sealed) = seal env abs sub sg mepos in
     reg_replace abs outer;
@@ -1252,8 +1252,8 @@ and elab_modexpr env abs me pos =
        let mi' = new_minfo () in
        reg_replace abs mi';
        register_names abs mi' pk mepos;
-       let tmp = abs ^ "%pkg" in
-       let locals = List.map (fun (f, _) -> abs ^ "%v." ^ f) pk.pvals in
+       let tmp = abs ++ "%pkg" in
+       let locals = List.map (fun (f, _) -> abs ++ "%v." ++ f) pk.pvals in
        let body_of l =
          mk
            (Match
@@ -1263,7 +1263,7 @@ and elab_modexpr env abs me pos =
        in
        let its =
          ILet (PVar tmp, e')
-         :: map2_lr (fun (f, _) l -> ILet (PVar (abs ^ "." ^ f), body_of l)) pk.pvals locals
+         :: map2_lr (fun (f, _) l -> ILet (PVar (abs ++ "." ++ f), body_of l)) pk.pvals locals
        in
        let its_alias =
          List.map
@@ -1282,12 +1282,12 @@ and elab_modexpr env abs me pos =
     let fd =
       (match assoc_opt fname env.efn with
        | Some f -> f
-       | None -> merr ("`" ^ fname ^ "` adlı functor tanımlı değil") mepos)
+       | None -> merr ("`" ++ fname ++ "` adlı functor tanımlı değil") mepos)
     in
     if List.length args <> List.length fd.fd_params then
       merr
-        ("`" ^ fname ^ "` functor'ı " ^ string_of_int (List.length fd.fd_params)
-         ^ " argüman alır, " ^ string_of_int (List.length args) ^ " verildi")
+        ("`" ++ fname ++ "` functor'ı " ++ string_of_int (List.length fd.fd_params)
+         ++ " argüman alır, " ++ string_of_int (List.length args) ++ " verildi")
         mepos
     else
       (let arg_its = ref [] in
@@ -1298,7 +1298,7 @@ and elab_modexpr env abs me pos =
              match a.m with
              | MPath p -> (find_module env p (a.mel, a.mec), p)
              | _ ->
-               let aabs = abs ^ "%arg" ^ string_of_int (!arg_no) in
+               let aabs = abs ++ "%arg" ++ string_of_int (!arg_no) in
                arg_no := !arg_no + 1;
                let (ami, aa, its) = elab_modexpr env aabs a pos in
                arg_its := (!arg_its) @ its;
@@ -1317,8 +1317,8 @@ and elab_modexpr env abs me pos =
                   (try check_sig env_f sg amod mepos
                    with Compile_error (m, p) ->
                      merr
-                       ("`" ^ apath ^ "` argümanı `" ^ fname
-                        ^ "` functor'unun parametre imzasını sağlamıyor: " ^ m)
+                       ("`" ++ apath ++ "` argümanı `" ++ fname
+                        ++ "` functor'unun parametre imzasını sağlamıyor: " ++ m)
                        p)
                 | None -> [])
               fd.fd_params arg_abs)

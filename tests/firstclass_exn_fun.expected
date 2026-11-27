@@ -2,7 +2,7 @@ Uyarı (satır 7, sütun 11): Eşleştirme kapsamlı değil; eşleşmeyen bir ö
     let f = fun (X.E n) -> n + 100 in
             ^
 Uyarı (satır 8, sütun 7): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
-    let g (X.Z (s, k)) = s ^ string_of_int k in
+    let g (X.Z (s, k)) = s ++ string_of_int k in
         ^
 Uyarı (satır 9, sütun 3): Eşleştirme kapsamlı değil; eşleşmeyen bir örnek: _
     let (X.E a) = X.E 7 in

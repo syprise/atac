@@ -115,6 +115,7 @@ Bilinen sınırlar:
 - `char` aralık desenleri: `'a'..'z'`
 - Float üstel gösterim: `1e3`, `2.5E-4`
 - `let rec ... and ...`, closure'lar, currying, `ref`, `;` dizilimi, `|>`, `@`
+- Dizgi birleştirme `++` (`"a" ++ "b"`, `(++)`; sağa birleşir, `@` ile aynı öncelik). OCaml'daki `^` yoktur.
 
 ## GADT'ler
 ```ocaml

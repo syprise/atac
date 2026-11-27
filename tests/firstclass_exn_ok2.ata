@@ -19,7 +19,7 @@ module Raw = struct
     let mku n = string_of_int n
   end
   let mk n = n
-  let show n = "r" ^ string_of_int n
+  let show n = "r" ++ string_of_int n
 end
 module Sealed : S = struct
   type t = int
@@ -30,7 +30,7 @@ module Sealed : S = struct
     let mku n = string_of_int n
   end
   let mk n = n
-  let show n = "s" ^ string_of_int n
+  let show n = "s" ++ string_of_int n
 end
 let use (m : (module S)) =
   let module X = (val m : S) in

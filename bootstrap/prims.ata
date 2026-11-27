@@ -15,7 +15,7 @@ let prims = [
   ; ("/.", "float -> float -> float", 2)
   ; ("~-.", "float -> float", 1)
   ; ("sqrt", "float -> float", 1)
-  ; ("^", "string -> string -> string", 2)
+  ; ("++", "string -> string -> string", 2)
   ; ("=", "'a -> 'a -> bool", 2)
   ; ("<>", "'a -> 'a -> bool", 2)
   ; ("<", "'a -> 'a -> bool", 2)

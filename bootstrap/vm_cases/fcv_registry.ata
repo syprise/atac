@@ -15,7 +15,7 @@ end
 module StrC = struct
   type t = string
   let name = "str" let sample = "abc"
-  let encode s = "\"" ^ s ^ "\""
+  let encode s = "\"" ++ s ++ "\""
   let map_all = List.map
 end
 module BoolC = struct
@@ -27,7 +27,7 @@ end
 let registry : (module CODEC) list =
   [ (module IntC : CODEC); (module StrC : CODEC); (module BoolC : CODEC) ]
 let line (module C : CODEC) =
-  C.name ^ "=" ^ C.encode C.sample ^ " " ^ String.concat "," (C.map_all string_of_int [ 1; 2; 3 ])
+  C.name ++ "=" ++ C.encode C.sample ++ " " ++ String.concat "," (C.map_all string_of_int [ 1; 2; 3 ])
 let () = List.iter (fun m -> print_endline (line m)) registry
 let ints : (module CODEC with type t = int) = (module IntC : CODEC with type t = int)
 let bump (m : (module CODEC with type t = int)) =

@@ -113,7 +113,7 @@ let lex_char_literal cs line col =
       | '\'' :: r2 -> (CHAR code, r2, col + 4)
       | _ -> raise (Lex_error ("karakter sabiti `'` ile kapanmalı", line, col)))
     | None ->
-      raise (Lex_error ("bilinmeyen kaçış dizisi: \\" ^ Char.to_string o, line, col)))
+      raise (Lex_error ("bilinmeyen kaçış dizisi: \\" ++ Char.to_string o, line, col)))
   | _ :: ch :: r -> (
     match r with
     | '\'' :: r2 -> (CHAR (Char.code ch), r2, col + 3)
@@ -133,7 +133,7 @@ let rec lex_string cs line col acc sl sc =
     | 'r' -> lex_string r line (col + 2) ('\r' :: acc) sl sc
     | '\\' -> lex_string r line (col + 2) ('\\' :: acc) sl sc
     | '"' -> lex_string r line (col + 2) ('"' :: acc) sl sc
-    | _ -> raise (Lex_error ("bilinmeyen kaçış dizisi: \\" ^ Char.to_string o, sl, sc)))
+    | _ -> raise (Lex_error ("bilinmeyen kaçış dizisi: \\" ++ Char.to_string o, sl, sc)))
   | '\n' :: r -> lex_string r (line + 1) 1 ('\n' :: acc) sl sc
   | c :: r -> lex_string r line (col + 1) (c :: acc) sl sc
 
@@ -170,7 +170,7 @@ let lex_number cs line col =
   else
     (match (try Some (int_of_string text) with Failure _ -> None) with
      | Some v -> (INT v, r3, c3)
-     | None -> raise (Lex_error ("tamsayı çok büyük: " ^ text, line, col)))
+     | None -> raise (Lex_error ("tamsayı çok büyük: " ++ text, line, col)))
 
 let rec lex_loop cs line col acc =
   match cs with
@@ -215,7 +215,7 @@ let rec lex_loop cs line col acc =
     let s = text_of_rev rs in
     let (s2, r3, c3) =
       (match r2 with
-       | '.' :: r when s = "+" || s = "-" || s = "*" || s = "/" -> (s ^ ".", r, c2 + 1)
+       | '.' :: r when s = "+" || s = "-" || s = "*" || s = "/" -> (s ++ ".", r, c2 + 1)
        | _ -> (s, r2, c2))
     in
     let tok =
@@ -229,7 +229,7 @@ let rec lex_loop cs line col acc =
        | _ -> OP s2)
     in
     lex_loop r3 line c3 ((tok, line, col) :: acc)
-  | c :: _ -> raise (Lex_error ("beklenmeyen karakter: `" ^ Char.to_string c ^ "`", line, col))
+  | c :: _ -> raise (Lex_error ("beklenmeyen karakter: `" ++ Char.to_string c ++ "`", line, col))
 
 let lex src = lex_loop (String.to_list src) 1 1 []
 
@@ -250,14 +250,14 @@ let dump_escape s =
 
 let dump_token t =
   match t with
-  | INT n -> "INT " ^ string_of_int n
-  | FLOAT f -> "FLOAT " ^ string_of_float f
-  | STR s -> "STR \"" ^ dump_escape s ^ "\""
-  | CHAR c -> "CHAR " ^ string_of_int c
-  | IDENT s -> "IDENT " ^ s
-  | UIDENT s -> "UIDENT " ^ s
-  | TYVAR s -> "TYVAR " ^ s
-  | OP s -> "OP " ^ s
+  | INT n -> "INT " ++ string_of_int n
+  | FLOAT f -> "FLOAT " ++ string_of_float f
+  | STR s -> "STR \"" ++ dump_escape s ++ "\""
+  | CHAR c -> "CHAR " ++ string_of_int c
+  | IDENT s -> "IDENT " ++ s
+  | UIDENT s -> "UIDENT " ++ s
+  | TYVAR s -> "TYVAR " ++ s
+  | OP s -> "OP " ++ s
   | LET -> "LET" | REC -> "REC" | IN -> "IN" | FUN -> "FUN" | FUNCTION -> "FUNCTION"
   | MATCH -> "MATCH" | WITH -> "WITH" | IF -> "IF" | THEN -> "THEN" | ELSE -> "ELSE"
   | TYPE -> "TYPE" | OF -> "OF" | AND -> "AND" | TRUE -> "TRUE" | FALSE -> "FALSE"
@@ -275,7 +275,7 @@ let dump src =
     let toks = lex src in
     String.concat ""
       (List.map
-         (fun (t, l, c) -> string_of_int l ^ ":" ^ string_of_int c ^ " " ^ dump_token t ^ "\n")
+         (fun (t, l, c) -> string_of_int l ++ ":" ++ string_of_int c ++ " " ++ dump_token t ++ "\n")
          toks)
-  with Lex_error (m, l, c) -> "ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ m ^ "\n"
+  with Lex_error (m, l, c) -> "ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ m ++ "\n"
 

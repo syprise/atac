@@ -16,7 +16,7 @@ let () = print_endline (if even 10 then "even" else "odd")
 let () = let (a, b) = (1, 2) in let [x; y] = [a; b] in print_int (x + y); print_newline ()
 let (p, q) = (10, "s")
 let { v = vv; name = nn } = c
-let () = print_endline (string_of_int p ^ q ^ string_of_int vv ^ nn)
+let () = print_endline (string_of_int p ++ q ++ string_of_int vv ++ nn)
 let counter = let n = ref 0 in fun () -> n := !n + 1; !n
 let () = ignore (counter ()); ignore (counter ()); print_int (counter ()); print_newline ()
 let () = let [a; b] = [1; 2; 3] in print_int a

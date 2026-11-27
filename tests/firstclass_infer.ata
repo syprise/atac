@@ -1,7 +1,7 @@
 (* imzasız `(val e)`: paket tipi yazımdan çıkarılır *)
 module type SHOW = sig type t val v : t val show : t -> string end
 module IntShow = struct type t = int let v = 42 let show = string_of_int end
-module StrShow = struct type t = string let v = "merhaba" let show s = "\"" ^ s ^ "\"" end
+module StrShow = struct type t = string let v = "merhaba" let show s = "\"" ++ s ++ "\"" end
 
 (* tipi yazılmış parametre *)
 let use (m : (module SHOW)) =
@@ -35,5 +35,5 @@ let () =
 let both (a : (module SHOW)) (b : (module SHOW)) =
   let module A = (val a) in
   let module B = (val b) in
-  A.show A.v ^ " & " ^ B.show B.v
+  A.show A.v ++ " & " ++ B.show B.v
 let () = print_endline (both (module IntShow : SHOW) (module StrShow : SHOW))

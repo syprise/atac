@@ -27,8 +27,8 @@ let rec simp = function
 let rec show = function
   | Num n -> string_of_int n
   | Var v -> v
-  | Add (a, b) -> "(" ^ show a ^ " + " ^ show b ^ ")"
-  | Mul (a, b) -> show a ^ " * " ^ show b
+  | Add (a, b) -> "(" ++ show a ++ " + " ++ show b ++ ")"
+  | Mul (a, b) -> show a ++ " * " ++ show b
 
 let e = Add (Mul (Num 3, Mul (Var "x", Var "x")), Mul (Num 2, Var "x"))
 let () = print_endline (show (simp (deriv "x" e)))

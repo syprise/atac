@@ -15,4 +15,4 @@ module R = F2 (A1)
 let w = R.s
 module G (X : S) = struct module Inner = F2 (X) let t = Inner.s end
 module GG = G (A1)
-let u = GG.Inner.s ^ GG.t
+let u = GG.Inner.s ++ GG.t

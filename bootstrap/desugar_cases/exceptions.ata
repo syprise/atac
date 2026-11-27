@@ -4,7 +4,7 @@ exception C of string * int
 let f x = try x () with A -> 0 | B n -> n | C (s, n) -> n + 1 | Failure m -> 2 | _ -> 9
 let g = try raise (B 3) with B n when n > 2 -> n | B _ -> 0
 let h = try 1 with _ -> 2
-let i = (try raise A with A -> "a") ^ "b"
+let i = (try raise A with A -> "a") ++ "b"
 let j () = raise (C ("s", 3))
 let k = try failwith "x" with Failure s -> s | Not_found -> "nf" | Invalid_argument s -> s
 let l = try (try raise A with B _ -> 1) with A -> 2

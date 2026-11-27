@@ -31,7 +31,7 @@ let fill (m : (module STACK)) =
 
 let () =
   List.iter
-    (fun m -> let (n, t) = fill m in print_endline (string_of_int n ^ " " ^ string_of_int t))
+    (fun m -> let (n, t) = fill m in print_endline (string_of_int n ++ " " ++ string_of_int t))
     [ (module ListStack : STACK); (module CountStack : STACK) ]
 
 (* iki parametreli soyut tip, farklı örneklemeler *)
@@ -52,5 +52,5 @@ let demo (m : (module MAP)) =
   let a = M.add "x" 1 (M.add "y" 2 M.empty) in
   let b = M.add 1 "bir" M.empty in
   (match M.find "y" a with Some v -> string_of_int v | None -> "-")
-  ^ (match M.find 1 b with Some v -> v | None -> "-")
+  ++ (match M.find 1 b with Some v -> v | None -> "-")
 let () = print_endline (demo (module AssocMap : MAP))

@@ -3,5 +3,5 @@ module M = struct let id x = x let twice f x = f (f x) end
 let p = (module M : P)
 let use (m : (module P)) =
   let module X = (val m) in
-  (X.id 1, X.id "s", X.twice (fun x -> x + 1) 0, X.twice (fun s -> s ^ "!") "a")
-let wrong (m : (module P)) = let module X = (val m) in X.id 1 ^ "a"
+  (X.id 1, X.id "s", X.twice (fun x -> x + 1) 0, X.twice (fun s -> s ++ "!") "a")
+let wrong (m : (module P)) = let module X = (val m) in X.id 1 ++ "a"

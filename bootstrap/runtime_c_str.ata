@@ -196,7 +196,7 @@ let ec_rt_a = String.concat "" [
   "#define PRIMS(X) \\\n";
   "  X(add, \"+\", 2) X(sub, \"-\", 2) X(mul, \"*\", 2) X(div, \"/\", 2) X(mod, \"mod\", 2) X(neg, \"~-\", 1) \\\n";
   "  X(fadd, \"+.\", 2) X(fsub, \"-.\", 2) X(fmul, \"*.\", 2) X(fdiv, \"/.\", 2) X(fneg, \"~-.\", 1) X(sqrt, \"sqrt\", 1) \\\n";
-  "  X(cat, \"^\", 2) X(eq, \"=\", 2) X(ne, \"<>\", 2) X(lt, \"<\", 2) X(gt, \">\", 2) X(le, \"<=\", 2) X(ge, \">=\", 2) \\\n";
+  "  X(cat, \"++\", 2) X(eq, \"=\", 2) X(ne, \"<>\", 2) X(lt, \"<\", 2) X(gt, \">\", 2) X(le, \"<=\", 2) X(ge, \">=\", 2) \\\n";
   "  X(compare, \"compare\", 2) X(not, \"not\", 1) X(print_string, \"print_string\", 1) X(print_endline, \"print_endline\", 1) \\\n";
   "  X(print_int, \"print_int\", 1) X(print_float, \"print_float\", 1) X(print_newline, \"print_newline\", 1) \\\n";
   "  X(string_of_int, \"string_of_int\", 1) X(string_of_float, \"string_of_float\", 1) X(int_of_string, \"int_of_string\", 1) \\\n";

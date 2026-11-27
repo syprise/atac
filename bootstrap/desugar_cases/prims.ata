@@ -13,7 +13,7 @@ let l = let p = print_string in p "x"
 let m = fst (1, 2)
 let n = 1 + 2 * 3 - 4 / 2 mod 3
 let o = 1 < 2 && 2 > 1 || 3 = 3
-let p = "a" ^ "b" ^ "c"
+let p = "a" ++ "b" ++ "c"
 let q = not true
 let r = ref 0
 let s = (!r) + 1

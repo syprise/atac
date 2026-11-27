@@ -4,18 +4,18 @@
 let types_dump src =
   let st = types_init prelude_src in
   let out = ref [] in
-  let add s = out := (s ^ "\n") :: (!out) in
-  let err kind m l c = add ("ERROR " ^ string_of_int l ^ ":" ^ string_of_int c ^ " " ^ kind ^ " " ^ m) in
+  let add s = out := (s ++ "\n") :: (!out) in
+  let err kind m l c = add ("ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ kind ++ " " ++ m) in
   let has_pct s = List.exists (fun ch -> ch = '%') (String.to_list s) in
   let show_item item =
     match check_item st item with
     | Values schemes ->
       List.iter
-        (fun (x, s) -> if not (has_pct x) then add ("val " ^ x ^ " : " ^ show_scheme s))
+        (fun (x, s) -> if not (has_pct x) then add ("val " ++ x ++ " : " ++ show_scheme s))
         schemes
-    | ExprT t -> add ("- : " ^ show_type (new_namer ()) t)
-    | TypeDecl n -> if not (has_pct n) then add ("type " ^ n)
-    | ExnDecl n -> add ("exception " ^ n)
+    | ExprT t -> add ("- : " ++ show_type (new_namer ()) t)
+    | TypeDecl n -> if not (has_pct n) then add ("type " ++ n)
+    | ExnDecl n -> add ("exception " ++ n)
     | NoPrint -> ()
   in
   (try
