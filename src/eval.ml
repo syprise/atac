@@ -298,6 +298,37 @@ let prim_defs : (string * string * int * (value array -> value)) list =
     ( "Obj.magic", "'a -> 'b", 1, fun a -> a.(0) );
     ( "Sys.command", "string -> int", 1,
       fun a -> flush stdout; VInt (Sys.command (vstr a.(0))) );
+    ("floor", "float -> float", 1, fun a -> VFloat (floor (vflt a.(0))));
+    ("ceil", "float -> float", 1, fun a -> VFloat (ceil (vflt a.(0))));
+    ("sin", "float -> float", 1, fun a -> VFloat (sin (vflt a.(0))));
+    ("cos", "float -> float", 1, fun a -> VFloat (cos (vflt a.(0))));
+    ("tan", "float -> float", 1, fun a -> VFloat (tan (vflt a.(0))));
+    ("atan", "float -> float", 1, fun a -> VFloat (atan (vflt a.(0))));
+    ("atan2", "float -> float -> float", 2, flt2 atan2);
+    ("exp", "float -> float", 1, fun a -> VFloat (exp (vflt a.(0))));
+    ("log", "float -> float", 1, fun a -> VFloat (log (vflt a.(0))));
+    ("**", "float -> float -> float", 2, flt2 ( ** ));
+    ("land", "int -> int -> int", 2, fun a -> VInt (vint a.(0) land vint a.(1)));
+    ("lor", "int -> int -> int", 2, fun a -> VInt (vint a.(0) lor vint a.(1)));
+    ("lxor", "int -> int -> int", 2, fun a -> VInt (vint a.(0) lxor vint a.(1)));
+    (* kayma sayısı 0..62 dışındaysa: lsl/lsr 0, asr işaret (her gerçeklemede aynı) *)
+    ("lsl", "int -> int -> int", 2, fun a -> let n = vint a.(1) in VInt (if n < 0 || n > 62 then 0 else vint a.(0) lsl n));
+    ("lsr", "int -> int -> int", 2, fun a -> let n = vint a.(1) in VInt (if n < 0 || n > 62 then 0 else vint a.(0) lsr n));
+    ("asr", "int -> int -> int", 2,
+      fun a -> let n = vint a.(1) and x = vint a.(0) in VInt (if n < 0 || n > 62 then (if x < 0 then -1 else 0) else x asr n));
+    ( "input_line_raw", "unit -> string", 1,
+      fun _ ->
+        flush stdout;
+        let b = Buffer.create 80 in
+        (try
+           let go = ref true in
+           while !go do
+             let c = input_char stdin in
+             Buffer.add_char b c;
+             if c = '\n' then go := false
+           done
+         with End_of_file -> ());
+        VStr (Buffer.contents b) );
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)

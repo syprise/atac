@@ -98,6 +98,7 @@ let new_minfo () =
 let registry : (string * minfo) list ref = ref []
 
 let reg_find k = assoc_opt k (!registry)
+let prim_mods : string list ref = ref []
 let reg_replace k mi = registry := (k, mi) :: remove_assoc k (!registry)
 
 type env = {
@@ -1229,7 +1230,11 @@ and elab_modexpr env abs me pos =
   let mepos = (me.mel, me.mec) in
   match me.m with
   | MStruct items ->
-    let mi' = new_minfo () in
+    let mi' =
+      (match reg_find abs with
+       | Some m -> if List.mem abs (!prim_mods) then m else new_minfo ()
+       | None -> new_minfo ())
+    in
     reg_replace abs mi';
     let (_, its) = elab_items env abs mi' items in
     (mi', abs, its)
@@ -1333,6 +1338,7 @@ let register_prim_modules names =
     (fun n ->
       if is_qualified n then
         (let (pre, last) = split_last n in
+         prim_mods := pre :: (!prim_mods);
          let mi =
            (match reg_find pre with
             | Some m -> m

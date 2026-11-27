@@ -8,6 +8,7 @@ exception Invalid_argument of string
 exception Match_failure of string
 exception Not_found
 exception Division_by_zero
+exception End_of_file
 
 let invalid_arg s = raise (Invalid_argument s)
 
@@ -23,6 +24,29 @@ let succ n = n + 1
 let pred n = n - 1
 let incr r = r := !r + 1
 let decr r = r := !r - 1
+
+let string_of_bool b = if b then "true" else "false"
+let bool_of_string s =
+  if s = "true" then true else if s = "false" then false else invalid_arg "bool_of_string"
+let int_of_string_opt s = try Some (int_of_string s) with Failure _ -> None
+let float_of_string_opt s = try Some (float_of_string s) with Failure _ -> None
+let float x = float_of_int x
+let truncate x = int_of_float x
+let abs_float x = if x < 0.0 then 0.0 -. x else x
+let infinity = 1.0 /. 0.0
+let neg_infinity = (0.0 -. 1.0) /. 0.0
+let nan = 0.0 /. 0.0
+let lnot x = x lxor (0 - 1)
+let max_int = 4611686018427387903
+let min_int = (0 - 4611686018427387903) - 1
+
+(* stdin'den bir satır (sondaki \n atılır); dosya sonunda End_of_file *)
+let read_line () =
+  let s = input_line_raw () in
+  let n = String.length s in
+  if n = 0 then raise End_of_file
+  else if String.get s (n - 1) = '\n' then String.sub s 0 (n - 1)
+  else s
 
 let rec (@) xs ys =
   match xs with
@@ -132,6 +156,106 @@ let rec split_half xs =
     let (a, b) = split_half rest in
     (x :: a, y :: b)
 
+let rec rev_append xs acc =
+  match xs with
+  | [] -> acc
+  | x :: r -> rev_append r (x :: acc)
+
+let rev_map f xs =
+  let rec go acc = function
+    | [] -> acc
+    | x :: r -> go (f x :: acc) r
+  in
+  go [] xs
+
+let rec find p = function
+  | [] -> raise Not_found
+  | x :: r -> if p x then x else find p r
+
+let rec find_opt p = function
+  | [] -> None
+  | x :: r -> if p x then Some x else find_opt p r
+
+let rec find_map f = function
+  | [] -> None
+  | x :: r ->
+    (match f x with
+     | None -> find_map f r
+     | Some y -> Some y)
+
+let rec assoc_opt k = function
+  | [] -> None
+  | (a, b) :: r -> if a = k then Some b else assoc_opt k r
+
+let rec mem_assoc k = function
+  | [] -> false
+  | (a, _) :: r -> a = k || mem_assoc k r
+
+let rec remove_assoc k = function
+  | [] -> []
+  | (a, b) :: r -> if a = k then r else (a, b) :: remove_assoc k r
+
+let rec combine xs ys =
+  match xs, ys with
+  | [], [] -> []
+  | x :: xr, y :: yr -> (x, y) :: combine xr yr
+  | _ -> invalid_arg "List.combine"
+
+let split ps = (map fst ps, map snd ps)
+
+let partition p xs =
+  let rec go yes no = function
+    | [] -> (rev yes, rev no)
+    | x :: r -> if p x then go (x :: yes) no r else go yes (x :: no) r
+  in
+  go [] [] xs
+
+let iteri f xs =
+  let rec go i = function
+    | [] -> ()
+    | x :: r -> f i x; go (i + 1) r
+  in
+  go 0 xs
+
+let rec map2 f xs ys =
+  match xs, ys with
+  | [], [] -> []
+  | x :: xr, y :: yr -> let z = f x y in z :: map2 f xr yr
+  | _ -> invalid_arg "List.map2"
+
+let rec iter2 f xs ys =
+  match xs, ys with
+  | [], [] -> ()
+  | x :: xr, y :: yr -> f x y; iter2 f xr yr
+  | _ -> invalid_arg "List.iter2"
+
+let rec fold_left2 f acc xs ys =
+  match xs, ys with
+  | [], [] -> acc
+  | x :: xr, y :: yr -> fold_left2 f (f acc x y) xr yr
+  | _ -> invalid_arg "List.fold_left2"
+
+let concat_map f xs = concat (map f xs)
+let flatten xss = concat xss
+let cons x xs = x :: xs
+
+let nth_opt xs n =
+  if n < 0 then invalid_arg "List.nth"
+  else
+    let rec go l i =
+      match l with
+      | [] -> None
+      | x :: r -> if i = 0 then Some x else go r (i - 1)
+    in
+    go xs n
+
+let filteri p xs =
+  let rec go i = function
+    | [] -> []
+    | x :: r -> if p i x then x :: go (i + 1) r else go (i + 1) r
+  in
+  go 0 xs
+
 let rec sort cmp xs =
   match xs with
   | [] -> []
@@ -139,6 +263,15 @@ let rec sort cmp xs =
   | _ ->
     let (a, b) = split_half xs in
     merge cmp (sort cmp a) (sort cmp b)
+
+let stable_sort cmp xs = sort cmp xs
+
+let sort_uniq cmp xs =
+  let rec go = function
+    | a :: (b :: _ as r) -> if cmp a b = 0 then go (a :: tl r) else a :: go r
+    | l -> l
+  in
+  go (sort cmp xs)
 end
 
 module Option = struct
@@ -154,4 +287,173 @@ let value o d =
 let is_some = function
   | None -> false
   | Some _ -> true
+
+let is_none = function
+  | None -> true
+  | Some _ -> false
+
+let get = function
+  | Some x -> x
+  | None -> invalid_arg "option is None"
+
+let bind o f =
+  match o with
+  | None -> None
+  | Some x -> f x
+
+let iter f = function
+  | None -> ()
+  | Some x -> f x
+
+let fold none some = function
+  | None -> none
+  | Some x -> some x
+
+let to_list = function
+  | None -> []
+  | Some x -> [x]
+
+let join = function
+  | Some o -> o
+  | None -> None
+end
+
+module Result = struct
+let map f = function
+  | Ok x -> Ok (f x)
+  | Error e -> Error e
+
+let bind r f =
+  match r with
+  | Ok x -> f x
+  | Error e -> Error e
+
+let is_ok = function
+  | Ok _ -> true
+  | Error _ -> false
+
+let is_error = function
+  | Ok _ -> false
+  | Error _ -> true
+
+let get_ok = function
+  | Ok x -> x
+  | Error _ -> invalid_arg "result is Error _"
+
+let value r d =
+  match r with
+  | Ok x -> x
+  | Error _ -> d
+end
+
+module Char = struct
+let lowercase_ascii c = if c >= 'A' && c <= 'Z' then Char.chr (Char.code c + 32) else c
+let uppercase_ascii c = if c >= 'a' && c <= 'z' then Char.chr (Char.code c - 32) else c
+let equal a b = a = b
+let compare a b = if a < b then 0 - 1 else if a > b then 1 else 0
+
+let escaped c =
+  let bs = Char.chr 92 in
+  let code = Char.code c in
+  if c = '\n' then Char.to_string bs ++ "n"
+  else if c = '\t' then Char.to_string bs ++ "t"
+  else if c = '\r' then Char.to_string bs ++ "r"
+  else if c = bs then Char.to_string bs ++ Char.to_string bs
+  else if c = '\'' then Char.to_string bs ++ "'"
+  else if code < 32 || code = 127 then
+    Char.to_string bs ++ string_of_int (code / 100) ++ string_of_int (code / 10 mod 10) ++ string_of_int (code mod 10)
+  else Char.to_string c
+end
+
+module String = struct
+let is_empty s = String.length s = 0
+let equal a b = a = b
+let compare a b = if a < b then 0 - 1 else if a > b then 1 else 0
+
+let iter f s = List.iter f (String.to_list s)
+let map f s = String.of_list (List.map f (String.to_list s))
+let mapi f s = String.of_list (List.mapi f (String.to_list s))
+let init n f = String.of_list (List.init n f)
+let fold_left f acc s = List.fold_left f acc (String.to_list s)
+let exists p s = List.exists p (String.to_list s)
+let for_all p s = List.for_all p (String.to_list s)
+
+let uppercase_ascii s = map Char.uppercase_ascii s
+let lowercase_ascii s = map Char.lowercase_ascii s
+let capitalize_ascii s =
+  if String.length s = 0 then s
+  else String.make 1 (Char.uppercase_ascii (String.get s 0)) ++ String.sub s 1 (String.length s - 1)
+let uncapitalize_ascii s =
+  if String.length s = 0 then s
+  else String.make 1 (Char.lowercase_ascii (String.get s 0)) ++ String.sub s 1 (String.length s - 1)
+
+let index_opt s c =
+  let rec go cs i =
+    match cs with
+    | [] -> None
+    | x :: r -> if x = c then Some i else go r (i + 1)
+  in
+  go (String.to_list s) 0
+
+let rindex_opt s c =
+  let rec go cs i best =
+    match cs with
+    | [] -> best
+    | x :: r -> go r (i + 1) (if x = c then Some i else best)
+  in
+  go (String.to_list s) 0 None
+
+let index s c =
+  match index_opt s c with
+  | Some i -> i
+  | None -> raise Not_found
+
+let contains s c = index_opt s c <> None
+
+(* OCaml'ın `~prefix`/`~suffix` etiketli argümanları yerine konumsal: starts_with önek dizgi *)
+let starts_with prefix s =
+  let n = String.length prefix in
+  String.length s >= n && String.sub s 0 n = prefix
+
+let ends_with suffix s =
+  let n = String.length suffix in
+  let m = String.length s in
+  m >= n && String.sub s (m - n) n = suffix
+
+let split_on_char c s =
+  let rec go cs cur acc =
+    match cs with
+    | [] -> List.rev (String.of_list (List.rev cur) :: acc)
+    | x :: r ->
+      if x = c then go r [] (String.of_list (List.rev cur) :: acc)
+      else go r (x :: cur) acc
+  in
+  go (String.to_list s) [] []
+
+let is_space c = c = ' ' || c = '\n' || c = '\t' || c = '\r'
+
+let trim s =
+  let rec drop = function
+    | x :: r when is_space x -> drop r
+    | l -> l
+  in
+  String.of_list (List.rev (drop (List.rev (drop (String.to_list s)))))
+end
+
+module Float = struct
+let of_int x = float_of_int x
+let to_int x = int_of_float x
+let abs x = if x < 0.0 then 0.0 -. x else x
+let pow x y = x ** y
+let round x = if x < 0.0 then ceil (x -. 0.5) else floor (x +. 0.5)
+end
+
+module Int = struct
+let to_string n = string_of_int n
+let of_string s = int_of_string s
+let abs n = if n < 0 then 0 - n else n
+let equal a b = a = b
+let compare a b = if a < b then 0 - 1 else if a > b then 1 else 0
+let min a b = if a < b then a else b
+let max a b = if a > b then a else b
 end

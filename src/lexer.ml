@@ -58,7 +58,8 @@ let keyword = function
   | "module" -> MODULE | "struct" -> STRUCT | "sig" -> SIG | "open" -> OPEN | "val" -> VAL | "include" -> INCLUDE | "as" -> AS
   | "when" -> WHEN | "begin" -> BEGIN | "end" -> END
   | "while" -> WHILE | "for" -> FOR | "to" -> TO | "downto" -> DOWNTO | "do" -> DO | "done" -> DONE
-  | "mod" -> OP "mod"
+  | "mod" -> OP "mod" | "land" -> OP "land" | "lor" -> OP "lor" | "lxor" -> OP "lxor"
+  | "lsl" -> OP "lsl" | "lsr" -> OP "lsr" | "asr" -> OP "asr"
   | s -> IDENT s
 
 let lex (src : string) : (token * pos) array =

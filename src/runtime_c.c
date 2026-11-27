@@ -375,6 +375,45 @@ static Val p_sys_command(Val *a) {
   return INT((int64_t)r);
 }
 
+#define FLT1(id, f) static Val p_##id(Val *a) { return mk_float(f(FLT(a[0]))); }
+FLT1(floor, floor) FLT1(ceil, ceil) FLT1(sin, sin) FLT1(cos, cos) FLT1(tan, tan) FLT1(atan, atan) FLT1(exp, exp) FLT1(log, log)
+static Val p_atan2(Val *a) { return mk_float(atan2(FLT(a[0]), FLT(a[1]))); }
+static Val p_pow(Val *a) { return mk_float(pow(FLT(a[0]), FLT(a[1]))); }
+static Val p_land(Val *a) { return INT(TO_INT(a[0]) & TO_INT(a[1])); }
+static Val p_lor(Val *a) { return INT(TO_INT(a[0]) | TO_INT(a[1])); }
+static Val p_lxor(Val *a) { return INT(TO_INT(a[0]) ^ TO_INT(a[1])); }
+/* kayma sayısı 0..62 dışındaysa: lsl/lsr 0, asr işaret (OCaml gerçeklemesiyle aynı tanım) */
+static Val p_lsl(Val *a) {
+  int64_t n = TO_INT(a[1]);
+  if (n < 0 || n > 62) return INT(0);
+  return INT((int64_t)((uint64_t)TO_INT(a[0]) << n));
+}
+static Val p_lsr(Val *a) {
+  int64_t n = TO_INT(a[1]);
+  if (n < 0 || n > 62) return INT(0);
+  return INT((int64_t)(((uint64_t)TO_INT(a[0]) & 0x7FFFFFFFFFFFFFFFULL) >> n));
+}
+static Val p_asr(Val *a) {
+  int64_t n = TO_INT(a[1]), x = TO_INT(a[0]);
+  if (n < 0 || n > 62) return INT(x < 0 ? -1 : 0);
+  return INT(x >> n);
+}
+static Val p_input_line(Val *a) {
+  size_t cap = 128, n = 0;
+  char *b = malloc(cap);
+  int c;
+  (void)a;
+  fflush(stdout);
+  while ((c = getchar()) != EOF) {
+    if (n + 1 >= cap) { cap *= 2; b = realloc(b, cap); }
+    b[n++] = (char)c;
+    if (c == '\n') break;
+  }
+  Val r = mk_str(b, n);
+  free(b);
+  return r;
+}
+
 static const struct { const char *name; int arity; Val (*fn)(Val *); } PRIMTAB[] = {
 #define X(id, n, ar) { n, ar, p_##id },
   PRIMS(X)

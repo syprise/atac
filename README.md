@@ -116,6 +116,13 @@ Bilinen sınırlar:
 - Float üstel gösterim: `1e3`, `2.5E-4`
 - `let rec ... and ...`, closure'lar, currying, `ref`, `;` dizilimi, `|>`, `@`
 - Döngüler: `while c do e done`, `for i = a to b do e done` (`downto` da); ayrıştırıcıda kuyruk özyinelemeli `let rec %loop`a açılır (yığın büyümez, yeni AST düğümü yok). `incr`/`decr`. Önek `!` uygulamadan ve `.`dan sıkı bağlanır (`f !x`, `!r.a` = `(!r).a`).
+- Standart kütüphane (prelude, Atac ile yazılmış; `String`/`Char` yerleşik modüllerinin üzerine eklenir, bkz. `prim_mods`): 
+  `List` (`rev_append rev_map find find_opt find_map assoc_opt mem_assoc remove_assoc combine split partition iteri map2 iter2 fold_left2 concat_map flatten nth_opt filteri sort_uniq stable_sort`),
+  `Option` (`get bind is_none iter fold to_list join`), `Result` (`map bind is_ok is_error get_ok value`), `String` (`split_on_char trim uppercase_ascii lowercase_ascii capitalize_ascii index index_opt rindex_opt contains starts_with ends_with map mapi init iter fold_left exists for_all is_empty equal compare`;
+  `starts_with`/`ends_with` OCaml'ın etiketli argümanları yerine konumsal: önek/sonek önce), `Char` (`lowercase_ascii uppercase_ascii escaped equal compare`), `Float`, `Int`;
+  üst düzey `string_of_bool bool_of_string int_of_string_opt float_of_string_opt float truncate abs_float infinity nan lnot max_int min_int read_line` (`End_of_file` istisnası).
+- Yeni yerleşikler: `floor ceil sin cos tan atan atan2 exp log **` (float, `**` sağa birleşir ve `*`dan sıkıdır), `land lor lxor` (`*` düzeyi), `lsl lsr asr` (`**` düzeyi); kayma sayısı 0..62 dışındaysa `lsl`/`lsr` 0, `asr` işaret verir
+  (her gerçeklemede aynı); `input_line_raw` (`read_line`ın dayanağı). `Printf` yoktur (biçim dizgileri tip denetimi gerektirir).
 - Dizgi birleştirme `++` (`"a" ++ "b"`, `(++)`; sağa birleşir, `@` ile aynı öncelik). OCaml'daki `^` yoktur.
 
 ## GADT'ler

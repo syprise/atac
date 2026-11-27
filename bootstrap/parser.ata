@@ -571,19 +571,29 @@ and parse_add ts =
   in
   go lhs ts1
 
-and parse_mul ts =
+and parse_pow ts =
   let (lhs, ts1) = parse_unary ts in
+  match tk ts1 with
+  | OP "**" | OP "lsl" | OP "lsr" | OP "asr" ->
+    let s = (match tk ts1 with OP s -> s | _ -> "") in
+    let (rhs, ts2) = parse_pow (adv ts1) in
+    (app2 s lhs rhs, ts2)
+  | _ -> (lhs, ts1)
+
+and parse_mul ts =
+  let (lhs, ts1) = parse_pow ts in
   let rec go lhs ts =
     let op =
       (match tk ts with
        | STAR -> Some "*"
        | OP "/" -> Some "/" | OP "mod" -> Some "mod" | OP "*." -> Some "*." | OP "/." -> Some "/."
+       | OP "land" -> Some "land" | OP "lor" -> Some "lor" | OP "lxor" -> Some "lxor"
        | _ -> None)
     in
     match op with
     | None -> (lhs, ts)
     | Some op ->
-      let (rhs, ts2) = parse_unary (adv ts) in
+      let (rhs, ts2) = parse_pow (adv ts) in
       go (app2 op lhs rhs) ts2
   in
   go lhs ts1

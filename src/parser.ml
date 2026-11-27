@@ -568,21 +568,31 @@ and parse_add st =
   done;
   !lhs
 
+(* `**`, `lsl`, `lsr`, `asr`: sağa birleşir, `*`dan sıkı, önek `-`den gevşek bağlanır *)
+and parse_pow st =
+  let lhs = parse_unary st in
+  match peek st with
+  | OP (("**" | "lsl" | "lsr" | "asr") as s) ->
+    ignore (bump st);
+    let rhs = parse_pow st in
+    app2 s lhs rhs
+  | _ -> lhs
+
 and parse_mul st =
-  let lhs = ref (parse_unary st) in
+  let lhs = ref (parse_pow st) in
   let go = ref true in
   while !go do
     let op =
       match peek st with
       | STAR -> Some "*"
-      | OP (("/" | "mod" | "*." | "/.") as s) -> Some s
+      | OP (("/" | "mod" | "*." | "/." | "land" | "lor" | "lxor") as s) -> Some s
       | _ -> None
     in
     match op with
     | None -> go := false
     | Some op ->
       ignore (bump st);
-      let rhs = parse_unary st in
+      let rhs = parse_pow st in
       lhs := app2 op !lhs rhs
   done;
   !lhs

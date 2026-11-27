@@ -28,7 +28,7 @@ let prim_ids =
     ("float_of_string", "float_of_string"); ("read_file", "read_file"); ("Sys.args", "sys_args");
     ("String.to_list", "str_to_list"); ("String.of_list", "str_of_list"); ("ref", "ref"); ("!", "deref");
     (":=", "assign"); ("raise", "raise"); ("failwith", "failwith"); ("exit", "exit");
-    ("write_file", "write_file"); ("Obj.magic", "obj_magic"); ("Sys.command", "sys_command") ]
+    ("write_file", "write_file"); ("Obj.magic", "obj_magic"); ("Sys.command", "sys_command"); ("floor", "floor"); ("ceil", "ceil"); ("sin", "sin"); ("cos", "cos"); ("tan", "tan"); ("atan", "atan"); ("atan2", "atan2"); ("exp", "exp"); ("log", "log"); ("**", "pow"); ("land", "land"); ("lor", "lor"); ("lxor", "lxor"); ("lsl", "lsl"); ("lsr", "lsr"); ("asr", "asr"); ("input_line_raw", "input_line") ]
 
 let prim_id (p : prim) =
   match List.assoc_opt p.pname prim_ids with

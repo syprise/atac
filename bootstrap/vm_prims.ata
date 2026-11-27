@@ -83,7 +83,24 @@ let vm_prim_table = [
   vm_mk1 "exit" (fun a -> exit (vm_int a));
   vm_mk2 "write_file" (fun a b -> write_file (vm_str a) (vm_str b); VUnit);
   vm_mk1 "Obj.magic" (fun a -> a);
-  vm_mk1 "Sys.command" (fun a -> VInt (Sys.command (vm_str a)))
+  vm_mk1 "Sys.command" (fun a -> VInt (Sys.command (vm_str a)));
+  vm_mk1 "floor" (fun a -> VFloat (floor (vm_flt a)));
+  vm_mk1 "ceil" (fun a -> VFloat (ceil (vm_flt a)));
+  vm_mk1 "sin" (fun a -> VFloat (sin (vm_flt a)));
+  vm_mk1 "cos" (fun a -> VFloat (cos (vm_flt a)));
+  vm_mk1 "tan" (fun a -> VFloat (tan (vm_flt a)));
+  vm_mk1 "atan" (fun a -> VFloat (atan (vm_flt a)));
+  vm_mk2 "atan2" (fun a b -> VFloat (atan2 (vm_flt a) (vm_flt b)));
+  vm_mk1 "exp" (fun a -> VFloat (exp (vm_flt a)));
+  vm_mk1 "log" (fun a -> VFloat (log (vm_flt a)));
+  vm_mk2 "**" (fun a b -> VFloat (vm_flt a ** vm_flt b));
+  vm_mk2 "land" (fun a b -> VInt (vm_int a land vm_int b));
+  vm_mk2 "lor" (fun a b -> VInt (vm_int a lor vm_int b));
+  vm_mk2 "lxor" (fun a b -> VInt (vm_int a lxor vm_int b));
+  vm_mk2 "lsl" (fun a b -> let n = vm_int b in VInt (if n < 0 || n > 62 then 0 else vm_int a lsl n));
+  vm_mk2 "lsr" (fun a b -> let n = vm_int b in VInt (if n < 0 || n > 62 then 0 else vm_int a lsr n));
+  vm_mk2 "asr" (fun a b -> let n = vm_int b in let x = vm_int a in VInt (if n < 0 || n > 62 then (if x < 0 then (0 - 1) else 0) else x asr n));
+  vm_mk1 "input_line_raw" (fun _ -> VStr (input_line_raw ()))
 ]
 
 let rec vm_prim_find name l =

@@ -37,6 +37,9 @@ let copy_minfo m = { m with vals = m.vals }
 
 let registry : (string, minfo) Hashtbl.t = Hashtbl.create 32
 
+(* Yerleşiklerden doğan modüller (`String`, `Char`, ...): `module String = struct ... end` bunları değiştirmez, genişletir *)
+let prim_mods : (string, unit) Hashtbl.t = Hashtbl.create 8
+
 type env = {
   v : string SM.t;
   c : string SM.t;
@@ -1208,7 +1211,11 @@ and elab_module env prefix mi (md : module_decl) : env * item list =
 and elab_modexpr env abs (me : modexpr) pos : minfo * string * item list =
   match me.m with
   | MStruct items ->
-    let mi' = new_minfo () in
+    let mi' =
+      match Hashtbl.find_opt registry abs with
+      | Some m when Hashtbl.mem prim_mods abs -> m
+      | _ -> new_minfo ()
+    in
     Hashtbl.replace registry abs mi';
     let _, its = elab_items env abs mi' items in
     (mi', abs, its)
@@ -1326,6 +1333,7 @@ let register_prim_modules (names : string list) =
       if is_qualified n then begin
         let i = String.rindex n '.' in
         let pre = String.sub n 0 i and last = String.sub n (i + 1) (String.length n - i - 1) in
+        Hashtbl.replace prim_mods pre ();
         let mi =
           match Hashtbl.find_opt registry pre with
           | Some m -> m

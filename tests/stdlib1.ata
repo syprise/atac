@@ -1,0 +1,82 @@
+(* Standart kütüphane genişletmesi: List/Option/Result/String/Char/Float/Int, bit ve float işlevleri *)
+let show_list l = "[" ++ String.concat ";" (List.map string_of_int l) ++ "]"
+let () =
+  print_endline (show_list (List.rev_append [3; 2; 1] [4; 5]));
+  print_endline (show_list (List.rev_map (fun x -> x * 10) [1; 2; 3]));
+  print_int (List.find (fun x -> x > 2) [1; 2; 3; 4]); print_newline ();
+  print_endline (match List.find_opt (fun x -> x > 9) [1; 2] with None -> "yok" | Some _ -> "var");
+  print_endline (match List.assoc_opt "b" [("a", 1); ("b", 2)] with Some n -> string_of_int n | None -> "yok");
+  print_endline (string_of_bool (List.mem_assoc 3 [(1, 'a')]));
+  print_endline (show_list (List.map fst (List.remove_assoc 1 [(1, 'a'); (2, 'b')])));
+  let (a, b) = List.split (List.combine [1; 2; 3] ["x"; "y"; "z"]) in
+  print_endline (show_list a ++ String.concat "" b);
+  let (ev, od) = List.partition (fun x -> x mod 2 = 0) [1; 2; 3; 4; 5; 6] in
+  print_endline (show_list ev ++ show_list od);
+  List.iteri (fun i x -> print_int (i * x)) [5; 6; 7]; print_newline ();
+  print_endline (show_list (List.map2 (fun x y -> x + y) [1; 2] [10; 20]));
+  print_int (List.fold_left2 (fun acc x y -> acc + x * y) 0 [1; 2; 3] [4; 5; 6]); print_newline ();
+  print_endline (show_list (List.concat_map (fun x -> [x; x]) [1; 2]));
+  print_endline (show_list (List.flatten [[1]; [2; 3]; []]));
+  print_endline (show_list (List.sort_uniq compare [5; 3; 5; 1; 3; 9]));
+  print_endline (show_list (List.stable_sort (fun a b -> compare b a) [1; 3; 2]));
+  print_endline (show_list (List.filteri (fun i _ -> i mod 2 = 0) [10; 11; 12; 13; 14]));
+  print_endline (match List.nth_opt [1; 2] 5 with None -> "none" | Some _ -> "some");
+  (try ignore (List.combine [1] []) with Invalid_argument m -> print_endline m);
+  (try ignore (List.find (fun _ -> false) [1]) with Not_found -> print_endline "nf")
+
+let () =
+  print_int (Option.get (Some 3) + Option.value None 4); print_newline ();
+  print_endline (match Option.bind (Some 2) (fun x -> if x > 1 then Some (x * 2) else None) with Some n -> string_of_int n | None -> "n");
+  print_endline (string_of_bool (Option.is_none None) ++ string_of_bool (Option.is_some None));
+  Option.iter (fun x -> print_int x; print_newline ()) (Some 8);
+  print_int (Option.fold 0 (fun x -> x + 1) (Some 1)); print_newline ();
+  print_int (List.length (Option.to_list (Some 'a')) + List.length (Option.to_list None)); print_newline ();
+  print_endline (match Option.join (Some (Some 5)) with Some n -> string_of_int n | None -> "n");
+  print_endline (match Result.map (fun x -> x + 1) (Ok 1 : (int, string) result) with Ok n -> string_of_int n | Error e -> e);
+  print_endline (match Result.bind (Error "boom" : (int, string) result) (fun x -> Ok (x + 1)) with Ok n -> string_of_int n | Error e -> e);
+  print_endline (string_of_bool (Result.is_ok (Ok 1 : (int, string) result)) ++ string_of_bool (Result.is_error (Ok 1 : (int, string) result)));
+  print_int (Result.value (Error "e" : (int, string) result) 42); print_newline ()
+
+let () =
+  print_endline (String.concat "|" (String.split_on_char ',' "a,b,,c"));
+  print_endline ("[" ++ String.trim "  \t x y \n" ++ "]");
+  print_endline (String.uppercase_ascii "Hello, World! 123" ++ String.lowercase_ascii "ABC");
+  print_endline (String.capitalize_ascii "atac" ++ String.uncapitalize_ascii "ATAC");
+  print_endline (string_of_bool (String.starts_with "at" "atac") ++ string_of_bool (String.ends_with "ac" "atac") ++ string_of_bool (String.ends_with "x" "atac"));
+  print_endline (string_of_bool (String.contains "atac" 't') ++ string_of_bool (String.contains "atac" 'z'));
+  print_int (String.index "atac" 'a'); print_int (match String.index_opt "atac" 'c' with Some i -> i | None -> 9);
+  print_int (match String.rindex_opt "atac" 'a' with Some i -> i | None -> 9); print_newline ();
+  print_endline (String.map (fun c -> if c = 'a' then 'o' else c) "banana");
+  print_endline (String.init 4 (fun i -> Char.chr (65 + i)));
+  print_int (String.fold_left (fun n c -> n + Char.code c) 0 "AB"); print_newline ();
+  print_endline (string_of_bool (String.exists (fun c -> c = 'b') "abc") ++ string_of_bool (String.for_all (fun c -> c = 'b') "abc"));
+  String.iter (fun c -> print_char (Char.uppercase_ascii c)) "xyz"; print_newline ();
+  print_endline (string_of_bool (String.is_empty "") ++ string_of_bool (String.equal "a" "a") ++ string_of_int (String.compare "a" "b"));
+  print_endline (Char.escaped '\n' ++ Char.escaped 'x' ++ Char.escaped (Char.chr 7) ++ Char.escaped (Char.chr 92));
+  print_endline (string_of_bool (Char.equal 'a' 'a') ++ string_of_int (Char.compare 'b' 'a') ++ Char.to_string (Char.lowercase_ascii 'Q'))
+
+let () =
+  print_float (floor 2.7); print_float (ceil 2.1); print_float (Float.round 2.5); print_float (Float.round (-2.5)); print_newline ();
+  print_float (2.0 ** 10.0); print_float (2.0 ** 3.0 ** 2.0); print_newline ();
+  print_float (sin 0.0); print_float (cos 0.0); print_float (exp 0.0); print_float (log 1.0); print_float (atan2 0.0 1.0); print_newline ();
+  print_float (Float.pow 9.0 0.5); print_float (Float.abs (-1.5)); print_float (abs_float (-2.0)); print_newline ();
+  print_int (truncate 3.99 + Float.to_int 2.5); print_newline ();
+  print_float (float 3 +. Float.of_int 1); print_newline ();
+  print_endline (string_of_bool (infinity > 1e300) ++ string_of_bool (neg_infinity < 0.0))
+
+let () =
+  print_int (12 land 10); print_int (12 lor 3); print_int (12 lxor 5); print_newline ();
+  print_int (1 lsl 10); print_int (-8 asr 1); print_int (-1 lsr 62); print_newline ();
+  print_int (2 * 3 lsl 2); print_int (7 land 3 + 1); print_newline ();     (* lsl > * ; land = * *)
+  print_int (1 lsl 62 lsr 62); print_int (1 lsl 63); print_int (5 lsl (-1)); print_int (-5 asr 99); print_int (5 asr 99); print_newline ();
+  print_int (lnot 5); print_int (lnot (-1)); print_newline ();
+  print_int max_int; print_newline (); print_int min_int; print_newline ();
+  print_int (Int.abs (-4) + Int.max 1 2 + Int.min 7 3 + Int.compare 1 2); print_newline ();
+  print_endline (Int.to_string (Int.of_string "77") ++ string_of_bool (Int.equal 1 1))
+
+let () =
+  print_endline (match int_of_string_opt "12" with Some n -> string_of_int (n + 1) | None -> "n");
+  print_endline (match int_of_string_opt "zz" with Some _ -> "s" | None -> "n");
+  print_endline (match float_of_string_opt "1.5" with Some f -> string_of_float f | None -> "n");
+  print_endline (string_of_bool (bool_of_string "true") ++ string_of_bool (bool_of_string "false"));
+  (try ignore (bool_of_string "x") with Invalid_argument m -> print_endline m)

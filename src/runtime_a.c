@@ -205,7 +205,8 @@ static int g_unw = G_NOUNW;
   X(read_file, "read_file", 1) X(sys_args, "Sys.args", 1) X(str_to_list, "String.to_list", 1) \
   X(str_of_list, "String.of_list", 1) X(ref, "ref", 1) X(deref, "!", 1) X(assign, ":=", 2) X(raise, "raise", 1) \
   X(failwith, "failwith", 1) X(exit, "exit", 1) \
-  X(write_file, "write_file", 2) X(obj_magic, "Obj.magic", 1) X(sys_command, "Sys.command", 1)
+  X(write_file, "write_file", 2) X(obj_magic, "Obj.magic", 1) X(sys_command, "Sys.command", 1) \
+  X(floor, "floor", 1) X(ceil, "ceil", 1) X(sin, "sin", 1) X(cos, "cos", 1) X(tan, "tan", 1) X(atan, "atan", 1) X(atan2, "atan2", 2) X(exp, "exp", 1) X(log, "log", 1) X(pow, "**", 2) X(land, "land", 2) X(lor, "lor", 2) X(lxor, "lxor", 2) X(lsl, "lsl", 2) X(lsr, "lsr", 2) X(asr, "asr", 2) X(input_line, "input_line_raw", 1)
 
 enum {
 #define X(id, n, ar) PID_##id,
