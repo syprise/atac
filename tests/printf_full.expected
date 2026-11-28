@@ -1,0 +1,22 @@
+42 str x true 3.500000
+   42|42   |00042|+42| 42
+ff FF 10 0xff 010
+   3.142|2.50    |1.234500e+03|0.0001
+"he said \"hi\"\n\ttab" "back\\slash"
+'a' '\n' '\''
+true false
+1. 0.1 1e+22 nan
+      "ab"|"cd"      |
+    42|42    |3.14|   2.718
+    ab|cd    
+42|T
+42|tee
+123 123456789012345 ffffffff ffffffffffffffff FF 18446744073709551615 10
+   42|42   |00042|+42|0xff|0042
+9223372036854775807 -9223372036854775807
+fprintf 1
+buf x 27
+5
+kf v k-done
+buf x 27 more 3
+100% @@ done

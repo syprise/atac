@@ -1,0 +1,35 @@
+(* Printf: %S %C %B %F %a %t %*d %ld %Ld, fprintf/bprintf/ifprintf/ksprintf/kfprintf/kbprintf; beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+let () =
+  (* temel *)
+  Printf.printf "%d %s %c %b %f\n" 42 "str" 'x' true 3.5;
+  Printf.printf "%5d|%-5d|%05d|%+d|% d\n" 42 42 42 42 42;
+  Printf.printf "%x %X %o %#x %#o\n" 255 255 8 255 8;
+  Printf.printf "%8.3f|%-8.2f|%e|%g\n" 3.14159 2.5 1234.5 0.0001;
+  (* yeni: %S %C %B %F *)
+  Printf.printf "%S %S\n" "he said \"hi\"\n\ttab" "back\\slash";
+  Printf.printf "%C %C %C\n" 'a' '\n' '\'';
+  Printf.printf "%B %B\n" true false;
+  Printf.printf "%F %F %F %F\n" 1.0 0.1 1e22 (0.0 /. 0.0);
+  Printf.printf "%10S|%-10S|\n" "ab" "cd";
+  (* yıldız *)
+  Printf.printf "%*d|%-*d|%.*f|%*.*f\n" 6 42 6 42 2 3.14159 8 3 2.71828;
+  Printf.printf "%*s|%*s\n" 6 "ab" (-6) "cd";
+  (* %a %t *)
+  Printf.printf "%a|%t\n" (fun oc n -> output_string oc (string_of_int (n * 2))) 21 (fun oc -> output_string oc "T");
+  print_endline (Printf.sprintf "%a|%t" (fun () n -> string_of_int (n + 1)) 41 (fun () -> "tee"));
+  (* Int32/Int64 *)
+  Printf.printf "%ld %Ld %lx %Lx %LX %Lu %Lo\n" 123l 123456789012345L (-1l) (-1L) 255L (-1L) 8L;
+  Printf.printf "%5ld|%-5ld|%05ld|%+Ld|%#Lx|%.4Ld\n" 42l 42l 42l 42L 255L 42L;
+  Printf.printf "%Ld %Ld\n" 9223372036854775807L (-9223372036854775807L);
+  (* fprintf / bprintf / ifprintf / kprintf / asprintf *)
+  Printf.fprintf stdout "fprintf %d\n" 1;
+  let b = Buffer.create 16 in
+  Printf.bprintf b "buf %s %d" "x" 2;
+  Printf.bprintf b "%a" (fun bb n -> Buffer.add_string bb (string_of_int n)) 7;
+  print_endline (Buffer.contents b);
+  Printf.ifprintf stdout "never %d\n" 5;
+  let r = Printf.ksprintf (fun s -> String.length s) "%d-%d" 12 34 in
+  print_int r; print_newline ();
+  Printf.kfprintf (fun _ -> print_endline "k-done") stdout "kf %s " "v";
+  Printf.kbprintf (fun bb -> print_endline (Buffer.contents bb)) b " more %d" 3;
+  Printf.printf "100%% @%@ %!done\n"

@@ -375,8 +375,24 @@ type fpiece =
   | FStr of bool * int
   | FChr of bool * int
   | FBool of bool * int
+  | FSq of bool * int           (* %S *)
+  | FCq of bool * int           (* %C *)
+  | FFq of bool * int           (* %F *)
+  | FArr                        (* %a *)
+  | FTee                        (* %t *)
+  | FLong of bool * string * int * int * char   (* %ld/%Ld...: int64 mü, bayraklar, genişlik, duyarlık (-1 yok), dönüşüm *)
+  | FStar of char * string * bool * int * bool * int * string
+    (* yıldızlı: tür (i/f/s), bayraklar, genişlik yıldız mı, sabit genişlik (-1 yok), duyarlık yıldız mı, sabit duyarlık (-1 yok), dönüşüm *)
 
-let printf_names = [ "Printf.sprintf"; "Printf.printf"; "Printf.eprintf" ]
+let printf_names =
+  [ "Printf.sprintf"; "Printf.printf"; "Printf.eprintf"; "Printf.fprintf"; "Printf.bprintf";
+    "Printf.ifprintf"; "Printf.ksprintf"; "Printf.kprintf"; "Printf.kfprintf"; "Printf.kbprintf" ]
+
+(* biçim dizgisinden önce gelen argüman sayısı *)
+let printf_leads = function
+  | "Printf.fprintf" | "Printf.bprintf" | "Printf.ifprintf" | "Printf.ksprintf" | "Printf.kprintf" -> 1
+  | "Printf.kfprintf" | "Printf.kbprintf" -> 2
+  | _ -> 0
 
 let parse_format fmt pos : fpiece list =
   let n = String.length fmt in
@@ -405,18 +421,36 @@ let parse_format fmt pos : fpiece list =
       let st = !i in
       while !i < n && String.contains "-+ #0" fmt.[!i] do incr i done;
       let flags = String.sub fmt st (!i - st) in
+      let wstar = !i < n && fmt.[!i] = '*' in
       let ws = !i in
-      i := digits !i;
-      let width = String.sub fmt ws (!i - ws) in
+      if wstar then incr i else i := digits !i;
+      let width = if wstar then "" else String.sub fmt ws (!i - ws) in
+      let pstar = ref false in
       let prec =
         if !i < n && fmt.[!i] = '.' then begin
-          let ps = !i + 1 in
-          i := digits ps;
-          "." ^ String.sub fmt ps (!i - ps)
+          if !i + 1 < n && fmt.[!i + 1] = '*' then begin
+            pstar := true;
+            i := !i + 2;
+            "."
+          end
+          else begin
+            let ps = !i + 1 in
+            i := digits ps;
+            "." ^ String.sub fmt ps (!i - ps)
+          end
         end
         else ""
       in
       if !i >= n then merr "Printf: biçim dizgisi yarım kalmış bir `%` ile bitiyor" pos;
+      (* l / L değiştiricisi: int32 / int64 *)
+      let modifier =
+        if (fmt.[!i] = 'l' || fmt.[!i] = 'L') && !i + 1 < n && String.contains "diuxXo" fmt.[!i + 1] then begin
+          let m = fmt.[!i] in
+          incr i;
+          Some m
+        end
+        else None
+      in
       let cv = fmt.[!i] in
       incr i;
       let spec conv = "%" ^ flags ^ width ^ prec ^ conv in
@@ -425,33 +459,62 @@ let parse_format fmt pos : fpiece list =
       let plain what =
         if prec <> "" then merr (Printf.sprintf "Printf: `%%%c` için duyarlık (`.`) desteklenmez" what) pos
       in
+      let fixed_w = if width = "" then -1 else w in
+      let fixed_p = if prec = "" || !pstar then -1 else if prec = "." then 0 else int_of_string (String.sub prec 1 (String.length prec - 1)) in
+      let is_star = wstar || !pstar in
       (match cv with
        | '%' -> Buffer.add_char lit '%'
-       | '!' -> ()
+       | '!' | ',' -> ()
+       | '@' -> Buffer.add_char lit '@'
+       | ('d' | 'i' | 'u' | 'x' | 'X' | 'o') when modifier <> None ->
+         if is_star then merr "Printf: `*` ile `l`/`L` birlikte desteklenmez" pos;
+         flush ();
+         pieces := FLong (modifier = Some 'L', flags, (if width = "" then 0 else w), fixed_p, (if cv = 'i' then 'd' else cv)) :: !pieces
+       | ('d' | 'i' | 'u' | 'x' | 'X' | 'o') when is_star ->
+         flush (); pieces := FStar ('i', flags, wstar, fixed_w, !pstar, fixed_p, (if cv = 'i' then "d" else String.make 1 cv)) :: !pieces
+       | ('f' | 'e' | 'E' | 'g' | 'G') when is_star ->
+         flush (); pieces := FStar ('f', flags, wstar, fixed_w, !pstar, fixed_p, String.make 1 cv) :: !pieces
+       | 's' when is_star ->
+         if !pstar then merr "Printf: `%s` için duyarlık (`.`) desteklenmez" pos;
+         flush (); pieces := FStar ('s', flags, wstar, fixed_w, false, -1, "s") :: !pieces
+       | _ when is_star -> merr (Printf.sprintf "Printf: `*` `%%%c` ile desteklenmez" cv) pos
        | 'd' | 'i' -> flush (); pieces := FInt (spec "d") :: !pieces
        | 'u' | 'x' | 'X' | 'o' -> flush (); pieces := FInt (spec (String.make 1 cv)) :: !pieces
        | 'f' | 'e' | 'E' | 'g' | 'G' -> flush (); pieces := FFloat (spec (String.make 1 cv)) :: !pieces
        | 's' -> plain 's'; flush (); pieces := FStr (left, w) :: !pieces
        | 'c' -> plain 'c'; flush (); pieces := FChr (left, w) :: !pieces
-       | 'b' -> plain 'b'; flush (); pieces := FBool (left, w) :: !pieces
+       | 'b' | 'B' -> plain cv; flush (); pieces := FBool (left, w) :: !pieces
+       | 'S' -> plain 'S'; flush (); pieces := FSq (left, w) :: !pieces
+       | 'C' -> plain 'C'; flush (); pieces := FCq (left, w) :: !pieces
+       | 'F' -> plain 'F'; flush (); pieces := FFq (left, w) :: !pieces
+       | 'a' -> flush (); pieces := FArr :: !pieces
+       | 't' -> flush (); pieces := FTee :: !pieces
        | _ -> merr (Printf.sprintf "Printf: desteklenmeyen dönüşüm `%%%c`" cv) pos)
     end
   done;
   flush ();
   List.rev !pieces
 
-let printf_expand ~target fmt pos : expr =
+(* leads: biçim dizgisinden önceki (kanal/tampon/devam) argümanlar, zaten yeniden adlandırılmış *)
+let printf_expand ~target ~leads fmt pos : expr =
   let pieces = parse_format fmt pos in
   let k = ref 0 in
   let params = ref [] in
   let v nm = mk (Var (sym nm)) pos in
   let str s = mk (Str s) pos in
+  let int n = mk (Int n) pos in
   let app f a = mk (App (f, a)) pos in
   let fresh () =
     incr k;
     let nm = "%pf" ^ string_of_int !k in
     params := nm :: !params;
     v nm
+  in
+  let cls =
+    match target with
+    | "Printf.sprintf" | "Printf.ksprintf" | "Printf.kprintf" -> "str"
+    | "Printf.bprintf" | "Printf.kbprintf" -> "buf"
+    | _ -> "chan"
   in
   let parts = ref [] in
   List.iter
@@ -464,6 +527,39 @@ let printf_expand ~target fmt pos : expr =
         | FStr (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_s") (mk (Bool l) pos)) (mk (Int w) pos)) a
         | FChr (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_c") (mk (Bool l) pos)) (mk (Int w) pos)) a
         | FBool (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_b") (mk (Bool l) pos)) (mk (Int w) pos)) a
+        | FSq (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_S") (mk (Bool l) pos)) (mk (Int w) pos)) a
+        | FCq (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_C") (mk (Bool l) pos)) (mk (Int w) pos)) a
+        | FFq (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_F") (mk (Bool l) pos)) (mk (Int w) pos)) a
+        | FArr ->
+          let f = fresh () in
+          let x = fresh () in
+          app (app (v ("Printf.a_" ^ cls)) f) x
+        | FTee -> let f = fresh () in app (v ("Printf.t_" ^ cls)) f
+        | FLong (is64, flags, w, pr, cv) ->
+          let a = fresh () in
+          app
+            (app (app (app (app (v (if is64 then "Printf.fmt_i64" else "Printf.fmt_i32")) (str flags)) (int w)) (int pr))
+               (mk (Char (Char.code cv)) pos))
+            a
+        | FStar (kind, flags, wstar, fw, pstar, fp, conv) ->
+          let wa = if wstar then Some (fresh ()) else None in
+          let pa = if pstar then Some (fresh ()) else None in
+          let a = fresh () in
+          let hasw = wstar || fw >= 0 in
+          let hasp = pstar || fp >= 0 in
+          let wexpr = match wa with Some x -> x | None -> int (if fw >= 0 then fw else 0) in
+          let pexpr = match pa with Some x -> x | None -> int (if fp >= 0 then fp else 0) in
+          if kind = 's' then
+            app (app (app (app (v "Printf.star_s") (str flags)) (mk (Bool hasw) pos)) wexpr) a
+          else
+            app
+              (app
+                 (app
+                    (app (app (app (app (v (if kind = 'i' then "Printf.star_i" else "Printf.star_f")) (str flags)) (mk (Bool hasw) pos)) wexpr)
+                       (mk (Bool hasp) pos))
+                    pexpr)
+                 (str conv))
+              a
       in
       parts := part :: !parts)
     pieces;
@@ -473,9 +569,20 @@ let printf_expand ~target fmt pos : expr =
     | x :: rest -> app (app (v "++") x) (cat rest)
   in
   let s = cat (List.rev !parts) in
-  let body = if target = "Printf.sprintf" then s else app (v (if target = "Printf.eprintf" then "prerr_string" else "print_string")) s in
+  let body =
+    match (target, leads) with
+    | "Printf.sprintf", _ -> s
+    | "Printf.printf", _ -> app (v "print_string") s
+    | "Printf.eprintf", _ -> app (v "prerr_string") s
+    | "Printf.fprintf", [ oc ] -> app (app (v "output_string") oc) s
+    | "Printf.bprintf", [ b ] -> app (app (v "Buffer.add_string") b) s
+    | "Printf.ifprintf", [ _ ] -> mk Unit pos
+    | ("Printf.ksprintf" | "Printf.kprintf"), [ kk ] -> app kk s
+    | "Printf.kfprintf", [ kk; oc ] -> app (app (app (v "Printf.kf") kk) oc) s
+    | "Printf.kbprintf", [ kk; b ] -> app (app (app (v "Printf.kb") kk) b) s
+    | _ -> merr "Printf: iç hata (argüman sayısı)" pos
+  in
   List.fold_left (fun acc nm -> mk (Fun (PVar (sym nm), acc)) pos) body !params
-
 
 let rec rn_expr env (lo : SS.t) (e : expr) : expr =
   let r = rn_expr env lo in
@@ -499,10 +606,19 @@ let rec rn_expr env (lo : SS.t) (e : expr) : expr =
       | None -> Con (sym n))
     | Tuple es -> Tuple (List.map r es)
     | App (a, b) -> (
-      match (a.e, b.e) with
-      | Var x, Str fmt
-        when (not (SS.mem (name x) lo)) && List.mem (res_v env (name x) a.pos) printf_names ->
-        (printf_expand ~target:(res_v env (name x) a.pos) fmt e.pos).e
+      (* Printf: (yönlendirme argümanları) + sabit biçim dizgisi *)
+      let rec spine (x : expr) acc =
+        match x.e with
+        | App (f, y) -> spine f (y :: acc)
+        | Var v -> Some (v, x, acc)
+        | _ -> None
+      in
+      match (b.e, spine a []) with
+      | Str fmt, Some (x, xe, leads)
+        when (not (SS.mem (name x) lo))
+             && List.mem (res_v env (name x) xe.pos) printf_names
+             && List.length leads = printf_leads (res_v env (name x) xe.pos) ->
+        (printf_expand ~target:(res_v env (name x) xe.pos) ~leads:(List.map r leads) fmt e.pos).e
       | _ -> App (r a, r b))
     | Fun (p, b) when has_pkg_pat env p ->
       (* çürütülebilir paket istisnası deseni: `fun %fa -> match %fa with p -> b` *)

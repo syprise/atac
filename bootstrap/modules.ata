@@ -391,8 +391,22 @@ type fpiece =
   | FStr of bool * int
   | FChr of bool * int
   | FBool of bool * int
+  | FSq of bool * int
+  | FCq of bool * int
+  | FFq of bool * int
+  | FArr
+  | FTee
+  | FLong of bool * string * int * int * char
+  | FStar of char * string * bool * int * bool * int * string
 
-let printf_names = ["Printf.sprintf"; "Printf.printf"; "Printf.eprintf"]
+let printf_names =
+  ["Printf.sprintf"; "Printf.printf"; "Printf.eprintf"; "Printf.fprintf"; "Printf.bprintf";
+   "Printf.ifprintf"; "Printf.ksprintf"; "Printf.kprintf"; "Printf.kfprintf"; "Printf.kbprintf"]
+
+let printf_leads t =
+  if t = "Printf.fprintf" || t = "Printf.bprintf" || t = "Printf.ifprintf" || t = "Printf.ksprintf" || t = "Printf.kprintf" then 1
+  else if t = "Printf.kfprintf" || t = "Printf.kbprintf" then 2
+  else 0
 
 let rec fp_take_while p cs acc =
   match cs with
@@ -414,52 +428,96 @@ let parse_format fmt pos =
       if c <> '%' then (lit := c :: (!lit); go r)
       else
         (let (flags, r1) = fp_take_while is_flag r [] in
-         let (width, r2) = fp_take_while is_dig r1 [] in
-         let (prec, r3) =
+         let (wstar, r1b) = (match r1 with '*' :: rr -> (true, rr) | _ -> (false, r1)) in
+         let (width, r2) = if wstar then ([], r1b) else fp_take_while is_dig r1b [] in
+         let (prec, pstar, r3) =
            (match r2 with
-            | '.' :: r2b -> (match fp_take_while is_dig r2b [] with (d, r2c) -> ('.' :: d, r2c))
-            | _ -> ([], r2))
+            | '.' :: '*' :: r2b -> (['.'], true, r2b)
+            | '.' :: r2b -> (match fp_take_while is_dig r2b [] with (d, r2c) -> ('.' :: d, false, r2c))
+            | _ -> ([], false, r2))
          in
          match r3 with
          | [] -> merr "Printf: biçim dizgisi yarım kalmış bir `%` ile bitiyor" pos
-         | cv :: r4 ->
-           let fs = String.of_list flags in
-           let ws = String.of_list width in
-           let ps = String.of_list prec in
-           let spec conv = "%" ++ fs ++ ws ++ ps ++ conv in
-           let w = if ws = "" then 0 else int_of_string ws in
-           let left = List.mem '-' flags in
-           let plain what =
-             if ps <> "" then merr ("Printf: `%" ++ what ++ "` için duyarlık (`.`) desteklenmez") pos else ()
+         | m0 :: rest0 ->
+           let (modifier, r3b) =
+             (match rest0 with
+              | d0 :: _ -> if (m0 = 'l' || m0 = 'L') && String.contains "diuxXo" d0 then (Some m0, rest0) else (None, r3)
+              | [] -> (None, r3))
            in
-           let cvs = Char.to_string cv in
-           (if cv = '%' then lit := '%' :: (!lit)
-            else if cv = '!' then ()
-            else if cv = 'd' || cv = 'i' then (flush (); pieces := FInt (spec "d") :: (!pieces))
-            else if cv = 'u' || cv = 'x' || cv = 'X' || cv = 'o' then (flush (); pieces := FInt (spec cvs) :: (!pieces))
-            else if cv = 'f' || cv = 'e' || cv = 'E' || cv = 'g' || cv = 'G' then (flush (); pieces := FFloat (spec cvs) :: (!pieces))
-            else if cv = 's' then (plain "s"; flush (); pieces := FStr (left, w) :: (!pieces))
-            else if cv = 'c' then (plain "c"; flush (); pieces := FChr (left, w) :: (!pieces))
-            else if cv = 'b' then (plain "b"; flush (); pieces := FBool (left, w) :: (!pieces))
-            else merr ("Printf: desteklenmeyen dönüşüm `%" ++ cvs ++ "`") pos);
-           go r4)
+           (match r3b with
+            | [] -> merr "Printf: biçim dizgisi yarım kalmış bir `%` ile bitiyor" pos
+            | cv :: r4 ->
+              let fs = String.of_list flags in
+              let ws = String.of_list width in
+              let ps = String.of_list prec in
+              let spec conv = "%" ++ fs ++ ws ++ ps ++ conv in
+              let w = if ws = "" then 0 else int_of_string ws in
+              let left = List.mem '-' flags in
+              let plain what =
+                if ps <> "" then merr ("Printf: `%" ++ what ++ "` için duyarlık (`.`) desteklenmez") pos else ()
+              in
+              let cvs = Char.to_string cv in
+              let fixed_w = if ws = "" then 0 - 1 else w in
+              let fixed_p =
+                if ps = "" || pstar then 0 - 1
+                else if ps = "." then 0
+                else int_of_string (String.sub ps 1 (String.length ps - 1))
+              in
+              let is_star = wstar || pstar in
+              let is_int_conv = cv = 'd' || cv = 'i' || cv = 'u' || cv = 'x' || cv = 'X' || cv = 'o' in
+              let is_flt_conv = cv = 'f' || cv = 'e' || cv = 'E' || cv = 'g' || cv = 'G' in
+              (if cv = '%' then lit := '%' :: (!lit)
+               else if cv = '!' || cv = ',' then ()
+               else if cv = '@' then lit := '@' :: (!lit)
+               else if is_int_conv && modifier <> None then
+                 (if is_star then merr "Printf: `*` ile `l`/`L` birlikte desteklenmez" pos else ();
+                  flush ();
+                  pieces := FLong (modifier = Some 'L', fs, (if ws = "" then 0 else w), fixed_p, (if cv = 'i' then 'd' else cv)) :: (!pieces))
+               else if is_int_conv && is_star then
+                 (flush (); pieces := FStar ('i', fs, wstar, fixed_w, pstar, fixed_p, (if cv = 'i' then "d" else cvs)) :: (!pieces))
+               else if is_flt_conv && is_star then
+                 (flush (); pieces := FStar ('f', fs, wstar, fixed_w, pstar, fixed_p, cvs) :: (!pieces))
+               else if cv = 's' && is_star then
+                 ((if pstar then merr "Printf: `%s` için duyarlık (`.`) desteklenmez" pos else ());
+                  flush (); pieces := FStar ('s', fs, wstar, fixed_w, false, 0 - 1, "s") :: (!pieces))
+               else if is_star then merr ("Printf: `*` `%" ++ cvs ++ "` ile desteklenmez") pos
+               else if cv = 'd' || cv = 'i' then (flush (); pieces := FInt (spec "d") :: (!pieces))
+               else if cv = 'u' || cv = 'x' || cv = 'X' || cv = 'o' then (flush (); pieces := FInt (spec cvs) :: (!pieces))
+               else if is_flt_conv then (flush (); pieces := FFloat (spec cvs) :: (!pieces))
+               else if cv = 's' then (plain "s"; flush (); pieces := FStr (left, w) :: (!pieces))
+               else if cv = 'c' then (plain "c"; flush (); pieces := FChr (left, w) :: (!pieces))
+               else if cv = 'b' || cv = 'B' then (plain cvs; flush (); pieces := FBool (left, w) :: (!pieces))
+               else if cv = 'S' then (plain "S"; flush (); pieces := FSq (left, w) :: (!pieces))
+               else if cv = 'C' then (plain "C"; flush (); pieces := FCq (left, w) :: (!pieces))
+               else if cv = 'F' then (plain "F"; flush (); pieces := FFq (left, w) :: (!pieces))
+               else if cv = 'a' then (flush (); pieces := FArr :: (!pieces))
+               else if cv = 't' then (flush (); pieces := FTee :: (!pieces))
+               else merr ("Printf: desteklenmeyen dönüşüm `%" ++ cvs ++ "`") pos);
+              go r4))
   in
   go (String.to_list fmt);
   flush ();
   List.rev (!pieces)
 
-let printf_expand target fmt pos =
+(* leads: biçim dizgisinden önceki argümanlar (zaten yeniden adlandırılmış) *)
+let printf_expand target leads fmt pos =
   let pieces = parse_format fmt pos in
   let k = ref 0 in
   let params = ref [] in
   let v nm = mk (Var nm) pos in
   let str s = mk (Str s) pos in
+  let int n = mk (Int n) pos in
   let app f a = mk (App (f, a)) pos in
   let fresh () =
     (k := (!k) + 1;
      let nm = "%pf" ++ string_of_int (!k) in
      params := nm :: (!params);
      v nm)
+  in
+  let cls =
+    if target = "Printf.sprintf" || target = "Printf.ksprintf" || target = "Printf.kprintf" then "str"
+    else if target = "Printf.bprintf" || target = "Printf.kbprintf" then "buf"
+    else "chan"
   in
   let parts = ref [] in
   List.iter
@@ -471,7 +529,40 @@ let printf_expand target fmt pos =
          | FFloat spec -> let a = fresh () in app (app (v "Printf.format_float") (str spec)) a
          | FStr (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_s") (mk (Bool l) pos)) (mk (Int w) pos)) a
          | FChr (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_c") (mk (Bool l) pos)) (mk (Int w) pos)) a
-         | FBool (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_b") (mk (Bool l) pos)) (mk (Int w) pos)) a)
+         | FBool (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_b") (mk (Bool l) pos)) (mk (Int w) pos)) a
+         | FSq (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_S") (mk (Bool l) pos)) (mk (Int w) pos)) a
+         | FCq (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_C") (mk (Bool l) pos)) (mk (Int w) pos)) a
+         | FFq (l, w) -> let a = fresh () in app (app (app (v "Printf.fmt_F") (mk (Bool l) pos)) (mk (Int w) pos)) a
+         | FArr ->
+           let f = fresh () in
+           let x = fresh () in
+           app (app (v ("Printf.a_" ++ cls)) f) x
+         | FTee -> let f = fresh () in app (v ("Printf.t_" ++ cls)) f
+         | FLong (is64, flags, w, pr, cv) ->
+           let a = fresh () in
+           app
+             (app (app (app (app (v (if is64 then "Printf.fmt_i64" else "Printf.fmt_i32")) (str flags)) (int w)) (int pr))
+                (mk (Char (Char.code cv)) pos))
+             a
+         | FStar (kind, flags, wstar, fw, pstar, fp, conv) ->
+           let wa = if wstar then Some (fresh ()) else None in
+           let pa = if pstar then Some (fresh ()) else None in
+           let a = fresh () in
+           let hasw = wstar || fw >= 0 in
+           let hasp = pstar || fp >= 0 in
+           let wexpr = (match wa with Some x -> x | None -> int (if fw >= 0 then fw else 0)) in
+           let pexpr = (match pa with Some x -> x | None -> int (if fp >= 0 then fp else 0)) in
+           if kind = 's' then
+             app (app (app (app (v "Printf.star_s") (str flags)) (mk (Bool hasw) pos)) wexpr) a
+           else
+             app
+               (app
+                  (app
+                     (app (app (app (app (v (if kind = 'i' then "Printf.star_i" else "Printf.star_f")) (str flags)) (mk (Bool hasw) pos)) wexpr)
+                        (mk (Bool hasp) pos))
+                     pexpr)
+                  (str conv))
+               a)
       in
       parts := part :: (!parts))
     pieces;
@@ -482,9 +573,32 @@ let printf_expand target fmt pos =
     | x :: rest -> app (app (v "++") x) (cat rest)
   in
   let s = cat (List.rev (!parts)) in
-  let body = if target = "Printf.sprintf" then s else app (v (if target = "Printf.eprintf" then "prerr_string" else "print_string")) s in
+  let body =
+    (match leads with
+     | [] ->
+       if target = "Printf.sprintf" then s
+       else if target = "Printf.printf" then app (v "print_string") s
+       else if target = "Printf.eprintf" then app (v "prerr_string") s
+       else merr "Printf: iç hata (argüman sayısı)" pos
+     | [a1] ->
+       if target = "Printf.fprintf" then app (app (v "output_string") a1) s
+       else if target = "Printf.bprintf" then app (app (v "Buffer.add_string") a1) s
+       else if target = "Printf.ifprintf" then mk Unit pos
+       else if target = "Printf.ksprintf" || target = "Printf.kprintf" then app a1 s
+       else merr "Printf: iç hata (argüman sayısı)" pos
+     | [a1; a2] ->
+       if target = "Printf.kfprintf" then app (app (app (v "Printf.kf") a1) a2) s
+       else if target = "Printf.kbprintf" then app (app (app (v "Printf.kb") a1) a2) s
+       else merr "Printf: iç hata (argüman sayısı)" pos
+     | _ -> merr "Printf: iç hata (argüman sayısı)" pos)
+  in
   List.fold_left (fun acc nm -> mk (Fun (PVar nm, acc)) pos) body (!params)
 
+let rec fp_spine x acc =
+  match x.e with
+  | App (f, y) -> fp_spine f (y :: acc)
+  | Var v -> Some (v, x, acc)
+  | _ -> None
 
 (* Paket tipi yazımdan bilinen ifade (src/modules.ml ile aynı) *)
 let pkg_of_expr env lo e =
@@ -536,9 +650,11 @@ let rec rn_expr env lo e =
        | None -> Con n)
     | Tuple es -> Tuple (map_lr r es)
     | App (a, b) ->
-      (match (a.e, b.e) with
-       | (Var x, Str fmt) when (not (mem_str x lo)) && List.mem (res_v env x (a.l, a.c)) printf_names ->
-         (printf_expand (res_v env x (a.l, a.c)) fmt pos).e
+      (match (b.e, fp_spine a []) with
+       | (Str fmt, Some (x, xe, leads))
+         when (not (mem_str x lo)) && List.mem (res_v env x (xe.l, xe.c)) printf_names
+              && List.length leads = printf_leads (res_v env x (xe.l, xe.c)) ->
+         (printf_expand (res_v env x (xe.l, xe.c)) (map_lr r leads) fmt pos).e
        | _ -> let b2 = r b in let a2 = r a in App (a2, b2))
     | Fun (p, b) when has_pkg_pat env p ->
       let arms2 = rn_arm env lo { pat = p; guard = None; body = b } in

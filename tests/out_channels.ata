@@ -1,0 +1,15 @@
+(* out_channel: stdout/stderr, open_out/close_out (flush'ta dosyaya yazılır), kapalı kanal, bellek kanalı *)
+let () =
+  output_string stdout "stdout\n";
+  output_char stdout 'c'; output_char stdout '\n';
+  let path = "/tmp/atac_out_channels_test.txt" in
+  let oc = open_out path in
+  output_string oc "line1\n";
+  Printf.fprintf oc "line%d %s\n" 2 "two";
+  output_substring oc "xxabcxx" 2 3;
+  output_char oc '\n';
+  close_out oc;
+  print_string (read_file path);
+  (try output_string oc "late" with Sys_error m -> print_endline ("Sys_error " ++ m));
+  flush stdout;
+  Printf.printf "%a|%t\n" (fun oc2 n -> Printf.fprintf oc2 "<%d>" n) 7 (fun oc2 -> output_string oc2 "t")

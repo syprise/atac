@@ -10,6 +10,7 @@ exception Not_found
 exception Division_by_zero
 exception End_of_file
 exception Assert_failure of string
+exception Sys_error of string
 
 let invalid_arg s = raise (Invalid_argument s)
 
@@ -678,6 +679,7 @@ let escaped c =
   if c = '\n' then Char.to_string bs ++ "n"
   else if c = '\t' then Char.to_string bs ++ "t"
   else if c = '\r' then Char.to_string bs ++ "r"
+  else if code = 8 then Char.to_string bs ++ "b"
   else if c = bs then Char.to_string bs ++ Char.to_string bs
   else if c = '\'' then Char.to_string bs ++ "'"
   else if code < 32 || code = 127 then
@@ -793,6 +795,28 @@ let rindex s c =
 let contains_from s i c = match index_from_opt s i c with Some _ -> true | None -> false
 let rcontains_from s i c = match rindex_from_opt s i c with Some _ -> true | None -> false
 let cat a b = a ++ b
+let utf8_bytes c =
+  if c < 128 then [c]
+  else if c < 2048 then [192 lor (c lsr 6); 128 lor (c land 63)]
+  else if c < 65536 then [224 lor (c lsr 12); 128 lor ((c lsr 6) land 63); 128 lor (c land 63)]
+  else [240 lor (c lsr 18); 128 lor ((c lsr 12) land 63); 128 lor ((c lsr 6) land 63); 128 lor (c land 63)]
+(* OCaml'daki gibi: " ve \\ kaçışlı, \n \t \r \b, yazdırılamayanlar (ve UTF-8 baytları) \ddd *)
+let escaped s =
+  let bs = Char.to_string (Char.chr 92) in
+  let dec b = bs ++ string_of_int (b / 100) ++ string_of_int (b / 10 mod 10) ++ string_of_int (b mod 10) in
+  String.concat ""
+    (List.map
+       (fun c ->
+         let code = Char.code c in
+         if c = '"' then bs ++ "\""
+         else if code = 92 then bs ++ bs
+         else if code = 10 then bs ++ "n"
+         else if code = 9 then bs ++ "t"
+         else if code = 13 then bs ++ "r"
+         else if code = 8 then bs ++ "b"
+         else if code >= 32 && code < 127 then Char.to_string c
+         else String.concat "" (List.map dec (utf8_bytes code)))
+       (String.to_list s))
 end
 
 module Float = struct
@@ -1226,6 +1250,7 @@ let compare a b = Int.compare a.v b.v
 let min a b = if a.v <= b.v then a else b
 let max a b = if a.v >= b.v then a else b
 let unsigned_to_int a = Some (a.v land 4294967295)
+let unsigned_to_int_exn a = a.v land 4294967295
 let unsigned_compare a b = Int.compare (a.v land 4294967295) (b.v land 4294967295)
 let unsigned_div a b =
   if b.v = 0 then raise Division_by_zero else mk ((a.v land 4294967295) / (b.v land 4294967295))
@@ -1364,6 +1389,22 @@ let to_string a =
       digits := Char.chr (48 + t mod 10) :: !digits
     done;
     (if negative then "-" else "") ++ String.of_list !digits
+  end
+(* işaretsiz değerin 2..16 tabanında basamakları (küçük harf) *)
+let unsigned_digits a base =
+  let hu = ref (a.hi land m32) and lo = ref a.lo in
+  if !hu = 0 && !lo = 0 then "0"
+  else begin
+    let digits = ref [] in
+    while !hu <> 0 || !lo <> 0 do
+      let r = !hu mod base in
+      let t = r * two32 + !lo in
+      hu := !hu / base;
+      lo := t / base;
+      let d = t mod base in
+      digits := Char.chr (if d < 10 then 48 + d else 87 + d) :: !digits
+    done;
+    String.of_list !digits
   end
 let to_float a = float_of_int a.hi *. 4294967296.0 +. float_of_int a.lo
 let of_float f =
@@ -1554,6 +1595,33 @@ let add_bytes b by = add_string b (Bytes.to_string by)
 let add_subbytes b by ofs len = add_string b (Bytes.sub_string by ofs len)
 let to_bytes b = Bytes.of_string (contents b)
 end
+
+(* Çıktı kanalları: stdout/stderr doğrudan yazar; open_out kanalları bellekte toplanır, flush/close_out dosyaya yazar *)
+type out_channel = { oc_kind : int; mutable oc_parts : string list; oc_path : string; mutable oc_open : bool }
+let stdout = { oc_kind = 0; oc_parts = []; oc_path = ""; oc_open = true }
+let stderr = { oc_kind = 1; oc_parts = []; oc_path = ""; oc_open = true }
+let new_buffer_channel () = { oc_kind = 2; oc_parts = []; oc_path = ""; oc_open = true }
+let channel_contents oc = String.concat "" (List.rev oc.oc_parts)
+let output_string oc s =
+  if not oc.oc_open then raise (Sys_error "Bad file descriptor")
+  else if oc.oc_kind = 0 then print_string s
+  else if oc.oc_kind = 1 then prerr_string s
+  else oc.oc_parts <- s :: oc.oc_parts
+let output_char oc c = output_string oc (Char.to_string c)
+let output_bytes oc b = output_string oc (Bytes.to_string b)
+let output_substring oc s ofs len = output_string oc (String.sub s ofs len)
+let output oc b ofs len = output_string oc (Bytes.sub_string b ofs len)
+let flush oc = if oc.oc_kind = 3 && oc.oc_open then write_file oc.oc_path (channel_contents oc)
+let flush_all () = ()
+let open_out path =
+  write_file path "";
+  { oc_kind = 3; oc_parts = []; oc_path = path; oc_open = true }
+let open_out_bin path = open_out path
+let close_out oc = flush oc; oc.oc_open <- false
+let close_out_noerr oc = (try close_out oc with Sys_error _ -> ())
+let set_binary_mode_out (_ : out_channel) (_ : bool) = ()
+let print_bytes b = print_string (Bytes.to_string b)
+let prerr_bytes b = prerr_string (Bytes.to_string b)
 
 module Queue = struct
 exception Empty
@@ -1909,7 +1977,7 @@ end
 end
 
 module Printf = struct
-(* `Printf.sprintf`/`printf` sabit biçim dizgisiyle uygulandığında modül elaborasyonunda açılır (bkz. README);
+(* `Printf.sprintf`/`printf`/`fprintf`/`bprintf`/`ksprintf`/... sabit biçim dizgisiyle uygulandığında modül elaborasyonunda açılır (bkz. README);
    buradakiler yalnızca adın çözümlenmesi ve açılan kodun yardımcıları içindir. *)
 let pad left width s =
   let n = String.length s in
@@ -1920,9 +1988,81 @@ let pad left width s =
 let fmt_s left width s = pad left width s
 let fmt_c left width c = pad left width (Char.to_string c)
 let fmt_b left width b = pad left width (if b then "true" else "false")
+let fmt_S left width s = pad left width ("\"" ++ String.escaped s ++ "\"")
+let fmt_C left width c = pad left width ("'" ++ Char.escaped c ++ "'")
+let valid_float_lexem s =
+  let n = String.length s in
+  let rec go i =
+    if i >= n then s ++ "."
+    else (let c = String.get s i in if (c >= '0' && c <= '9') || c = '-' then go (i + 1) else s)
+  in
+  go 0
+let fmt_F left width f = pad left width (valid_float_lexem (Printf.format_float "%.12g" f))
+
+(* %a ve %t: yazıcı tipi hedefe göre değişir (dizge: unit -> 'a -> string, kanal: out_channel -> 'a -> unit, tampon: Buffer.t -> 'a -> unit) *)
+let a_str f x = f () x
+let a_chan f x = let oc = new_buffer_channel () in f oc x; channel_contents oc
+let a_buf f x = let b = Buffer.create 16 in f b x; Buffer.contents b
+let t_str f = f ()
+let t_chan f = let oc = new_buffer_channel () in f oc; channel_contents oc
+let t_buf f = let b = Buffer.create 16 in f b; Buffer.contents b
+let kf k oc s = output_string oc s; k oc
+let kb k b s = Buffer.add_string b s; k b
+
+(* %*d gibi yıldızlı genişlik/duyarlık: bayraklar, genişlik var mı/değeri, duyarlık var mı/değeri *)
+let star_spec flags hasw w hasp p conv =
+  let (flags, w) = if hasw && w < 0 then (flags ++ "-", 0 - w) else (flags, w) in
+  "%" ++ flags ++ (if hasw then string_of_int w else "") ++ (if hasp && p >= 0 then "." ++ string_of_int p else "") ++ conv
+let star_i flags hasw w hasp p conv a = Printf.format_int (star_spec flags hasw w hasp p conv) a
+let star_f flags hasw w hasp p conv f = Printf.format_float (star_spec flags hasw w hasp p conv) f
+let star_s flags hasw w s =
+  if hasw && w < 0 then pad true (0 - w) s else if hasw then pad (String.contains flags '-') w s else s
+
+(* %ld %Ld %lx %Lx ...: Int32/Int64 değerlerini OCaml gibi biçimler *)
+let fmt_digits flags w p neg prefix digits =
+  let left = String.contains flags '-' in
+  let zero = String.contains flags '0' && not left && p < 0 in
+  let digits =
+    if p >= 0 && String.length digits < p then String.make (p - String.length digits) '0' ++ digits else digits
+  in
+  let sign = if neg then "-" else if String.contains flags '+' then "+" else if String.contains flags ' ' then " " else "" in
+  let body = sign ++ prefix in
+  let n = String.length body + String.length digits in
+  if n >= w then body ++ digits
+  else if left then body ++ digits ++ String.make (w - n) ' '
+  else if zero then body ++ String.make (w - n) '0' ++ digits
+  else String.make (w - n) ' ' ++ body ++ digits
+let fmt_i64 flags w p conv a =
+  if conv = 'd' || conv = 'i' then begin
+    let s = Int64.to_string a in
+    let neg = String.length s > 0 && String.get s 0 = '-' in
+    fmt_digits flags w p neg "" (if neg then String.sub s 1 (String.length s - 1) else s)
+  end
+  else begin
+    let base = if conv = 'o' then 8 else if conv = 'u' then 10 else 16 in
+    let d = Int64.unsigned_digits a base in
+    let d = if conv = 'X' then String.uppercase_ascii d else d in
+    let prefix =
+      if String.contains flags '#' && not (Int64.equal a Int64.zero) then
+        (if conv = 'x' then "0x" else if conv = 'X' then "0X" else if conv = 'o' then "0" else "")
+      else ""
+    in
+    fmt_digits (String.concat "" (List.map Char.to_string (List.filter (fun c -> c <> '+' && c <> ' ') (String.to_list flags)))) w p false prefix d
+  end
+let fmt_i32 flags w p conv a =
+  if conv = 'd' || conv = 'i' then fmt_i64 flags w p conv (Int64.of_int (Int32.to_int a))
+  else fmt_i64 flags w p conv (Int64.of_int (Int32.unsigned_to_int_exn a))
+
 let sprintf (_ : string) : string = ""
 let printf (_ : string) : unit = ()
 let eprintf (_ : string) : unit = ()
+let fprintf (_ : out_channel) (_ : string) : unit = ()
+let bprintf (_ : Buffer.t) (_ : string) : unit = ()
+let ifprintf (_ : out_channel) (_ : string) : unit = ()
+let ksprintf (_ : string -> 'a) (_ : string) : 'a = Obj.magic 0
+let kprintf (_ : string -> 'a) (_ : string) : 'a = Obj.magic 0
+let kfprintf (_ : out_channel -> 'a) (_ : out_channel) (_ : string) : 'a = Obj.magic 0
+let kbprintf (_ : Buffer.t -> 'a) (_ : Buffer.t) (_ : string) : 'a = Obj.magic 0
 end
 
 module Sys = struct
