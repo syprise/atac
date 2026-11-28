@@ -9,5 +9,5 @@ trim() { awk '/^let \(\) =/{exit} {print}' "$1"; }
   cat bootstrap/vm.ata bootstrap/vm_prims.ata
   trim bootstrap/vm_main.ata
   cat bootstrap/runtime_c_str.ata bootstrap/emit_c.ata
-  cat bootstrap/atac_main.ata; } > $O
+  cat bootstrap/repl.ata bootstrap/atac_main.ata; } > $O
 echo $O

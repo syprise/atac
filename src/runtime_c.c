@@ -534,6 +534,32 @@ static Val p_fmt_float(Val *a) {
 static Val p_str_byte_length(Val *a) { return INT((int64_t)STR_LEN(a[0])); }
 static Val p_prerr_string(Val *a) { fflush(stdout); fwrite(STR_PTR(a[0]), 1, STR_LEN(a[0]), stderr); fflush(stderr); return V_UNIT; }
 static Val p_sys_time(Val *a) { (void)a; return mk_float((double)clock() / (double)CLOCKS_PER_SEC); }
+static struct termios tty_saved;
+static int tty_have = 0;
+static void tty_restore(void) { if (tty_have) tcsetattr(0, TCSANOW, &tty_saved); }
+static Val p_tty_isatty(Val *a) { (void)a; return BOOL(isatty(0)); }
+static Val p_tty_raw(Val *a) {
+  if (a[0] == V_TRUE) {
+    if (!tty_have) { if (tcgetattr(0, &tty_saved) != 0) return V_UNIT; tty_have = 1; atexit(tty_restore); }
+    struct termios t = tty_saved;
+    t.c_lflag &= ~(ICANON | ECHO | ISIG);
+    t.c_cc[VMIN] = 1; t.c_cc[VTIME] = 0;
+    tcsetattr(0, TCSANOW, &t);
+  } else tty_restore();
+  return V_UNIT;
+}
+static Val p_tty_read_byte(Val *a) {
+  (void)a; fflush(stdout);
+  unsigned char c; ssize_t n;
+  do { n = read(0, &c, 1); } while (n < 0 && errno == EINTR);
+  return INT(n == 1 ? (int64_t)c : -1);
+}
+static Val p_tty_byte_ready(Val *a) { struct pollfd p = { 0, POLLIN, 0 }; return BOOL(poll(&p, 1, (int)TO_INT(a[0])) > 0); }
+static Val p_tty_width(Val *a) {
+  (void)a; struct winsize w;
+  if (ioctl(1, TIOCGWINSZ, &w) == 0 && w.ws_col > 0) return INT((int64_t)w.ws_col);
+  return INT(80);
+}
 static Val p_sys_getenv_list(Val *a) {
   char *k = malloc(STR_LEN(a[0]) + 1);
   memcpy(k, STR_PTR(a[0]), STR_LEN(a[0])); k[STR_LEN(a[0])] = 0;

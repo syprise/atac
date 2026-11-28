@@ -18,6 +18,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <termios.h>
+#include <sys/ioctl.h>
+#include <poll.h>
 
 typedef uint64_t Val;
 typedef struct { uint64_t h; Val w[]; } Obj;
@@ -208,7 +211,7 @@ static int g_unw = G_NOUNW;
   X(failwith, "failwith", 1) X(exit, "exit", 1) \
   X(write_file, "write_file", 2) X(obj_magic, "Obj.magic", 1) X(sys_command, "Sys.command", 1) \
   X(floor, "floor", 1) X(ceil, "ceil", 1) X(sin, "sin", 1) X(cos, "cos", 1) X(tan, "tan", 1) X(atan, "atan", 1) X(atan2, "atan2", 2) X(exp, "exp", 1) X(log, "log", 1) X(pow, "**", 2) X(land, "land", 2) X(lor, "lor", 2) X(lxor, "lxor", 2) X(lsl, "lsl", 2) X(lsr, "lsr", 2) X(asr, "asr", 2) X(input_line, "input_line_raw", 1) \
-  X(arr_make, "Array.make", 2) X(arr_length, "Array.length", 1) X(arr_get, "Array.get", 2) X(arr_set, "Array.set", 3) X(hash, "Hashtbl.hash", 1) X(fmt_int, "Printf.format_int", 2) X(fmt_float, "Printf.format_float", 2) X(str_byte_length, "String.byte_length", 1) X(prerr_string, "prerr_string", 1) X(sys_time, "Sys.time", 1) X(sys_getenv_list, "Sys.getenv_list", 1)
+  X(arr_make, "Array.make", 2) X(arr_length, "Array.length", 1) X(arr_get, "Array.get", 2) X(arr_set, "Array.set", 3) X(hash, "Hashtbl.hash", 1) X(fmt_int, "Printf.format_int", 2) X(fmt_float, "Printf.format_float", 2) X(str_byte_length, "String.byte_length", 1) X(prerr_string, "prerr_string", 1) X(sys_time, "Sys.time", 1) X(sys_getenv_list, "Sys.getenv_list", 1) X(tty_isatty, "Tty.isatty", 1) X(tty_raw, "Tty.raw", 1) X(tty_read_byte, "Tty.read_byte", 1) X(tty_byte_ready, "Tty.byte_ready", 1) X(tty_width, "Tty.width", 1)
 
 enum {
 #define X(id, n, ar) PID_##id,

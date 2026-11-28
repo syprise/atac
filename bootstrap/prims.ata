@@ -85,4 +85,9 @@ let prims = [
   ; ("prerr_string", "string -> unit", 1)
   ; ("Sys.time", "unit -> float", 1)
   ; ("Sys.getenv_list", "string -> string list", 1)
+  ; ("Tty.isatty", "unit -> bool", 1)
+  ; ("Tty.raw", "bool -> unit", 1)
+  ; ("Tty.read_byte", "unit -> int", 1)
+  ; ("Tty.byte_ready", "int -> bool", 1)
+  ; ("Tty.width", "unit -> int", 1)
 ]

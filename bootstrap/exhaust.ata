@@ -395,7 +395,8 @@ let ex_prim_names =
    "String.sub"; "String.concat"; "Sys.args"; "String.to_list"; "String.of_list"; "Sys.command"; "Obj.magic";
    "Array.make"; "Array.length"; "Array.get"; "Array.set"; "Hashtbl.hash";
    "Printf.format_int"; "Printf.format_float"; "String.byte_length";
-   "Sys.time"; "Sys.getenv_list"]
+   "Sys.time"; "Sys.getenv_list";
+   "Tty.isatty"; "Tty.raw"; "Tty.read_byte"; "Tty.byte_ready"; "Tty.width"]
 
 let ex_exhaust_dump src =
   ex_init ();

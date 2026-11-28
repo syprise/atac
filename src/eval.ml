@@ -26,6 +26,7 @@ let utf8_of_code c =
   end
 
 let vbool = function VBool b -> b | _ -> rt "iç hata: bool bekleniyordu"
+let tty_saved : Unix.terminal_io option ref = ref None
 
 let fmt_float f =
   if Float.is_nan f then "nan"
@@ -408,6 +409,50 @@ let prim_defs : (string * string * int * (value array -> value)) list =
     ("Sys.time", "unit -> float", 1, fun _ -> VFloat (Sys.time ()));
     ( "Sys.getenv_list", "string -> string list", 1,
       fun a -> vec_to_list (match Sys.getenv_opt (vstr a.(0)) with Some v -> [ VStr v ] | None -> []) );
+    ("Tty.isatty", "unit -> bool", 1, fun _ -> VBool (Unix.isatty Unix.stdin));
+    ( "Tty.raw", "bool -> unit", 1,
+      fun a ->
+        (match vbool a.(0) with
+         | true ->
+           (try
+              if !tty_saved = None then tty_saved := Some (Unix.tcgetattr Unix.stdin);
+              (match !tty_saved with
+               | Some t ->
+                 Unix.tcsetattr Unix.stdin Unix.TCSANOW
+                   { t with Unix.c_icanon = false; c_echo = false; c_isig = false; c_vmin = 1; c_vtime = 0 }
+               | None -> ())
+            with Unix.Unix_error _ -> ())
+         | false -> (
+           match !tty_saved with
+           | Some t -> (try Unix.tcsetattr Unix.stdin Unix.TCSANOW t with Unix.Unix_error _ -> ())
+           | None -> ()));
+        VUnit );
+    ( "Tty.read_byte", "unit -> int", 1,
+      fun _ ->
+        flush stdout;
+        let b = Bytes.create 1 in
+        let rec go () =
+          match Unix.read Unix.stdin b 0 1 with
+          | 1 -> VInt (Char.code (Bytes.get b 0))
+          | _ -> VInt (-1)
+          | exception Unix.Unix_error (Unix.EINTR, _, _) -> go ()
+          | exception Unix.Unix_error _ -> VInt (-1)
+        in
+        go () );
+    ( "Tty.byte_ready", "int -> bool", 1,
+      fun a ->
+        match Unix.select [ Unix.stdin ] [] [] (float_of_int (vint a.(0)) /. 1000.0) with
+        | [], _, _ -> VBool false
+        | _ -> VBool true
+        | exception Unix.Unix_error _ -> VBool false );
+    ( "Tty.width", "unit -> int", 1,
+      fun _ ->
+        try
+          let ic = Unix.open_process_in "stty size 2>/dev/null" in
+          let l = try input_line ic with End_of_file -> "" in
+          ignore (Unix.close_process_in ic);
+          match String.split_on_char ' ' l with [ _; c ] -> VInt (max 20 (int_of_string c)) | _ -> VInt 80
+        with _ -> VInt 80 );
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)

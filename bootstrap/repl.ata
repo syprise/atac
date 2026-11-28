@@ -1,0 +1,522 @@
+(* Yerel `atac`ın etkileşimli REPL'i (OCaml sürümündeki bin/editor.ml + bin/main.ml `repl_tty` karşılığı).
+   Uçbirim yerleşikleri: Tty.isatty / raw / read_byte / byte_ready / width. Oturum durumu (tip ortamı, modül
+   kaydı, desugar tabloları, VM globalleri) girdiler arasında kalıcıdır. atac_main.ata'dan önce eklenir. *)
+
+(* ---------------------------------------------------------------- Kernel -> VM öğesi *)
+
+let rec at_mpat p =
+  match p with
+  | KPWild -> MPWild
+  | KPVar k -> MPVar k
+  | KPInt n -> MPInt n
+  | KPStr s -> MPStr s
+  | KPChar c -> MPChar c
+  | KPCharRange (a, b) -> MPRange (a, b)
+  | KPBool b -> MPBool b
+  | KPUnit -> MPUnit
+  | KPTuple ps -> MPTuple (List.map at_mpat ps)
+  | KPCon (c, t, a) -> MPCon (c, t, (match a with None -> None | Some q -> Some (at_mpat q)))
+  | KPOr (a, b) -> MPOr (at_mpat a, at_mpat b)
+  | KPAs (q, k) -> MPAs (at_mpat q, k)
+  | KPRecord fs -> MPRecord (List.map (fun (i, q) -> (i, at_mpat q)) fs)
+
+let at_mitem it =
+  match it with
+  | KIExpr e -> MIExpr (bg_compile_toplevel e)
+  | KILet (e, p, n, binds) -> MILet (bg_compile_toplevel e, at_mpat p, n, binds)
+  | KILetRec binds -> MILetRec (List.map (fun (x, s, e) -> (x, s, bg_compile_toplevel e)) binds)
+  | KIType n -> MIType n
+  | KIException n -> MIException n
+
+(* ---------------------------------------------------------------- yardımcılar *)
+
+let rp_esc = Char.to_string (Char.chr 27)
+let rp_csi s = rp_esc ++ "[" ++ s
+
+let rp_keywords =
+  [ "let"; "rec"; "in"; "fun"; "function"; "match"; "with"; "if"; "then"; "else"; "type"; "of"; "and";
+    "true"; "false"; "try"; "exception"; "module"; "struct"; "sig"; "open"; "val"; "include"; "as";
+    "when"; "begin"; "end"; "while"; "for"; "to"; "downto"; "do"; "done"; "assert"; "lazy";
+    "mod"; "land"; "lor"; "lxor"; "lsl"; "lsr"; "asr" ]
+
+let rp_is_ident c =
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || c = '\''
+let rp_is_digit c = c >= '0' && c <= '9'
+let rp_is_upper c = c >= 'A' && c <= 'Z'
+
+let rp_contains s sub =
+  let n = String.length sub in
+  let l = String.length s in
+  let rec go i = i + n <= l && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let rp_chars_str (a : char array) i j =
+  let b = Buffer.create 0 in
+  for k = i to j - 1 do Buffer.add_char b (Array.get a k) done;
+  Buffer.contents b
+
+(* 0 düz, 1 anahtar sözcük, 2 dizgi, 3 sayı, 4 yorum, 5 Modül/Yapıcı, 6 işleç *)
+let rp_classify (cs : char array) : int array =
+  let n = Array.length cs in
+  let cls = Array.make n 0 in
+  let i = ref 0 in
+  while !i < n do
+    let c = Array.get cs !i in
+    if c = '"' then begin
+      let j = ref (!i + 1) in
+      while !j < n && Array.get cs !j <> '"' do
+        if Array.get cs !j = '\\' && !j + 1 < n then j := !j + 1;
+        j := !j + 1
+      done;
+      let e = if !j < n - 1 then !j else n - 1 in
+      for k = !i to e do Array.set cls k 2 done;
+      i := e + 1
+    end
+    else if c = '(' && !i + 1 < n && Array.get cs (!i + 1) = '*' then begin
+      let j = ref (!i + 2) in
+      while !j + 1 < n && not (Array.get cs !j = '*' && Array.get cs (!j + 1) = ')') do j := !j + 1 done;
+      let e = if !j + 1 < n - 1 then !j + 1 else n - 1 in
+      for k = !i to e do Array.set cls k 4 done;
+      i := e + 1
+    end
+    else if rp_is_digit c then begin
+      let j = ref !i in
+      while !j < n && (rp_is_ident (Array.get cs !j) || Array.get cs !j = '.') do j := !j + 1 done;
+      for k = !i to !j - 1 do Array.set cls k 3 done;
+      i := !j
+    end
+    else if rp_is_ident c then begin
+      let j = ref !i in
+      while !j < n && rp_is_ident (Array.get cs !j) do j := !j + 1 done;
+      let w = rp_chars_str cs !i !j in
+      let k =
+        if w <> "_" && List.mem w rp_keywords then 1
+        else if rp_is_upper c then 5
+        else 0
+      in
+      for m = !i to !j - 1 do Array.set cls m k done;
+      i := !j
+    end
+    else begin
+      if String.contains "+-*/<>=|&@^:;,!" c then Array.set cls !i 6;
+      i := !i + 1
+    end
+  done;
+  cls
+
+let rp_sgr k =
+  if k = 1 then rp_csi "1;35m" else if k = 2 then rp_csi "32m" else if k = 3 then rp_csi "33m"
+  else if k = 4 then rp_csi "90m" else if k = 5 then rp_csi "36m" else if k = 6 then rp_csi "2m"
+  else rp_csi "0m"
+
+(* ---------------------------------------------------------------- tuş okuma *)
+
+type rp_key =
+  | RkChr of char | RkEnter | RkTab | RkBackspace | RkDelete | RkLeft | RkRight | RkUp | RkDown
+  | RkHome | RkEnd | RkWordLeft | RkWordRight | RkKillEol | RkKillBol | RkKillWord | RkClear
+  | RkInterrupt | RkEof | RkOther
+
+let rp_read_key () : rp_key option =
+  let b = Tty.read_byte () in
+  if b < 0 then None
+  else if b = 13 || b = 10 then Some RkEnter
+  else if b = 9 then Some RkTab
+  else if b = 127 || b = 8 then Some RkBackspace
+  else if b = 1 then Some RkHome
+  else if b = 5 then Some RkEnd
+  else if b = 2 then Some RkLeft
+  else if b = 6 then Some RkRight
+  else if b = 16 then Some RkUp
+  else if b = 14 then Some RkDown
+  else if b = 11 then Some RkKillEol
+  else if b = 21 then Some RkKillBol
+  else if b = 23 then Some RkKillWord
+  else if b = 12 then Some RkClear
+  else if b = 3 then Some RkInterrupt
+  else if b = 4 then Some RkEof
+  else if b = 27 then
+    (if not (Tty.byte_ready 50) then Some RkOther
+     else
+       let b2 = Tty.read_byte () in
+       if b2 = 91 || b2 = 79 then begin
+         let params = ref "" in
+         let fin = ref 0 in
+         while !fin = 0 do
+           let c = Tty.read_byte () in
+           if c < 0 then fin := 63
+           else if (c >= 48 && c <= 57) || c = 59 then params := !params ++ Char.to_string (Char.chr c)
+           else fin := c
+         done;
+         let p = !params in
+         let f = !fin in
+         if f = 65 then Some RkUp
+         else if f = 66 then Some RkDown
+         else if f = 67 then (if p = "1;5" || p = "1;3" then Some RkWordRight else Some RkRight)
+         else if f = 68 then (if p = "1;5" || p = "1;3" then Some RkWordLeft else Some RkLeft)
+         else if f = 72 then Some RkHome
+         else if f = 70 then Some RkEnd
+         else if f = 126 then
+           (if p = "1" || p = "7" then Some RkHome
+            else if p = "4" || p = "8" then Some RkEnd
+            else if p = "3" then Some RkDelete
+            else Some RkOther)
+         else Some RkOther
+       end
+       else if b2 = 98 then Some RkWordLeft
+       else if b2 = 102 then Some RkWordRight
+       else if b2 = 100 then Some RkKillWord
+       else Some RkOther)
+  else if b >= 32 && b < 128 then Some (RkChr (Char.chr b))
+  else if b >= 192 then begin
+    let extra = if b < 224 then 1 else if b < 240 then 2 else 3 in
+    let cp = ref (if extra = 1 then b land 31 else if extra = 2 then b land 15 else b land 7) in
+    for _ = 1 to extra do
+      let c = Tty.read_byte () in
+      if c >= 0 then cp := (!cp lsl 6) lor (c land 63)
+    done;
+    Some (RkChr (Char.chr !cp))
+  end
+  else Some RkOther
+
+(* ---------------------------------------------------------------- geçmiş *)
+
+let rp_history : string list ref = ref []
+
+let rp_hist_file () =
+  match Sys.getenv_opt "HOME" with
+  | Some h -> Some (h ++ "/.atac_history")
+  | None -> None
+
+let rp_load_history () =
+  match rp_hist_file () with
+  | None -> ()
+  | Some f ->
+    (try
+       let lines = String.split_on_char '\n' (read_file f) in
+       List.iter (fun l -> if l <> "" then rp_history := l :: !rp_history) lines
+     with Failure _ -> ())
+
+let rec rp_take n l = if n <= 0 then [] else (match l with [] -> [] | x :: r -> x :: rp_take (n - 1) r)
+
+let rp_add_history entry =
+  let e = String.concat " " (String.split_on_char '\n' (String.trim entry)) in
+  let fresh = (match !rp_history with h :: _ -> h <> e | [] -> true) in
+  if e <> "" && fresh then begin
+    rp_history := e :: !rp_history;
+    match rp_hist_file () with
+    | Some f ->
+      (try write_file f (String.concat "\n" (List.rev (rp_take 500 !rp_history)) ++ "\n")
+       with Failure _ -> ())
+    | None -> ()
+  end
+
+(* ---------------------------------------------------------------- satır düzenleyici *)
+
+type rp_read = RpLine of string | RpEof | RpInterrupt
+
+let rp_word_start (cs : char array) pos =
+  let i = ref pos in
+  while !i > 0 && (rp_is_ident (Array.get cs (!i - 1)) || Array.get cs (!i - 1) = '.') do i := !i - 1 done;
+  !i
+
+let rp_common_prefix l =
+  match l with
+  | [] -> ""
+  | x :: rest ->
+    List.fold_left
+      (fun acc s ->
+        let n = if String.length acc < String.length s then String.length acc else String.length s in
+        let i = ref 0 in
+        while !i < n && String.get acc !i = String.get s !i do i := !i + 1 done;
+        String.sub acc 0 !i)
+      x rest
+
+let rp_read_line prompt plen (complete : string -> string list) : rp_read =
+  Tty.raw true;
+  let cs = ref (Array.make 0 'a') in
+  let pos = ref 0 in
+  let off = ref 0 in
+  let width = Tty.width () in
+  let hist_i = ref (0 - 1) in
+  let saved = ref "" in
+  let n_ () = Array.length !cs in
+  let render () =
+    let n = n_ () in
+    let avail = if width - plen - 1 > 8 then width - plen - 1 else 8 in
+    if !pos < !off then off := !pos;
+    if !pos > !off + avail then off := !pos - avail;
+    let last = if n < !off + avail then n else !off + avail in
+    let cls = rp_classify !cs in
+    let b = Buffer.create 0 in
+    Buffer.add_string b "\r";
+    Buffer.add_string b prompt;
+    let cur = ref (0 - 1) in
+    for k = !off to last - 1 do
+      if Array.get cls k <> !cur then begin
+        Buffer.add_string b (rp_sgr (Array.get cls k));
+        cur := Array.get cls k
+      end;
+      Buffer.add_char b (Array.get !cs k)
+    done;
+    Buffer.add_string b (rp_csi "0m");
+    Buffer.add_string b (rp_csi "K");
+    Buffer.add_string b "\r";
+    let col = plen + (!pos - !off) in
+    if col > 0 then Buffer.add_string b (rp_csi (string_of_int col ++ "C"));
+    print_string (Buffer.contents b)
+  in
+  let set_text s =
+    cs := Array.of_list (String.to_list s);
+    pos := n_ ()
+  in
+  let insert c =
+    let n = n_ () in
+    cs := Array.concat [Array.sub !cs 0 !pos; Array.make 1 c; Array.sub !cs !pos (n - !pos)];
+    pos := !pos + 1
+  in
+  let delete_range i j =
+    let n = n_ () in
+    cs := Array.append (Array.sub !cs 0 i) (Array.sub !cs j (n - j));
+    pos := i
+  in
+  let insert_str s = List.iter insert (String.to_list s) in
+  let result = ref RpEof in
+  let fin = ref false in
+  render ();
+  while not !fin do
+    (match rp_read_key () with
+     | None -> fin := true
+     | Some k ->
+       (match k with
+        | RkEnter ->
+          print_string "\r\n";
+          result := RpLine (rp_chars_str !cs 0 (n_ ()));
+          fin := true
+        | RkEof ->
+          if n_ () = 0 then begin print_string "\r\n"; result := RpEof; fin := true end
+          else if !pos < n_ () then delete_range !pos (!pos + 1)
+        | RkInterrupt ->
+          print_string "^C\r\n";
+          result := RpInterrupt;
+          fin := true
+        | RkChr c -> insert c
+        | RkBackspace -> if !pos > 0 then delete_range (!pos - 1) !pos
+        | RkDelete -> if !pos < n_ () then delete_range !pos (!pos + 1)
+        | RkLeft -> if !pos > 0 then pos := !pos - 1
+        | RkRight -> if !pos < n_ () then pos := !pos + 1
+        | RkHome -> pos := 0
+        | RkEnd -> pos := n_ ()
+        | RkWordLeft ->
+          while !pos > 0 && not (rp_is_ident (Array.get !cs (!pos - 1))) do pos := !pos - 1 done;
+          while !pos > 0 && rp_is_ident (Array.get !cs (!pos - 1)) do pos := !pos - 1 done
+        | RkWordRight ->
+          let n = n_ () in
+          while !pos < n && not (rp_is_ident (Array.get !cs !pos)) do pos := !pos + 1 done;
+          while !pos < n && rp_is_ident (Array.get !cs !pos) do pos := !pos + 1 done
+        | RkKillEol -> delete_range !pos (n_ ())
+        | RkKillBol -> delete_range 0 !pos
+        | RkKillWord ->
+          let j = ref !pos in
+          while !j > 0 && not (rp_is_ident (Array.get !cs (!j - 1))) do j := !j - 1 done;
+          while !j > 0 && rp_is_ident (Array.get !cs (!j - 1)) do j := !j - 1 done;
+          delete_range !j !pos
+        | RkClear -> print_string (rp_csi "2J" ++ rp_csi "H")
+        | RkUp ->
+          let h = Array.of_list !rp_history in
+          if !hist_i + 1 < Array.length h then begin
+            if !hist_i < 0 then saved := rp_chars_str !cs 0 (n_ ());
+            hist_i := !hist_i + 1;
+            set_text (Array.get h !hist_i)
+          end
+        | RkDown ->
+          if !hist_i >= 0 then begin
+            let h = Array.of_list !rp_history in
+            hist_i := !hist_i - 1;
+            set_text (if !hist_i < 0 then !saved else Array.get h !hist_i)
+          end
+        | RkTab ->
+          let ws = rp_word_start !cs !pos in
+          let word = rp_chars_str !cs ws !pos in
+          if word <> "" then begin
+            match complete word with
+            | [] -> ()
+            | [one] -> delete_range ws !pos; insert_str one
+            | many ->
+              let cp = rp_common_prefix many in
+              if String.length cp > String.length word then begin
+                delete_range ws !pos;
+                insert_str cp
+              end
+              else begin
+                print_string "\r\n";
+                let w = List.fold_left (fun m s -> if String.length s > m then String.length s else m) 0 many + 2 in
+                let per = if width / w > 1 then width / w else 1 in
+                List.iteri
+                  (fun i s ->
+                    print_string (s ++ String.make (w - String.length s) ' ');
+                    if (i + 1) mod per = 0 then print_string "\r\n")
+                  many;
+                print_string "\r\n"
+              end
+          end
+        | RkOther -> ());
+       if not !fin then render ())
+  done;
+  Tty.raw false;
+  !result
+
+(* ---------------------------------------------------------------- oturum *)
+
+exception Rp_abort
+
+let rp_report kind m l c src_lines =
+  vm_report_error ("ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ kind ++ " " ++ m) src_lines
+
+let rp_has_pct s = List.exists (fun ch -> ch = '%') (String.to_list s)
+
+let rp_runtime_error m =
+  print_string ("Çalışma zamanı hatası: " ++ m ++ "\n");
+  raise Rp_abort
+
+(* Girdiyi çalıştırır ve OCaml REPL'indeki gibi `val x : t = v` / `- : t = v` yazar. *)
+let rp_exec st src =
+  let src_lines = vm_split_lines (String.to_list src) [] [] in
+  let rep kind m l c = rp_report kind m l c src_lines in
+  let value_of binds x =
+    (match List.assoc_opt x binds with
+     | Some g -> Some (!(vm_gcell g))
+     | None -> None)
+  in
+  let run_item item =
+    let ty = (try check_item st item with Type_error (m, l, c) -> rep "Tip hatası" m l c; raise Rp_abort) in
+    List.iter (fun (l, c, m) -> rep "Uyarı" m l c) (ex_exhaust_item item);
+    let k = (try ds_desugar_item item with Compile_error (m, (l, c)) -> rep "Derleme hatası" m l c; raise Rp_abort) in
+    let it = at_mitem k in
+    let binds =
+      (match it with
+       | MILet (_, _, _, bs) -> bs
+       | MILetRec bs -> List.map (fun (x, g, _) -> (x, g)) bs
+       | _ -> [])
+    in
+    let v =
+      (try
+         (match it with
+          | MIExpr c -> Some (vm_run_code c)
+          | _ -> vm_run_item it; None)
+       with
+       | VmRuntime m -> rp_runtime_error m
+       | VmRaise v -> rp_runtime_error ("yakalanmamış istisna " ++ vm_show_value v)
+       | VmStackOverflow -> rp_runtime_error "Stack_overflow: özyineleme çok derin")
+    in
+    (match ty with
+     | Values schemes ->
+       List.iter
+         (fun (x, s) ->
+           if not (rp_has_pct x) then
+             (match value_of binds x with
+              | Some v -> print_string ("val " ++ x ++ " : " ++ show_scheme s ++ " = " ++ vm_show_value v ++ "\n")
+              | None -> ()))
+         schemes
+     | ExprT t ->
+       (match v with
+        | Some v -> print_string ("- : " ++ show_type (new_namer ()) t ++ " = " ++ vm_show_value v ++ "\n")
+        | None -> ())
+     | TypeDecl n -> if not (rp_has_pct n) then print_string ("type " ++ n ++ "\n")
+     | ExnDecl n -> print_string ("exception " ++ n ++ "\n")
+     | NoPrint -> ())
+  in
+  (try
+     let items = elab_program (parse_program src) in
+     List.iter run_item items
+   with
+   | Lex_error (m, l, c) -> rep "Sözdizimi hatası" m l c
+   | Parse_error (m, l, c) -> rep "Sözdizimi hatası" m l c
+   | Compile_error (m, (l, c)) -> rep "Modül hatası" m l c
+   | Rp_abort -> ())
+
+(* Girdi bitmemiş mi? Ayrıştırıcı dosya sonunda takılıyorsa eksiktir. *)
+let rp_incomplete src =
+  try ignore (parse_program src); false with
+  | Parse_error (m, _, _) -> rp_contains m "dosya sonu" || rp_contains m "kapatılmamış"
+  | Lex_error (m, _, _) -> rp_contains m "kapatılmamış"
+  | _ -> false
+
+let rp_starts_with_arm src =
+  List.exists
+    (fun l -> let t = String.trim l in String.length t > 0 && String.get t 0 = '|')
+    (String.split_on_char '\n' src)
+
+let rp_completions st word =
+  let names = Hashtbl.create 256 in
+  let add n = if not (rp_has_pct n) then Hashtbl.replace names n () in
+  List.iter (fun (n, _) -> add n) st.env.tev_l;
+  List.iter (fun (k, _) -> add k) (!registry);
+  List.iter add rp_keywords;
+  let qualified = String.contains word '.' in
+  let wl = String.length word in
+  let all = Hashtbl.fold (fun n () acc -> n :: acc) names [] in
+  List.sort compare
+    (List.filter
+       (fun n ->
+         String.length n >= wl && String.sub n 0 wl = word && (qualified || not (String.contains n '.')))
+       all)
+
+let rp_ends_semis src =
+  let s = String.trim src in
+  String.length s >= 2 && String.sub s (String.length s - 2) 2 = ";;"
+
+let rp_help () =
+  print_string
+    "  #help          bu yardım\n  #quit          çık\n  #use \"dosya\"  dosyayı yükle ve çalıştır\n  #clear         ekranı temizle\n  ;;             girdiyi hemen çalıştır (çok satırlı girdi bitmiş görünüyorsa kendiliğinden çalışır)\n  boş satır      çok kollu `match` gibi girdileri bitirir\n"
+
+let repl_main () =
+  List.iter (fun (n, ar) -> ds_add_prim n ar) ds_prim_table;
+  vm_hs.g_args <- [];
+  vm_init_prims vm_prim_table 0;
+  let (st, items) = types_init_items (prelude_src) in
+  List.iter (fun it -> vm_exec_item (at_mitem (ds_desugar_item it))) items;
+  ex_init ();
+  register_prim_modules ex_prim_names;
+  List.iter (fun it -> ignore (ex_exhaust_item it)) items;
+  rp_load_history ();
+  print_string "Atac 0.1 (yerel) — Tab: tamamla, ↑/↓: geçmiş, #help: yardım, Ctrl-D: çık\n";
+  let prompt1 = rp_csi "1;32m" ++ "atac" ++ rp_csi "0m" ++ "> " in
+  let prompt2 = rp_csi "2m" ++ "  ..." ++ rp_csi "0m" ++ " " in
+  let buf = ref "" in
+  let fin = ref false in
+  while not !fin do
+    let prompt = if !buf = "" then prompt1 else prompt2 in
+    (match rp_read_line prompt 6 (rp_completions st) with
+     | RpEof -> fin := true
+     | RpInterrupt -> buf := ""
+     | RpLine line ->
+       let t = String.trim line in
+       if !buf = "" && String.length t > 0 && String.get t 0 = '#' then begin
+         rp_add_history line;
+         (match String.split_on_char ' ' t with
+          | "#quit" :: _ -> fin := true
+          | "#q" :: _ -> fin := true
+          | "#help" :: _ -> rp_help ()
+          | "#clear" :: _ -> print_string (rp_csi "2J" ++ rp_csi "H")
+          | "#use" :: rest ->
+            let path = String.trim (String.concat " " rest) in
+            let path =
+              if String.length path >= 2 && String.get path 0 = '"'
+              then String.sub path 1 (String.length path - 2) else path
+            in
+            (match (try Some (read_file path) with Failure m -> print_string (m ++ "\n"); None) with
+             | Some src -> rp_exec st src
+             | None -> ())
+          | _ -> print_string "bilinmeyen komut (#help)\n")
+       end
+       else begin
+         let src = if !buf = "" then line else !buf ++ "\n" ++ line in
+         if String.trim src = "" then buf := ""
+         else if t = "" || rp_ends_semis src || not (rp_incomplete src || rp_starts_with_arm src) then begin
+           rp_add_history src;
+           buf := "";
+           rp_exec st src
+         end
+         else buf := src
+       end)
+  done

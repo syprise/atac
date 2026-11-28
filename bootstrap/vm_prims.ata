@@ -117,7 +117,12 @@ let vm_prim_table = [
   vm_mk1 "String.byte_length" (fun a -> VInt (String.byte_length (vm_str a)));
   vm_mk1 "prerr_string" (fun a -> prerr_string (vm_str a); VUnit);
   vm_mk1 "Sys.time" (fun _ -> VFloat (Sys.time ()));
-  vm_mk1 "Sys.getenv_list" (fun a -> vm_list_of_host (vm_map (fun s -> VStr s) (Sys.getenv_list (vm_str a))))
+  vm_mk1 "Sys.getenv_list" (fun a -> vm_list_of_host (vm_map (fun s -> VStr s) (Sys.getenv_list (vm_str a))));
+  vm_mk1 "Tty.isatty" (fun _ -> VBool (Tty.isatty ()));
+  vm_mk1 "Tty.raw" (fun a -> Tty.raw (vm_bool a); VUnit);
+  vm_mk1 "Tty.read_byte" (fun _ -> VInt (Tty.read_byte ()));
+  vm_mk1 "Tty.byte_ready" (fun a -> VBool (Tty.byte_ready (vm_int a)));
+  vm_mk1 "Tty.width" (fun _ -> VInt (Tty.width ()))
 ]
 
 let rec vm_prim_find name l =
