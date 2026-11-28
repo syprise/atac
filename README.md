@@ -204,7 +204,7 @@ Uçbirimde `atac` (dosyasız) utop benzeri bir REPL açar (`bin/editor.ml`, yaln
 `;;` gerekmez: ayrıştırıcı dosya sonunda takılıyorsa girdi eksik sayılır ve `...` istemiyle sürer; `|` ile başlayan kollar (çok satırlı `match`) boş satırla bitirilir.
 Komutlar: `#help`, `#quit`, `#use "dosya"`, `#clear`. Girdi boru/dosyadan geliyorsa eski davranış (`;;` ile biten girdiler, çıktıda renk yok) sürer.
 Yerel `atac` (OCaml'sız) da argümansız ve uçbirimde çalıştırılınca aynı REPL'i açar (`bootstrap/repl.ata`; `Tty.isatty/raw/read_byte/byte_ready/width` yerleşikleri), aynı tuşlar, geçmiş, tamamlama ve `val x : t = v` çıktısıyla.
-Çalışan bir programı Ctrl-C ile kesersen "Kesildi." yazar ve REPL'de kalırsınız (OCaml sürümündeki gibi; yerel sürümde kesme, programın güvenli noktasında `Failure` olarak fırlatılır, bu yüzden `try … with _` onu yakalayabilir); girdiyi yazarken Ctrl-C yalnızca girdiyi iptal eder.
+Çalışan bir programı Ctrl-C ile kesersen "Kesildi." yazar ve REPL'de kalırsınız (OCaml'daki `Sys.Break` gibi: kullanıcı `try … with _` onu yakalayamaz; yerel sürümde derlenmiş kodun güvenli noktasında `VmBreak` olarak yayılır); girdiyi yazarken Ctrl-C yalnızca girdiyi iptal eder.
 
 ## Bootstrap (derleyiciyi Atac ile yazma)
 `bootstrap/` altında derleyicinin ön yüzü Atac ile yazılıyor; her adım OCaml sürümüyle **birebir aynı çıktıyı** vermek zorunda:

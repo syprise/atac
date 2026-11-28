@@ -104,6 +104,9 @@ type vmglobals = {
 let vm_hs = { hs = []; g_tags = []; g_ntag = 0; g_args = [] }
 
 exception VmRuntime of string
+(* REPL'de Ctrl-C (OCaml'daki Sys.Break gibi): kullanıcı `try`ları yakalayamaz, VM'den REPL'e kadar yayılır *)
+exception VmBreak
+let vm_break_tag = Char.to_string (Char.chr 1) ++ "break"
 exception VmRaise of vv
 exception VmStackOverflow
 
@@ -688,7 +691,7 @@ let rec vm_exec pc stk d env fr =
   match (try VxDone (vm_loop pc stk d env fr) with
          | VmRaise x -> VxExn (VUnit, x)
          | VmRuntime m -> VxRt m
-         | Failure s -> VxRt ("Failure: " ++ s)
+         | Failure s -> if s = vm_break_tag then raise VmBreak else VxRt ("Failure: " ++ s)
          | Invalid_argument s -> VxRt ("Invalid_argument: " ++ s)
          | Match_failure s -> VxRt ("Match_failure: " ++ s)
          | Division_by_zero -> VxRt "Division_by_zero") with
