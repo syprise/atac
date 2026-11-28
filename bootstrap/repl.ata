@@ -374,6 +374,8 @@ let rp_report kind m l c src_lines =
 
 let rp_has_pct s = List.exists (fun ch -> ch = '%') (String.to_list s)
 
+let rp_break_tag = Char.to_string (Char.chr 1) ++ "break"
+
 let rp_runtime_error m =
   print_string ("Çalışma zamanı hatası: " ++ m ++ "\n");
   raise Rp_abort
@@ -404,8 +406,13 @@ let rp_exec st src =
           | MIExpr c -> Some (vm_run_code c)
           | _ -> vm_run_item it; None)
        with
-       | VmRuntime m -> rp_runtime_error m
-       | VmRaise v -> rp_runtime_error ("yakalanmamış istisna " ++ vm_show_value v)
+       | VmRuntime m ->
+         if rp_contains m rp_break_tag then begin prerr_endline "Kesildi."; raise Rp_abort end
+         else rp_runtime_error m
+       | VmRaise v ->
+         let sh = vm_show_value v in
+         if rp_contains sh rp_break_tag then begin prerr_endline "Kesildi."; raise Rp_abort end
+         else rp_runtime_error ("yakalanmamış istisna " ++ sh)
        | VmStackOverflow -> rp_runtime_error "Stack_overflow: özyineleme çok derin")
     in
     (match ty with
@@ -432,6 +439,7 @@ let rp_exec st src =
    | Lex_error (m, l, c) -> rep "Sözdizimi hatası" m l c
    | Parse_error (m, l, c) -> rep "Sözdizimi hatası" m l c
    | Compile_error (m, (l, c)) -> rep "Modül hatası" m l c
+   | Failure m -> if m = rp_break_tag then prerr_endline "Kesildi." else raise (Failure m)
    | Rp_abort -> ())
 
 (* Girdi bitmemiş mi? Ayrıştırıcı dosya sonunda takılıyorsa eksiktir. *)

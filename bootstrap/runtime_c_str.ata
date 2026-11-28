@@ -23,6 +23,7 @@ let ec_rt_a = String.concat "" [
   "#include <termios.h>\n";
   "#include <sys/ioctl.h>\n";
   "#include <poll.h>\n";
+  "#include <signal.h>\n";
   "\n";
   "typedef uint64_t Val;\n";
   "typedef struct { uint64_t h; Val w[]; } Obj;\n";
@@ -92,6 +93,7 @@ let ec_rt_a = String.concat "" [
   "#endif\n";
   "static size_t alloc_since, gc_threshold = ATAC_GC_MIN;\n";
   "static volatile int gc_flag;\n";
+  "static volatile int g_intr; /* REPL: Ctrl-C geldi (gc_flag ile birlikte kurulur; güvenli noktada Failure \"\\001break\" fırlatılır) */\n";
   "static void heap_more(size_t nw);\n";
   "\n";
   "static inline Obj *alloc_words(size_t nw) {\n";
@@ -1010,10 +1012,14 @@ let ec_rt_b = String.concat "" [
   "static struct termios tty_saved;\n";
   "static int tty_have = 0;\n";
   "static void tty_restore(void) { if (tty_have) tcsetattr(0, TCSANOW, &tty_saved); }\n";
+  "static void tty_on_int(int sg) { (void)sg; g_intr = 1; gc_flag = 1; }\n";
   "static Val p_tty_isatty(Val *a) { (void)a; return BOOL(isatty(0)); }\n";
   "static Val p_tty_raw(Val *a) {\n";
+  "  g_intr = 0;\n";
   "  if (a[0] == V_TRUE) {\n";
-  "    if (!tty_have) { if (tcgetattr(0, &tty_saved) != 0) return V_UNIT; tty_have = 1; atexit(tty_restore); }\n";
+  "    if (!tty_have) { if (tcgetattr(0, &tty_saved) != 0) return V_UNIT; tty_have = 1; atexit(tty_restore);\n";
+  "      struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = tty_on_int; sigemptyset(&sa.sa_mask);\n";
+  "      sigaction(SIGINT, &sa, NULL); }\n";
   "    struct termios t = tty_saved;\n";
   "    t.c_lflag &= ~(ICANON | ECHO | ISIG);\n";
   "    t.c_cc[VMIN] = 1; t.c_cc[VTIME] = 0;\n";

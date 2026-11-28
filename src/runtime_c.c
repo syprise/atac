@@ -537,10 +537,14 @@ static Val p_sys_time(Val *a) { (void)a; return mk_float((double)clock() / (doub
 static struct termios tty_saved;
 static int tty_have = 0;
 static void tty_restore(void) { if (tty_have) tcsetattr(0, TCSANOW, &tty_saved); }
+static void tty_on_int(int sg) { (void)sg; g_intr = 1; gc_flag = 1; }
 static Val p_tty_isatty(Val *a) { (void)a; return BOOL(isatty(0)); }
 static Val p_tty_raw(Val *a) {
+  g_intr = 0;
   if (a[0] == V_TRUE) {
-    if (!tty_have) { if (tcgetattr(0, &tty_saved) != 0) return V_UNIT; tty_have = 1; atexit(tty_restore); }
+    if (!tty_have) { if (tcgetattr(0, &tty_saved) != 0) return V_UNIT; tty_have = 1; atexit(tty_restore);
+      struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = tty_on_int; sigemptyset(&sa.sa_mask);
+      sigaction(SIGINT, &sa, NULL); }
     struct termios t = tty_saved;
     t.c_lflag &= ~(ICANON | ECHO | ISIG);
     t.c_cc[VMIN] = 1; t.c_cc[VTIME] = 0;

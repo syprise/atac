@@ -263,7 +263,7 @@ let emit_code (ci : cinfo) =
   pr "  if (UNLIKELY(fp + %d > STK_END)) goto L_stackovf;\n" (c.maxstack + 16);
   if not leaf then begin
     pr "P:;\n";
-    pr "  if (UNLIKELY(gc_flag)) { g_fp = fp; g_fsp = fsp; g_self = self; gc_collect(fp + %d, fsp); self = g_self; }\n" ci.d0;
+    pr "  if (UNLIKELY(gc_flag)) { g_fp = fp; g_fsp = fsp; g_self = self; gc_collect(fp + %d, fsp); self = g_self; if (UNLIKELY(g_intr)) { g_intr = 0; rt_fail(\"Failure: \\001break\"); goto L_raise; } }\n" ci.d0;
     pr "B:;\n"
   end;
   depth.(0) <- ci.d0;

@@ -761,7 +761,7 @@ let ec_emit_code ci =
     (if not leaf then
        (ec_pr "P:;\n";
         ec_pr (ec_cat ["  if (UNLIKELY(gc_flag)) { g_fp = fp; g_fsp = fsp; g_self = self; gc_collect(fp + "; ec_i ci.ei_d0;
-                       ", fsp); self = g_self; }\n"]);
+                       ", fsp); self = g_self; if (UNLIKELY(g_intr)) { g_intr = 0; rt_fail(\"Failure: \\001break\"); goto L_raise; } }\n"]);
         ec_pr "B:;\n")
      else ());
    (let rec loop pc ins cur =

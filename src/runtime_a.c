@@ -21,6 +21,7 @@
 #include <termios.h>
 #include <sys/ioctl.h>
 #include <poll.h>
+#include <signal.h>
 
 typedef uint64_t Val;
 typedef struct { uint64_t h; Val w[]; } Obj;
@@ -90,6 +91,7 @@ static size_t nchunks, capchunks;
 #endif
 static size_t alloc_since, gc_threshold = ATAC_GC_MIN;
 static volatile int gc_flag;
+static volatile int g_intr; /* REPL: Ctrl-C geldi (gc_flag ile birlikte kurulur; güvenli noktada Failure "\001break" fırlatılır) */
 static void heap_more(size_t nw);
 
 static inline Obj *alloc_words(size_t nw) {
