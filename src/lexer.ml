@@ -96,6 +96,40 @@ let lex (src : string) : (token * pos) array =
     | None -> false
   in
   let err msg p = raise (Syntax_error (msg, p)) in
+  (* `5l` (int32) ve `5L` (int64) sabitleri: sözcük aşamasında `(Int32.of_int 5)` / `(Int64.of_int 5)` ya da (63 bite sığmıyorsa)
+     `(Int64.of_string "…")` dizisine açılır; öncesindeki tekli `-` sabite katılır. *)
+  let ends_operand t =
+    match t with
+    | INT _ | FLOAT _ | STR _ | CHAR _ | IDENT _ | UIDENT _ | TRUE | FALSE | RPAREN | RBRACKET | RBRACE -> true
+    | _ -> false
+  in
+  let int_suffix () =
+    match peek 0 with
+    | Some (('l' | 'L') as c) when (match peek 1 with Some d -> not (is_ident_char d) | None -> true) ->
+      ignore (bump ()); Some c
+    | _ -> None
+  in
+  let emit_lit c text radix value pos =
+    let neg, pos =
+      match !out with
+      | (OP "-", mp) :: rest when (match rest with (t, _) :: _ -> not (ends_operand t) | [] -> true) ->
+        out := rest; (true, mp)
+      | _ -> (false, pos)
+    in
+    if c = 'l' then begin
+      match value with
+      | Some v when (if radix = 10 then v <= 2147483647 + (if neg then 1 else 0) else v <= 4294967295) ->
+        push LPAREN pos; push (IDENT "Int32.of_int") pos; push (INT (if neg then 0 - v else v)) pos; push RPAREN pos
+      | _ -> err "int32 sabiti aralığı aşıyor" pos
+    end
+    else begin
+      push LPAREN pos;
+      (match value with
+       | Some v -> push (IDENT "Int64.of_int") pos; push (INT (if neg then 0 - v else v)) pos
+       | None -> push (IDENT "Int64.of_string") pos; push (STR ((if neg then "-" else "") ^ text)) pos);
+      push RPAREN pos
+    end
+  in
   let while_peek pred f =
     let go = ref true in
     while !go do
@@ -141,7 +175,8 @@ let lex (src : string) : (token * pos) array =
           match peek 1 with
           | Some ('x' | 'X') -> 16 | Some ('b' | 'B') -> 2 | _ -> 8
         in
-        ignore (bump ()); ignore (bump ());
+        let tb = Buffer.create 16 in
+        Buffer.add_char tb (bump ()); Buffer.add_char tb (bump ());
         let v = ref 0 and big = ref false in
         let go = ref true in
         while !go do
@@ -151,10 +186,12 @@ let lex (src : string) : (token * pos) array =
             let dv = digit_val radix d in
             if !v > (max_int - dv) / radix then big := true
             else v := !v * radix + dv;
-            ignore (bump ())
+            Buffer.add_char tb (bump ())
           | _ -> go := false
         done;
-        if !big then err "tamsayı çok büyük" pos else push (INT !v) pos
+        (match int_suffix () with
+         | Some c -> emit_lit c (Buffer.contents tb) radix (if !big then None else Some !v) pos
+         | None -> if !big then err "tamsayı çok büyük" pos else push (INT !v) pos)
       end
       else if is_digit c then begin
         let b = Buffer.create 16 in
@@ -194,9 +231,13 @@ let lex (src : string) : (token * pos) array =
         if has_frac || has_exp then
           push (FLOAT (float_of_string (Buffer.contents b))) pos
         else begin
-          match int_of_string_opt (Buffer.contents b) with
-          | Some v -> push (INT v) pos
-          | None -> err ("tamsayı çok büyük: " ^ Buffer.contents b) pos
+          let value = int_of_string_opt (Buffer.contents b) in
+          match int_suffix () with
+          | Some c -> emit_lit c (Buffer.contents b) 10 value pos
+          | None ->
+            (match value with
+             | Some v -> push (INT v) pos
+             | None -> err ("tamsayı çok büyük: " ^ Buffer.contents b) pos)
         end
       end
       else if is_lower c then begin

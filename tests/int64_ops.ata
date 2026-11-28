@@ -1,0 +1,25 @@
+(* Int64 işlemleri: beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+let vals = ["0"; "1"; "-1"; "2"; "-2"; "7"; "-7"; "10"; "1000000007"; "-1000000007"; "2147483647"; "2147483648"; "-2147483648"; "-2147483649"; "4294967295"; "4294967296"; "-4294967296"; "4294967297"; "123456789012345"; "-123456789012345"; "4611686018427387903"; "4611686018427387904"; "-4611686018427387904"; "-4611686018427387905"; "9223372036854775807"; "-9223372036854775808"; "9223372036854775806"; "6148914691236517205"; "-6148914691236517205"; "3037000500"; "0x7FFFFFFF"; "0xFFFFFFFF"; "0xFFFFFFFFFFFFFFFF"; "0x8000000000000000"; "0b1011"; "0o777"]
+
+let () =
+  let l = List.map Int64.of_string vals in
+  List.iter (fun a -> print_endline (Int64.to_string a)) l;
+  List.iter (fun a ->
+    List.iter (fun b ->
+      let s x = Int64.to_string x in
+      print_endline (s a ++ " " ++ s b ++ " " ++ s (Int64.add a b) ++ " " ++ s (Int64.sub a b) ++ " " ++ s (Int64.mul a b)
+        ++ " " ++ s (Int64.logand a b) ++ " " ++ s (Int64.logor a b) ++ " " ++ s (Int64.logxor a b)
+        ++ " " ++ string_of_int (Int64.compare a b) ++ " " ++ string_of_bool (Int64.equal a b)
+        ++ " " ++ s (Int64.min a b) ++ " " ++ s (Int64.max a b)
+        ++ " " ++ (if Int64.equal b Int64.zero then "divzero" else s (Int64.div a b) ++ " " ++ s (Int64.rem a b))
+        ++ " " ++ (if Int64.equal b Int64.zero then "udivzero" else s (Int64.unsigned_div a b) ++ " " ++ s (Int64.unsigned_rem a b))
+        ++ " " ++ string_of_int (Int64.unsigned_compare a b)))
+      l) l;
+  List.iter (fun a ->
+    let s x = Int64.to_string x in
+    print_endline (s a ++ " neg=" ++ s (Int64.neg a) ++ " abs=" ++ s (Int64.abs a) ++ " succ=" ++ s (Int64.succ a) ++ " pred=" ++ s (Int64.pred a) ++ " not=" ++ s (Int64.lognot a));
+    List.iter (fun n ->
+      print_endline ("  " ++ string_of_int n ++ " " ++ s (Int64.shift_left a n) ++ " " ++ s (Int64.shift_right a n) ++ " " ++ s (Int64.shift_right_logical a n)))
+      [0; 1; 5; 31; 32; 33; 47; 62; 63];
+    print_endline ("  i32=" ++ Int32.to_string (Int64.to_int32 a)))
+    l

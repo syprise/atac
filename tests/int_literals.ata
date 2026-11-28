@@ -1,0 +1,17 @@
+(* int32/int64 sabitleri: 5l 5L, -5L, 0x…L, 63 bite sığmayan değerler *)
+let () =
+  let a = 5L and b = -7L and c = 123456789012345678L and d = 9223372036854775807L and e = -9223372036854775808L in
+  print_endline (Int64.to_string (Int64.add a b));
+  print_endline (Int64.to_string c);
+  print_endline (Int64.to_string d ++ " " ++ Int64.to_string e);
+  print_endline (Int64.to_string 0xFFFFFFFFFFFFFFFFL);
+  print_endline (Int64.to_string 0x7FFFFFFFFFFFFFFFL ++ " " ++ Int64.to_string 0b1011L ++ " " ++ Int64.to_string 0o777L);
+  print_endline (Int64.to_string 1_000_000_000_000L);
+  let x = 2147483647l and y = -2147483648l and z = 0xFFFFFFFFl in
+  print_endline (Int32.to_string (Int32.add x 1l) ++ " " ++ Int32.to_string y ++ " " ++ Int32.to_string z);
+  print_int (5 - 3); print_newline ();
+  print_int (let n = 9 in n - 4); print_newline ();
+  print_endline (Int64.to_string (Int64.sub 10L 3L));
+  print_endline (Int64.to_string (Int64.mul 4611686018427387904L 2L));
+  print_endline (Int64.to_string (Int64.div (-9223372036854775808L) (-1L)));
+  print_endline (string_of_bool (Int64.equal (-1L) 0xFFFFFFFFFFFFFFFFL) ++ string_of_bool (3L < 4L) ++ string_of_bool (Int64.compare 3L 4L < 0))

@@ -1189,6 +1189,236 @@ let to_seqi b =
 let of_seq sq = { data = Array.of_list (List.map byte_of_char (List.of_seq sq)) }
 end
 
+module Int32 = struct
+(* 32 bit işaretli tamsayı: değeri her işlemden sonra [-2^31, 2^31) aralığına sarılan kayıt *)
+type t = { v : int }
+let wrap x =
+  let y = x land 4294967295 in
+  if y >= 2147483648 then y - 4294967296 else y
+let mk x = { v = wrap x }
+let zero = { v = 0 }
+let one = { v = 1 }
+let minus_one = { v = 0 - 1 }
+let max_int = { v = 2147483647 }
+let min_int = { v = 0 - 2147483648 }
+let of_int x = mk x
+let to_int a = a.v
+let add a b = mk (a.v + b.v)
+let sub a b = mk (a.v - b.v)
+let mul a b = mk (a.v * b.v)
+let div a b = if b.v = 0 then raise Division_by_zero else mk (a.v / b.v)
+let rem a b = if b.v = 0 then raise Division_by_zero else mk (a.v mod b.v)
+let neg a = mk (0 - a.v)
+let succ a = mk (a.v + 1)
+let pred a = mk (a.v - 1)
+let abs a = if a.v < 0 then neg a else a
+let logand a b = mk (a.v land b.v)
+let logor a b = mk (a.v lor b.v)
+let logxor a b = mk (a.v lxor b.v)
+let lognot a = mk (lnot a.v)
+let shift_left a n = mk (a.v lsl n)
+let shift_right a n = mk (a.v asr n)
+let shift_right_logical a n = mk ((a.v land 4294967295) lsr n)
+let to_float a = float_of_int a.v
+let of_float f = mk (int_of_float f)
+let equal a b = a.v = b.v
+let compare a b = Int.compare a.v b.v
+let min a b = if a.v <= b.v then a else b
+let max a b = if a.v >= b.v then a else b
+let unsigned_to_int a = Some (a.v land 4294967295)
+let unsigned_compare a b = Int.compare (a.v land 4294967295) (b.v land 4294967295)
+let unsigned_div a b =
+  if b.v = 0 then raise Division_by_zero else mk ((a.v land 4294967295) / (b.v land 4294967295))
+let unsigned_rem a b =
+  if b.v = 0 then raise Division_by_zero else mk ((a.v land 4294967295) mod (b.v land 4294967295))
+let to_string a = string_of_int a.v
+let of_string s =
+  let n = String.length s in
+  let st = if n > 0 && (String.get s 0 = '-' || String.get s 0 = '+') then 1 else 0 in
+  let radix =
+    n - st > 2 && String.get s st = '0'
+    && (let c = String.get s (st + 1) in c = 'x' || c = 'X' || c = 'o' || c = 'O' || c = 'b' || c = 'B')
+  in
+  match (try Some (int_of_string s) with Failure _ -> None) with
+  | None -> failwith "Int32.of_string"
+  | Some v ->
+    if radix then (if v < 0 - 2147483648 || v > 4294967295 then failwith "Int32.of_string" else mk v)
+    else if v < 0 - 2147483648 || v > 2147483647 then failwith "Int32.of_string"
+    else mk v
+let of_string_opt s = try Some (of_string s) with Failure _ -> None
+end
+
+module Int64 = struct
+(* 64 bit işaretli tamsayı: hi işaretli üst 32 bit, lo işaretsiz alt 32 bit (Atac int'i 63 bittir) *)
+type t = { hi : int; lo : int }
+let m32 = 4294967295
+let two32 = 4294967296
+let norm hi lo = { hi = Int32.wrap (hi + (lo asr 32)); lo = lo land m32 }
+let zero = { hi = 0; lo = 0 }
+let one = { hi = 0; lo = 1 }
+let minus_one = { hi = 0 - 1; lo = m32 }
+let max_int = { hi = 2147483647; lo = m32 }
+let min_int = { hi = 0 - 2147483648; lo = 0 }
+let of_int n = norm (n asr 32) (n land m32)
+let to_int a = (a.hi lsl 32) lor a.lo
+let of_int32 a = of_int (Int32.to_int a)
+let to_int32 a = Int32.of_int a.lo
+let add a b = norm (a.hi + b.hi) (a.lo + b.lo)
+let lognot a = { hi = lnot a.hi; lo = a.lo lxor m32 }
+let neg a = add (lognot a) one
+let sub a b = add a (neg b)
+let succ a = add a one
+let pred a = sub a one
+let abs a = if a.hi < 0 then neg a else a
+let logand a b = { hi = a.hi land b.hi; lo = a.lo land b.lo }
+let logor a b = { hi = a.hi lor b.hi; lo = a.lo lor b.lo }
+let logxor a b = { hi = a.hi lxor b.hi; lo = a.lo lxor b.lo }
+let mul a b =
+  let ua = a.hi land m32 and ub = b.hi land m32 in
+  let a0 = a.lo land 65535 and a1 = a.lo lsr 16 and a2 = ua land 65535 and a3 = ua lsr 16 in
+  let b0 = b.lo land 65535 and b1 = b.lo lsr 16 and b2 = ub land 65535 and b3 = ub lsr 16 in
+  let c0 = a0 * b0 in
+  let c1 = a0 * b1 + a1 * b0 in
+  let c2 = a0 * b2 + a1 * b1 + a2 * b0 in
+  let c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 in
+  let r0 = c0 land 65535 in
+  let t1 = c1 + (c0 lsr 16) in
+  let r1 = t1 land 65535 in
+  let t2 = c2 + (t1 lsr 16) in
+  let r2 = t2 land 65535 in
+  let t3 = c3 + (t2 lsr 16) in
+  let r3 = t3 land 65535 in
+  { hi = Int32.wrap (r2 lor (r3 lsl 16)); lo = r0 lor (r1 lsl 16) }
+let shift_left a n =
+  if n <= 0 then a
+  else if n >= 64 then zero
+  else if n >= 32 then { hi = Int32.wrap (a.lo lsl (n - 32)); lo = 0 }
+  else { hi = Int32.wrap ((a.hi lsl n) lor (a.lo lsr (32 - n))); lo = (a.lo lsl n) land m32 }
+let shift_right_logical a n =
+  if n <= 0 then a
+  else if n >= 64 then zero
+  else if n >= 32 then { hi = 0; lo = (a.hi land m32) lsr (n - 32) }
+  else { hi = Int32.wrap ((a.hi land m32) lsr n); lo = ((a.lo lsr n) lor ((a.hi land m32) lsl (32 - n))) land m32 }
+let shift_right a n =
+  if n <= 0 then a
+  else if n >= 64 then (if a.hi < 0 then minus_one else zero)
+  else if n >= 32 then { hi = (if a.hi < 0 then 0 - 1 else 0); lo = (a.hi asr (n - 32)) land m32 }
+  else { hi = a.hi asr n; lo = ((a.lo lsr n) lor ((a.hi land m32) lsl (32 - n))) land m32 }
+let equal a b = a.hi = b.hi && a.lo = b.lo
+let compare a b =
+  if a.hi < b.hi then 0 - 1 else if a.hi > b.hi then 1
+  else if a.lo < b.lo then 0 - 1 else if a.lo > b.lo then 1 else 0
+let unsigned_compare a b =
+  let ha = a.hi land m32 and hb = b.hi land m32 in
+  if ha < hb then 0 - 1 else if ha > hb then 1
+  else if a.lo < b.lo then 0 - 1 else if a.lo > b.lo then 1 else 0
+let min a b = if compare a b <= 0 then a else b
+let max a b = if compare a b >= 0 then a else b
+let is_zero a = a.hi = 0 && a.lo = 0
+let fits a = a.hi > 0 - 1073741823 && a.hi < 1073741823
+let bit a i = if i >= 32 then (a.hi lsr (i - 32)) land 1 else (a.lo lsr i) land 1
+(* işaretsiz bölme (kaydır-çıkar), (bölüm, kalan) *)
+let udivmod a b =
+  let q = ref zero and r = ref zero in
+  for i = 63 downto 0 do
+    r := logor (shift_left !r 1) { hi = 0; lo = bit a i };
+    if unsigned_compare !r b >= 0 then begin
+      r := sub !r b;
+      q := logor !q (shift_left one i)
+    end
+  done;
+  (!q, !r)
+let unsigned_div a b =
+  if is_zero b then raise Division_by_zero else fst (udivmod a b)
+let unsigned_rem a b =
+  if is_zero b then raise Division_by_zero else snd (udivmod a b)
+let unsigned_to_int a = if a.hi >= 0 && a.hi < 1073741824 then Some (to_int a) else None
+let div a b =
+  if is_zero b then raise Division_by_zero
+  else if fits a && fits b then of_int (to_int a / to_int b)
+  else begin
+    let neg_a = a.hi < 0 and neg_b = b.hi < 0 in
+    let (q, _) = udivmod (if neg_a then neg a else a) (if neg_b then neg b else b) in
+    if neg_a <> neg_b then neg q else q
+  end
+let rem a b =
+  if is_zero b then raise Division_by_zero
+  else if fits a && fits b then of_int (to_int a mod to_int b)
+  else begin
+    let neg_a = a.hi < 0 and neg_b = b.hi < 0 in
+    let (_, r) = udivmod (if neg_a then neg a else a) (if neg_b then neg b else b) in
+    if neg_a then neg r else r
+  end
+let to_string a =
+  if fits a then string_of_int (to_int a)
+  else begin
+    let negative = a.hi < 0 in
+    let m = if negative then neg a else a in
+    let hu = ref (m.hi land m32) and lo = ref m.lo in
+    let digits = ref [] in
+    while !hu <> 0 || !lo <> 0 do
+      let r = !hu mod 10 in
+      let t = r * two32 + !lo in
+      hu := !hu / 10;
+      lo := t / 10;
+      digits := Char.chr (48 + t mod 10) :: !digits
+    done;
+    (if negative then "-" else "") ++ String.of_list !digits
+  end
+let to_float a = float_of_int a.hi *. 4294967296.0 +. float_of_int a.lo
+let of_float f =
+  let t = if f < 0.0 then ceil f else floor f in
+  if abs_float t < 4611686018427387904.0 then of_int (int_of_float t)
+  else begin
+    let h = floor (t /. 4294967296.0) in
+    norm (int_of_float h) (int_of_float (t -. h *. 4294967296.0))
+  end
+let of_string s =
+  let n = String.length s in
+  let negative = n > 0 && String.get s 0 = '-' in
+  let st = if n > 0 && (String.get s 0 = '-' || String.get s 0 = '+') then 1 else 0 in
+  let base =
+    if n - st > 2 && String.get s st = '0' then
+      (match String.get s (st + 1) with
+       | 'x' | 'X' -> 16 | 'o' | 'O' -> 8 | 'b' | 'B' -> 2 | _ -> 10)
+    else 10
+  in
+  let st = if base <> 10 then st + 2 else st in
+  if st >= n then failwith "Int64.of_string"
+  else begin
+    let hu = ref 0 and lo = ref 0 in
+    let any = ref false in
+    for i = st to n - 1 do
+      let c = String.get s i in
+      if c <> '_' then begin
+        let d =
+          if c >= '0' && c <= '9' then Char.code c - 48
+          else if c >= 'a' && c <= 'f' then Char.code c - 87
+          else if c >= 'A' && c <= 'F' then Char.code c - 55
+          else 99
+        in
+        if d >= base then failwith "Int64.of_string";
+        any := true;
+        let t = !lo * base + d in
+        let h = !hu * base + (t lsr 32) in
+        if h >= two32 then failwith "Int64.of_string";
+        lo := t land m32;
+        hu := h
+      end
+    done;
+    if not !any then failwith "Int64.of_string"
+    else begin
+      let mag = { hi = Int32.wrap !hu; lo = !lo } in
+      if base = 10 then begin
+        let ok = if negative then (!hu < 2147483648 || (!hu = 2147483648 && !lo = 0)) else !hu < 2147483648 in
+        if not ok then failwith "Int64.of_string"
+      end;
+      if negative then neg mag else mag
+    end
+  end
+let of_string_opt s = try Some (of_string s) with Failure _ -> None
+end
+
 module Hashtbl = struct
 type ('a, 'b) t = { mutable size : int; mutable data : ('a * 'b) list array }
 

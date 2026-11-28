@@ -196,11 +196,57 @@ let lex_number cs line col =
     else (a2, r2, c2)
   in
   let text = text_of_rev a3 in
-  if has_frac || has_exp then (FLOAT (float_of_string text), r3, c3)
+  if has_frac || has_exp then (Some (FLOAT (float_of_string text)), text, r3, c3)
   else
     (match (try Some (int_of_string text) with Failure _ -> None) with
-     | Some v -> (INT v, r3, c3)
-     | None -> raise (Lex_error ("tamsayı çok büyük: " ++ text, line, col)))
+     | Some v -> (Some (INT v), text, r3, c3)
+     | None -> (None, text, r3, c3))
+
+(* `5l` (int32) ve `5L` (int64) sabitleri: sözcük aşamasında `(Int32.of_int 5)` / `(Int64.of_int 5)` ya da (63 bite sığmıyorsa)
+   `(Int64.of_string "…")` dizisine açılır; öncesindeki tekli `-` sabite katılır (src/lexer.ml ile aynı kural). *)
+let ends_operand t =
+  match t with
+  | INT _ | FLOAT _ | STR _ | CHAR _ | IDENT _ | UIDENT _ | TRUE | FALSE | RPAREN | RBRACKET | RBRACE -> true
+  | _ -> false
+
+let int_suffix r =
+  match r with
+  | (('l' | 'L') as sc) :: rest ->
+    (match rest with
+     | d :: _ -> if is_ident_char d then None else Some (sc, rest)
+     | [] -> Some (sc, rest))
+  | _ -> None
+
+let rec take_chars n l =
+  if n <= 0 then [] else (match l with [] -> [] | x :: r -> x :: take_chars (n - 1) r)
+
+(* acc ters sıralı jeton listesi; yeni listeyi döndürür *)
+let lit_tokens sc text radix value line col acc =
+  let (neg, line, col, acc) =
+    (match acc with
+     | (OP "-", ml, mc) :: rest ->
+       (match rest with
+        | (t, _, _) :: _ -> if ends_operand t then (false, line, col, acc) else (true, ml, mc, rest)
+        | [] -> (true, ml, mc, rest))
+     | _ -> (false, line, col, acc))
+  in
+  if sc = 'l' then
+    (match value with
+     | Some v ->
+       if (if radix = 10 then v <= 2147483647 + (if neg then 1 else 0) else v <= 4294967295)
+       then
+         (RPAREN, line, col) :: (INT (if neg then 0 - v else v), line, col) :: (IDENT "Int32.of_int", line, col)
+         :: (LPAREN, line, col) :: acc
+       else raise (Lex_error ("int32 sabiti aralığı aşıyor", line, col))
+     | None -> raise (Lex_error ("int32 sabiti aralığı aşıyor", line, col)))
+  else
+    (match value with
+     | Some v ->
+       (RPAREN, line, col) :: (INT (if neg then 0 - v else v), line, col) :: (IDENT "Int64.of_int", line, col)
+       :: (LPAREN, line, col) :: acc
+     | None ->
+       (RPAREN, line, col) :: (STR ((if neg then "-" else "") ++ text), line, col) :: (IDENT "Int64.of_string", line, col)
+       :: (LPAREN, line, col) :: acc)
 
 let rec lex_loop cs line col acc =
   match cs with
@@ -212,11 +258,24 @@ let rec lex_loop cs line col acc =
     lex_loop r2 l2 c2 acc
   | '0' :: x :: d :: r when radix_of x > 0 && digit_val (radix_of x) d >= 0 ->
     let (v, big, r2, c2) = radix_digits (radix_of x) (d :: r) (col + 2) 0 false in
-    if big then raise (Lex_error ("tamsayı çok büyük", line, col))
-    else lex_loop r2 line c2 ((INT v, line, col) :: acc)
+    (match int_suffix r2 with
+     | Some (sc, r3) ->
+       let text = String.of_list (List.filter (fun ch -> ch <> '_') (take_chars (c2 - col) cs)) in
+       lex_loop r3 line (c2 + 1) (lit_tokens sc text (radix_of x) (if big then None else Some v) line col acc)
+     | None ->
+       if big then raise (Lex_error ("tamsayı çok büyük", line, col))
+       else lex_loop r2 line c2 ((INT v, line, col) :: acc))
   | c :: _ when is_digit c ->
-    let (tok, r2, c2) = lex_number cs line col in
-    lex_loop r2 line c2 ((tok, line, col) :: acc)
+    let (topt, text, r2, c2) = lex_number cs line col in
+    let is_float = (match topt with Some (FLOAT _) -> true | _ -> false) in
+    (match (if is_float then None else int_suffix r2) with
+     | Some (sc, r3) ->
+       lex_loop r3 line (c2 + 1)
+         (lit_tokens sc text 10 (match topt with Some (INT v) -> Some v | _ -> None) line col acc)
+     | None ->
+       (match topt with
+        | Some tok -> lex_loop r2 line c2 ((tok, line, col) :: acc)
+        | None -> raise (Lex_error ("tamsayı çok büyük: " ++ text, line, col))))
   | c :: _ when is_lower c ->
     let (rs, r2, c2) = take_ident cs col [] in
     lex_loop r2 line c2 ((keyword (text_of_rev rs), line, col) :: acc)

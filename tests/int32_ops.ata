@@ -1,0 +1,27 @@
+(* Int32 işlemleri: beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+let vals = ["0"; "1"; "-1"; "2"; "-2"; "7"; "-7"; "65535"; "65536"; "-65536"; "1000000007"; "2147483647"; "-2147483648"; "-2147483647"; "46341"; "-46341"; "0x7FFFFFFF"; "0xFFFFFFFF"; "0x80000000"; "0b1011"; "123456789"]
+
+let () =
+  let l = List.map Int32.of_string vals in
+  List.iter (fun a -> print_endline (Int32.to_string a)) l;
+  List.iter (fun a ->
+    List.iter (fun b ->
+      let s x = Int32.to_string x in
+      print_endline (s a ++ " " ++ s b ++ " " ++ s (Int32.add a b) ++ " " ++ s (Int32.sub a b) ++ " " ++ s (Int32.mul a b)
+        ++ " " ++ s (Int32.logand a b) ++ " " ++ s (Int32.logor a b) ++ " " ++ s (Int32.logxor a b)
+        ++ " " ++ string_of_int (Int32.compare a b) ++ " " ++ string_of_bool (Int32.equal a b)
+        ++ " " ++ s (Int32.min a b) ++ " " ++ s (Int32.max a b)
+        ++ " " ++ (if Int32.equal b Int32.zero then "divzero" else s (Int32.div a b) ++ " " ++ s (Int32.rem a b))
+        ++ " " ++ (if Int32.equal b Int32.zero then "udivzero" else s (Int32.unsigned_div a b) ++ " " ++ s (Int32.unsigned_rem a b))
+        ++ " " ++ string_of_int (Int32.unsigned_compare a b)))
+      l) l;
+  List.iter (fun a ->
+    let s x = Int32.to_string x in
+    print_endline (s a ++ " neg=" ++ s (Int32.neg a) ++ " abs=" ++ s (Int32.abs a) ++ " succ=" ++ s (Int32.succ a) ++ " pred=" ++ s (Int32.pred a) ++ " not=" ++ s (Int32.lognot a));
+    List.iter (fun n ->
+      print_endline ("  " ++ string_of_int n ++ " " ++ s (Int32.shift_left a n) ++ " " ++ s (Int32.shift_right a n) ++ " " ++ s (Int32.shift_right_logical a n)))
+      [0; 1; 5; 16; 31];
+    print_endline ("  i=" ++ string_of_int (Int32.to_int a) ++ " u=" ++ (match Int32.unsigned_to_int a with Some v -> string_of_int v | None -> "none")))
+    l;
+  List.iter (fun s -> print_endline (s ++ " -> " ++ (match Int32.of_string_opt s with Some v -> Int32.to_string v | None -> "fail")))
+    ["2147483648"; "-2147483649"; "abc"; ""; "0xFFFFFFFF"; "0x1FFFFFFFF"; "12_3"]
