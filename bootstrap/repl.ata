@@ -369,8 +369,29 @@ let rp_read_line prompt plen (complete : string -> string list) : rp_read =
 
 exception Rp_abort
 
+(* Hata iletisi + kaynak satırı; hatalı sözcük utop'taki gibi altı çizili (kırmızı) gösterilir. *)
 let rp_report kind m l c src_lines =
-  vm_report_error ("ERROR " ++ string_of_int l ++ ":" ++ string_of_int c ++ " " ++ kind ++ " " ++ m) src_lines
+  print_string (rp_csi "1;31m" ++ kind ++ rp_csi "0m" ++ " (satır " ++ string_of_int l ++ ", sütun " ++ string_of_int c ++ "): " ++ m ++ "\n");
+  (match vm_nth_opt src_lines (l - 1) with
+   | Some sl ->
+     let arr = Array.of_list sl in
+     let n = Array.length arr in
+     let s0 = if c - 1 > 0 then c - 1 else 0 in
+     let e = ref (s0 + 1) in
+     let is_sym ch = String.contains "!$%&*+-/:<=>?@^|~.#" ch in
+     if s0 < n && rp_is_ident (Array.get arr s0) then begin
+       e := s0;
+       while !e < n && rp_is_ident (Array.get arr !e) do e := !e + 1 done
+     end
+     else if s0 < n && is_sym (Array.get arr s0) then begin
+       e := s0;
+       while !e < n && is_sym (Array.get arr !e) do e := !e + 1 done
+     end;
+     let a = if s0 < n then s0 else n in
+     let b = if !e < n then !e else n in
+     let tok = if b > a then rp_chars_str arr a b else " " in
+     print_string ("  " ++ rp_chars_str arr 0 a ++ rp_csi "4;31m" ++ tok ++ rp_csi "0m" ++ rp_chars_str arr b n ++ "\n")
+   | None -> ())
 
 let rp_has_pct s = List.exists (fun ch -> ch = '%') (String.to_list s)
 
@@ -452,17 +473,56 @@ let rp_starts_with_arm src =
     (fun l -> let t = String.trim l in String.length t > 0 && String.get t 0 = '|')
     (String.split_on_char '\n' src)
 
+(* `x.al<Tab>`: x bir değişkense tipinden kayıt alanları (zincirleme `a.b.c` de çalışır) *)
+let rp_field_completions st word =
+  match String.split_on_char '.' word with
+  | head :: (_ :: _ as rest) ->
+    let first = if head = "" then 'A' else String.get head 0 in
+    if not ((first >= 'a' && first <= 'z') || first = '_') then []
+    else
+      (match tenv_find head st.env with
+       | None -> []
+       | Some sc ->
+         let rrest = List.rev rest in
+         let prefix = List.hd rrest in
+         let mids = List.rev (List.tl rrest) in
+         let head_name t = (match repr t with TyCon (n, _) -> Some n | _ -> None) in
+         let rec walk tn ms =
+           (match ms with
+            | [] -> Some tn
+            | f :: r ->
+              (match List.find_opt (fun (n, fi) -> n = f && fi.fi_ty_name = tn) st.fields with
+               | None -> None
+               | Some (_, fi) ->
+                 (match head_name fi.fi_ty with Some t2 -> walk t2 r | None -> None)))
+         in
+         (match head_name sc.sty with
+          | None -> []
+          | Some t0 ->
+            (match walk t0 mids with
+             | None -> []
+             | Some tn ->
+               let fs = (match List.assoc_opt tn st.records with Some l -> l | None -> []) in
+               let pl = String.length prefix in
+               List.filter_map
+                 (fun f ->
+                   if String.length f >= pl && String.sub f 0 pl = prefix
+                   then Some (String.concat "." (head :: (mids @ [f]))) else None)
+                 fs)))
+  | _ -> []
+
 let rp_completions st word =
   let names = Hashtbl.create 256 in
   let add n = if not (rp_has_pct n) then Hashtbl.replace names n () in
   List.iter (fun (n, _) -> add n) st.env.tev_l;
   List.iter (fun (k, _) -> add k) (!registry);
+  List.iter (fun (k, _) -> add k) st.ctors;
   List.iter add rp_keywords;
   let qualified = String.contains word '.' in
   let wl = String.length word in
   let all = Hashtbl.fold (fun n () acc -> n :: acc) names [] in
   List.sort compare
-    (List.filter
+    (rp_field_completions st word @ List.filter
        (fun n ->
          String.length n >= wl && String.sub n 0 wl = word && (qualified || not (String.contains n '.')))
        all)
