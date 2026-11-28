@@ -564,6 +564,10 @@ static Val p_tty_width(Val *a) {
   if (ioctl(1, TIOCGWINSZ, &w) == 0 && w.ws_col > 0) return INT((int64_t)w.ws_col);
   return INT(80);
 }
+static Val p_sys_time_of_day(Val *a) {
+  (void)a; time_t t = time(NULL); struct tm lt; localtime_r(&t, &lt);
+  return INT((int64_t)(lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec));
+}
 static Val p_sys_getenv_list(Val *a) {
   char *k = malloc(STR_LEN(a[0]) + 1);
   memcpy(k, STR_PTR(a[0]), STR_LEN(a[0])); k[STR_LEN(a[0])] = 0;

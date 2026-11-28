@@ -122,7 +122,8 @@ let vm_prim_table = [
   vm_mk1 "Tty.raw" (fun a -> Tty.raw (vm_bool a); VUnit);
   vm_mk1 "Tty.read_byte" (fun _ -> VInt (Tty.read_byte ()));
   vm_mk1 "Tty.byte_ready" (fun a -> VBool (Tty.byte_ready (vm_int a)));
-  vm_mk1 "Tty.width" (fun _ -> VInt (Tty.width ()))
+  vm_mk1 "Tty.width" (fun _ -> VInt (Tty.width ()));
+  vm_mk1 "Sys.time_of_day" (fun _ -> VInt (Sys.time_of_day ()))
 ]
 
 let rec vm_prim_find name l =

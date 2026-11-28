@@ -114,7 +114,7 @@ let rp_sgr k =
 type rp_key =
   | RkChr of char | RkEnter | RkTab | RkBackspace | RkDelete | RkLeft | RkRight | RkUp | RkDown
   | RkHome | RkEnd | RkWordLeft | RkWordRight | RkKillEol | RkKillBol | RkKillWord | RkClear
-  | RkInterrupt | RkEof | RkBarPrev | RkBarNext | RkBarPick | RkOther
+  | RkInterrupt | RkEof | RkBarPrev | RkBarNext | RkBarPick | RkCtlX | RkEsc | RkOther
 
 let rp_read_key () : rp_key option =
   let b = Tty.read_byte () in
@@ -132,10 +132,11 @@ let rp_read_key () : rp_key option =
   else if b = 21 then Some RkKillBol
   else if b = 23 then Some RkKillWord
   else if b = 12 then Some RkClear
+  else if b = 24 then Some RkCtlX
   else if b = 3 then Some RkInterrupt
   else if b = 4 then Some RkEof
   else if b = 27 then
-    (if not (Tty.byte_ready 50) then Some RkOther
+    (if not (Tty.byte_ready 50) then Some RkEsc
      else
        let b2 = Tty.read_byte () in
        if b2 = 91 || b2 = 79 then begin
@@ -232,6 +233,12 @@ let rp_common_prefix l =
         while !i < n && String.get acc !i = String.get s !i do i := !i + 1 done;
         String.sub acc 0 !i)
       x rest
+
+(* vi kipi, makro (Ctrl-X ( ... Ctrl-X ) ... Ctrl-X e) ve vi yazmacı: satırlar arasında kalıcı *)
+let rp_vi = ref false
+let rp_macro : rp_key list ref = ref []
+let rp_recording = ref false
+let rp_register = ref ""
 
 let rp_read_line prompt plen (complete : string -> string list) : rp_read =
   Tty.raw true;
@@ -395,12 +402,8 @@ let rp_read_line prompt plen (complete : string -> string list) : rp_read =
   let insert_str s = List.iter insert (String.to_list s) in
   let result = ref RpEof in
   let fin = ref false in
-  render ();
-  while not !fin do
-    (match rp_read_key () with
-     | None -> fin := true
-     | Some k ->
-       (match k with
+  let handle k =
+    (match k with
         | RkEnter ->
           print_string "\r\n";
           if !bar_shown then print_string (rp_csi "J");
@@ -489,9 +492,158 @@ let rp_read_line prompt plen (complete : string -> string list) : rp_read =
             delete_range ws !pos;
             insert_str c
           end
-        | RkOther -> ());
-       if not !fin then render ())
+        | RkCtlX -> ()
+        | RkEsc -> ()
+        | RkOther -> ())
+  in
+  (* ---- vi kipi (#edit_mode vi): ekle/normal; h l 0 $ w b i a I A x X D C S d{w,$,0,d} c.. y.. r p P u k j ~ *)
+  let vi_ins = ref true in
+  let vi_pend = ref ' ' in
+  let undo_cs = ref (Array.make 0 'a') in
+  let undo_pos = ref 0 in
+  let snap () = undo_cs := Array.sub !cs 0 (n_ ()); undo_pos := !pos in
+  let vi_next_word () =
+    let n = n_ () in
+    let j = ref !pos in
+    while !j < n && rp_is_ident (Array.get !cs !j) do j := !j + 1 done;
+    while !j < n && not (rp_is_ident (Array.get !cs !j)) do j := !j + 1 done;
+    !j
+  in
+  let vi_prev_word () =
+    let j = ref !pos in
+    while !j > 0 && not (rp_is_ident (Array.get !cs (!j - 1))) do j := !j - 1 done;
+    while !j > 0 && rp_is_ident (Array.get !cs (!j - 1)) do j := !j - 1 done;
+    !j
+  in
+  let vi_clamp () = if not !vi_ins && !pos >= n_ () && n_ () > 0 then pos := n_ () - 1 in
+  let vi_cmd c =
+    let n = n_ () in
+    if !vi_pend = 'r' then begin
+      vi_pend := ' ';
+      if !pos < n then begin snap (); Array.set !cs !pos c end
+    end
+    else if !vi_pend <> ' ' then begin
+      let op = !vi_pend in
+      vi_pend := ' ';
+      let (a, b) =
+        if c = op then (0, n)
+        else if c = 'w' then (!pos, vi_next_word ())
+        else if c = '$' then (!pos, n)
+        else if c = '0' then (0, !pos)
+        else if c = 'b' then (vi_prev_word (), !pos)
+        else (0, 0)
+      in
+      if b > a then begin
+        rp_register := rp_chars_str !cs a b;
+        if op <> 'y' then begin
+          snap ();
+          delete_range a b;
+          if op = 'c' then vi_ins := true
+        end
+      end
+    end
+    else if c = 'h' then (if !pos > 0 then pos := !pos - 1)
+    else if c = 'l' then (if !pos < n - 1 then pos := !pos + 1)
+    else if c = '0' then pos := 0
+    else if c = '$' then pos := (if n > 0 then n - 1 else 0)
+    else if c = 'w' then pos := (let j = vi_next_word () in if j > n - 1 && n > 0 then n - 1 else j)
+    else if c = 'b' then pos := vi_prev_word ()
+    else if c = 'i' then vi_ins := true
+    else if c = 'a' then begin (if n > 0 then pos := !pos + 1); vi_ins := true end
+    else if c = 'I' then begin pos := 0; vi_ins := true end
+    else if c = 'A' then begin pos := n; vi_ins := true end
+    else if c = 'x' then (if !pos < n then begin snap (); rp_register := rp_chars_str !cs !pos (!pos + 1); delete_range !pos (!pos + 1) end)
+    else if c = 'X' then (if !pos > 0 then begin snap (); delete_range (!pos - 1) !pos end)
+    else if c = 'D' || c = 'C' then begin
+      snap (); rp_register := rp_chars_str !cs !pos n; delete_range !pos n;
+      if c = 'C' then vi_ins := true
+    end
+    else if c = 'S' then begin snap (); delete_range 0 n; vi_ins := true end
+    else if c = 'd' || c = 'c' || c = 'y' || c = 'r' then vi_pend := c
+    else if c = 'p' then begin
+      if !rp_register <> "" then begin
+        snap (); (if n > 0 then pos := !pos + 1);
+        insert_str !rp_register; pos := !pos - 1
+      end
+    end
+    else if c = 'P' then begin
+      if !rp_register <> "" then begin snap (); insert_str !rp_register; pos := !pos - 1 end
+    end
+    else if c = 'u' then begin
+      let c0 = !cs in
+      let p0 = !pos in
+      cs := !undo_cs; pos := !undo_pos; undo_cs := c0; undo_pos := p0
+    end
+    else if c = '~' then begin
+      if !pos < n then begin
+        snap ();
+        let ch = Array.get !cs !pos in
+        Array.set !cs !pos (if ch >= 'a' && ch <= 'z' then Char.chr (Char.code ch - 32)
+                            else if ch >= 'A' && ch <= 'Z' then Char.chr (Char.code ch + 32) else ch);
+        if !pos < n - 1 then pos := !pos + 1
+      end
+    end
+  in
+  let vi_dispatch k =
+    if not !rp_vi then handle k
+    else if !vi_ins then
+      (match k with
+       | RkEsc -> vi_ins := false; vi_pend := ' '; (if !pos > 0 then pos := !pos - 1)
+       | _ -> handle k)
+    else
+      (match k with
+       | RkChr 'k' -> handle RkUp
+       | RkChr 'j' -> handle RkDown
+       | RkChr c -> vi_cmd c; vi_clamp ()
+       | RkEsc -> vi_pend := ' '
+       | _ -> handle k)
+  in
+  (* ---- dış düzenleyici (Ctrl-X Ctrl-E): $VISUAL/$EDITOR ile geçici dosyada düzenle *)
+  let ext_edit () =
+    let ed =
+      (match Sys.getenv_opt "VISUAL" with
+       | Some e -> e
+       | None -> (match Sys.getenv_opt "EDITOR" with Some e -> e | None -> "vi"))
+    in
+    let path = "/tmp/atac_edit.ata" in
+    write_file path (rp_chars_str !cs 0 (n_ ()) ++ "\n");
+    print_string "\r\n";
+    if !bar_shown then print_string (rp_csi "J");
+    bar_shown := false;
+    Tty.raw false;
+    ignore (Sys.command (ed ++ " " ++ path));
+    Tty.raw true;
+    let txt = (try read_file path with Failure _ -> "") in
+    set_text (String.trim (String.of_list (List.map (fun ch -> if ch = '\n' then ' ' else ch) (String.to_list txt))))
+  in
+  let chord = ref false in
+  let chord_key k =
+    (match k with
+     | RkChr '(' -> rp_macro := []; rp_recording := true
+     | RkChr ')' -> rp_recording := false
+     | RkChr 'e' ->
+       if not !rp_recording then
+         List.iter (fun k2 -> if not !fin then vi_dispatch k2) (List.rev !rp_macro)
+     | RkEnd -> ext_edit ()
+     | _ -> ())
+  in
+  render ();
+  while not !fin do
+    (match rp_read_key () with
+     | None -> fin := true
+     | Some k ->
+       if !chord then begin chord := false; chord_key k end
+       else if k = RkCtlX then chord := true
+       else begin
+         (if !rp_recording then rp_macro := k :: !rp_macro);
+         vi_dispatch k
+       end);
+    if not !fin then begin
+      render ();
+      if !rp_vi then print_string (rp_csi (if !vi_ins then "6 q" else "2 q"))
+    end
   done;
+  if !rp_vi then print_string (rp_csi "0 q");
   Tty.raw false;
   !result
 
@@ -499,28 +651,34 @@ let rp_read_line prompt plen (complete : string -> string list) : rp_read =
 
 exception Rp_abort
 
+(* Kaynak satırında hatalı sözcüğü (kırmızı, altı çizili) vurgular; sütun c (1 tabanlı). *)
+let rp_hl_line (sl : char list) c =
+  let arr = Array.of_list sl in
+  let n = Array.length arr in
+  let s0 = if c - 1 > 0 then c - 1 else 0 in
+  let e = ref (s0 + 1) in
+  let is_sym ch = String.contains "!$%&*+-/:<=>?@^|~.#" ch in
+  if s0 < n && rp_is_ident (Array.get arr s0) then begin
+    e := s0;
+    while !e < n && rp_is_ident (Array.get arr !e) do e := !e + 1 done
+  end
+  else if s0 < n && is_sym (Array.get arr s0) then begin
+    e := s0;
+    while !e < n && is_sym (Array.get arr !e) do e := !e + 1 done
+  end;
+  let a = if s0 < n then s0 else n in
+  let b = if !e < n then !e else n in
+  let tok = if b > a then rp_chars_str arr a b else " " in
+  rp_chars_str arr 0 a ++ rp_csi "4;31m" ++ tok ++ rp_csi "0m" ++ rp_chars_str arr b n
+
+let rp_report_head kind m l c =
+  print_string (rp_csi "1;31m" ++ kind ++ rp_csi "0m" ++ " (satır " ++ string_of_int l ++ ", sütun " ++ string_of_int c ++ "): " ++ m ++ "\n")
+
 (* Hata iletisi + kaynak satırı; hatalı sözcük utop'taki gibi altı çizili (kırmızı) gösterilir. *)
 let rp_report kind m l c src_lines =
-  print_string (rp_csi "1;31m" ++ kind ++ rp_csi "0m" ++ " (satır " ++ string_of_int l ++ ", sütun " ++ string_of_int c ++ "): " ++ m ++ "\n");
+  rp_report_head kind m l c;
   (match vm_nth_opt src_lines (l - 1) with
-   | Some sl ->
-     let arr = Array.of_list sl in
-     let n = Array.length arr in
-     let s0 = if c - 1 > 0 then c - 1 else 0 in
-     let e = ref (s0 + 1) in
-     let is_sym ch = String.contains "!$%&*+-/:<=>?@^|~.#" ch in
-     if s0 < n && rp_is_ident (Array.get arr s0) then begin
-       e := s0;
-       while !e < n && rp_is_ident (Array.get arr !e) do e := !e + 1 done
-     end
-     else if s0 < n && is_sym (Array.get arr s0) then begin
-       e := s0;
-       while !e < n && is_sym (Array.get arr !e) do e := !e + 1 done
-     end;
-     let a = if s0 < n then s0 else n in
-     let b = if !e < n then !e else n in
-     let tok = if b > a then rp_chars_str arr a b else " " in
-     print_string ("  " ++ rp_chars_str arr 0 a ++ rp_csi "4;31m" ++ tok ++ rp_csi "0m" ++ rp_chars_str arr b n ++ "\n")
+   | Some sl -> print_string ("  " ++ rp_hl_line sl c ++ "\n")
    | None -> ())
 
 let rp_has_pct s = List.exists (fun ch -> ch = '%') (String.to_list s)
@@ -603,6 +761,13 @@ let rp_incomplete src =
   | Lex_error (m, _, _) -> rp_contains m "kapatılmamış"
   | _ -> false
 
+(* Kesin sözdizimi hatası (eksik girdi sayılmayan) varsa (ileti, satır, sütun). *)
+let rp_syntax_error src =
+  try ignore (parse_program src); None with
+  | Parse_error (m, l, c) -> if rp_contains m "dosya sonu" then None else Some ("Sözdizimi hatası", m, l, c)
+  | Lex_error (m, l, c) -> Some ("Sözdizimi hatası", m, l, c)
+  | _ -> None
+
 let rp_starts_with_arm src =
   List.exists
     (fun l -> let t = String.trim l in String.length t > 0 && String.get t 0 = '|')
@@ -668,7 +833,7 @@ let rp_ends_semis src =
 
 let rp_help () =
   print_string
-    "  #help          bu yardım\n  #quit          çık\n  #use \"dosya\"  dosyayı yükle ve çalıştır\n  #clear         ekranı temizle\n  #typeof \"ad\"   değerin/yapıcının tipini göster\n  #prompt TÜR    istem türü: fancy | simple | dummy\n  Alt-←/→, Alt-↓ tamamlama çubuğunda gez / seç\n  _N             N. komutun ifade değeri (it: sonuncusu)\n  ;;             girdiyi hemen çalıştır (çok satırlı girdi bitmiş görünüyorsa kendiliğinden çalışır)\n  boş satır      çok kollu `match` gibi girdileri bitirir\n"
+    "  #help          bu yardım\n  #quit          çık\n  #use \"dosya\"  dosyayı yükle ve çalıştır\n  #clear         ekranı temizle\n  #typeof \"ad\"   değerin/yapıcının tipini göster\n  #edit_mode vi  vi kipi (default: emacs benzeri); #macro: makro bilgisi\n  Ctrl-X ( … Ctrl-X ) kaydet, Ctrl-X e çalıştır, Ctrl-X Ctrl-E: $EDITOR ile düzenle\n  #prompt TÜR    istem türü: fancy | simple | dummy\n  Alt-←/→, Alt-↓ tamamlama çubuğunda gez / seç\n  _N             N. komutun ifade değeri (it: sonuncusu)\n  ;;             girdiyi hemen çalıştır (çok satırlı girdi bitmiş görünüyorsa kendiliğinden çalışır)\n  boş satır      çok kollu `match` gibi girdileri bitirir\n"
 
 let repl_main () =
   List.iter (fun (n, ar) -> ds_add_prim n ar) ds_prim_table;
@@ -697,18 +862,29 @@ let repl_main () =
     else if !style = "dummy" then ("# ", 2)
     else begin
       let w = Tty.width () in
-      let k = w - 13 - String.length nstr in
+      let tod = Sys.time_of_day () in
+      let two v = (if v < 10 then "0" else "") ++ string_of_int v in
+      let clock = two (tod / 3600) ++ ":" ++ two ((tod / 60) mod 60) ++ ":" ++ two (tod mod 60) in
+      let right =
+        if !rp_recording then "{ macro: " ++ string_of_int (List.length !rp_macro) ++ " }─" else ""
+      in
+      let right_vis = if right = "" then 0 else String.length right - 2 in
+      let k = w - (26 + String.length nstr) - right_vis in
       let dashes = Buffer.create 0 in
       for _ = 1 to (if k > 0 then k else 0) do Buffer.add_string dashes "─" done;
-      print_string (rp_csi "2;36m" ++ "─< command " ++ nstr ++ " >" ++ Buffer.contents dashes ++ rp_csi "0m" ++ "\n");
+      print_string
+        (rp_csi "2;36m" ++ "─( " ++ clock ++ " )─< command " ++ nstr ++ " >" ++ Buffer.contents dashes ++ right
+         ++ rp_csi "0m" ++ "\n");
       (rp_csi "1;32m" ++ "atac" ++ rp_csi "0m" ++ " # ", 7)
     end
   in
   let prompt2 = rp_csi "2m" ++ "  ..." ++ rp_csi "0m" ++ " " in
   let buf = ref "" in
   let fin = ref false in
+  let last_prompt = ref "" in
   while not !fin do
     let (prompt, plen) = if !buf = "" then make_prompt () else (prompt2, 6) in
+    last_prompt := prompt;
     (match rp_read_line prompt plen (rp_completions st) with
      | RpEof -> fin := true
      | RpInterrupt -> buf := ""
@@ -721,6 +897,12 @@ let repl_main () =
           | "#q" :: _ -> fin := true
           | "#help" :: _ -> rp_help ()
           | "#clear" :: _ -> print_string (rp_csi "2J" ++ rp_csi "H")
+          | "#edit_mode" :: k :: _ ->
+            if k = "vi" then rp_vi := true
+            else if k = "default" || k = "emacs" then rp_vi := false
+            else print_string "kip: vi | default\n"
+          | "#macro" :: _ ->
+            print_string ("makro: " ++ string_of_int (List.length !rp_macro) ++ " tuş" ++ (if !rp_recording then " (kayıt sürüyor)" else "") ++ "\n")
           | "#prompt" :: k :: _ ->
             if k = "fancy" || k = "simple" || k = "dummy" then style := k
             else print_string "istem türü: fancy | simple | dummy\n"
@@ -757,7 +939,16 @@ let repl_main () =
          else if t = "" || rp_ends_semis src || not (rp_incomplete src || rp_starts_with_arm src) then begin
            rp_add_history src;
            buf := "";
-           rp_exec_gen st !cnt true src;
+           (* sözdizimi hatası son satırdaysa girdi satırı yerinde yeniden çizilir, hatalı sözcüğün altı çizilir *)
+           let lines = vm_split_lines (String.to_list src) [] [] in
+           (match rp_syntax_error src with
+            | Some (kind, m, l, c) when l = List.length lines && (match vm_nth_opt lines (l - 1) with Some sl -> sl <> [] | None -> false) ->
+              (match vm_nth_opt lines (l - 1) with
+               | Some sl ->
+                 print_string (rp_csi "1A" ++ "\r" ++ !last_prompt ++ rp_hl_line sl c ++ rp_csi "K" ++ "\r\n");
+                 rp_report_head kind m l c
+               | None -> ())
+            | _ -> rp_exec_gen st !cnt true src);
            cnt := !cnt + 1
          end
          else buf := src

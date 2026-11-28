@@ -453,6 +453,10 @@ let prim_defs : (string * string * int * (value array -> value)) list =
           ignore (Unix.close_process_in ic);
           match String.split_on_char ' ' l with [ _; c ] -> VInt (max 20 (int_of_string c)) | _ -> VInt 80
         with _ -> VInt 80 );
+    ( "Sys.time_of_day", "unit -> int", 1,
+      fun _ ->
+        let t = Unix.localtime (Unix.time ()) in
+        VInt ((t.Unix.tm_hour * 3600) + (t.Unix.tm_min * 60) + t.Unix.tm_sec) );
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)

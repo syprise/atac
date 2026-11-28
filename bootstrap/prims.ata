@@ -90,4 +90,5 @@ let prims = [
   ; ("Tty.read_byte", "unit -> int", 1)
   ; ("Tty.byte_ready", "int -> bool", 1)
   ; ("Tty.width", "unit -> int", 1)
+  ; ("Sys.time_of_day", "unit -> int", 1)
 ]
