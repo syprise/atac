@@ -56,6 +56,180 @@ let rec (@) xs ys =
   | [] -> ys
   | x :: rest -> x :: (rest @ ys)
 
+let (@@) f x = f x
+
+module Fun = struct
+let id x = x
+let const c _ = c
+let flip f x y = f y x
+let negate p x = not (p x)
+let compose f g x = f (g x)
+end
+
+module Either = struct
+type ('a, 'b) t = Left of 'a | Right of 'b
+let left v = Left v
+let right v = Right v
+let is_left = function Left _ -> true | Right _ -> false
+let is_right = function Left _ -> false | Right _ -> true
+let find_left = function Left v -> Some v | Right _ -> None
+let find_right = function Left _ -> None | Right v -> Some v
+let map_left f = function Left v -> Left (f v) | Right v -> Right v
+let map_right f = function Left v -> Left v | Right v -> Right (f v)
+let map l r = function Left v -> Left (l v) | Right v -> Right (r v)
+let fold l r = function Left v -> l v | Right v -> r v
+let iter l r = function Left v -> l v | Right v -> r v
+let equal le re a b =
+  match a, b with
+  | Left x, Left y -> le x y
+  | Right x, Right y -> re x y
+  | _ -> false
+let compare lc rc a b =
+  match a, b with
+  | Left x, Left y -> lc x y
+  | Left _, Right _ -> 0 - 1
+  | Right _, Left _ -> 1
+  | Right x, Right y -> rc x y
+end
+
+module Seq = struct
+type 'a node = Nil | Cons of 'a * (unit -> 'a node)
+type 'a t = unit -> 'a node
+
+let empty () = Nil
+let return x () = Cons (x, empty)
+let cons x next () = Cons (x, next)
+let rec append s1 s2 () =
+  match s1 () with
+  | Nil -> s2 ()
+  | Cons (x, next) -> Cons (x, append next s2)
+let rec map f s () =
+  match s () with
+  | Nil -> Nil
+  | Cons (x, next) -> Cons (f x, map f next)
+let mapi f s =
+  let rec go i s () =
+    match s () with
+    | Nil -> Nil
+    | Cons (x, next) -> Cons (f i x, go (i + 1) next)
+  in
+  go 0 s
+let rec filter p s () =
+  match s () with
+  | Nil -> Nil
+  | Cons (x, next) -> if p x then Cons (x, filter p next) else filter p next ()
+let rec filter_map f s () =
+  match s () with
+  | Nil -> Nil
+  | Cons (x, next) ->
+    (match f x with
+     | Some y -> Cons (y, filter_map f next)
+     | None -> filter_map f next ())
+let rec flat_map f s () =
+  match s () with
+  | Nil -> Nil
+  | Cons (x, next) -> append (f x) (flat_map f next) ()
+let concat_map f s = flat_map f s
+let rec fold_left f acc s =
+  match s () with
+  | Nil -> acc
+  | Cons (x, next) -> fold_left f (f acc x) next
+let rec iter f s =
+  match s () with
+  | Nil -> ()
+  | Cons (x, next) -> f x; iter f next
+let iteri f s =
+  let rec go i s =
+    match s () with
+    | Nil -> ()
+    | Cons (x, next) -> f i x; go (i + 1) next
+  in
+  go 0 s
+let length s = fold_left (fun n _ -> n + 1) 0 s
+let is_empty s = match s () with Nil -> true | Cons (_, _) -> false
+let rec exists p s =
+  match s () with
+  | Nil -> false
+  | Cons (x, next) -> p x || exists p next
+let rec for_all p s =
+  match s () with
+  | Nil -> true
+  | Cons (x, next) -> p x && for_all p next
+let rec find_opt p s =
+  match s () with
+  | Nil -> None
+  | Cons (x, next) -> if p x then Some x else find_opt p next
+let rec unfold f u () =
+  match f u with
+  | None -> Nil
+  | Some (x, u2) -> Cons (x, unfold f u2)
+let init n f =
+  if n < 0 then invalid_arg "Seq.init"
+  else
+    let rec go i () = if i >= n then Nil else Cons (f i, go (i + 1)) in
+    go 0
+let rec repeat x () = Cons (x, repeat x)
+let rec forever f () = Cons (f (), forever f)
+let iterate f x =
+  let rec go x () = Cons (x, go (f x)) in
+  go x
+let rec take n s () =
+  if n < 0 then invalid_arg "Seq.take"
+  else if n = 0 then Nil
+  else
+    match s () with
+    | Nil -> Nil
+    | Cons (x, next) -> Cons (x, take (n - 1) next)
+let rec drop n s () =
+  if n < 0 then invalid_arg "Seq.drop"
+  else if n = 0 then s ()
+  else
+    match s () with
+    | Nil -> Nil
+    | Cons (_, next) -> drop (n - 1) next ()
+let rec take_while p s () =
+  match s () with
+  | Nil -> Nil
+  | Cons (x, next) -> if p x then Cons (x, take_while p next) else Nil
+let rec drop_while p s () =
+  match s () with
+  | Nil -> Nil
+  | Cons (x, next) as node -> if p x then drop_while p next () else node
+let rec zip a b () =
+  match a () with
+  | Nil -> Nil
+  | Cons (x, na) ->
+    (match b () with
+     | Nil -> Nil
+     | Cons (y, nb) -> Cons ((x, y), zip na nb))
+let rec map2 f a b () =
+  match a () with
+  | Nil -> Nil
+  | Cons (x, na) ->
+    (match b () with
+     | Nil -> Nil
+     | Cons (y, nb) -> Cons (f x y, map2 f na nb))
+let rec scan f acc s () =
+  Cons (acc, (fun () ->
+    match s () with
+    | Nil -> Nil
+    | Cons (x, next) -> scan f (f acc x) next ()))
+let rec equal eq a b =
+  match a () with
+  | Nil -> is_empty b
+  | Cons (x, na) ->
+    (match b () with
+     | Nil -> false
+     | Cons (y, nb) -> eq x y && equal eq na nb)
+let rec compare cmp a b =
+  match a () with
+  | Nil -> if is_empty b then 0 else 0 - 1
+  | Cons (x, na) ->
+    (match b () with
+     | Nil -> 1
+     | Cons (y, nb) -> let c = cmp x y in if c <> 0 then c else compare cmp na nb)
+end
+
 module List = struct
 let rec length xs =
   let rec go acc = function
@@ -275,6 +449,109 @@ let sort_uniq cmp xs =
     | l -> l
   in
   go (sort cmp xs)
+
+let is_empty = function [] -> true | _ -> false
+let rec compare_lengths a b =
+  match a, b with
+  | [], [] -> 0
+  | [], _ -> 0 - 1
+  | _, [] -> 1
+  | _ :: a2, _ :: b2 -> compare_lengths a2 b2
+let rec compare_length_with l n =
+  match l with
+  | [] -> if n = 0 then 0 else if n > 0 then 0 - 1 else 1
+  | _ :: t -> if n <= 0 then 1 else compare_length_with t (n - 1)
+let rec equal eq a b =
+  match a, b with
+  | [], [] -> true
+  | x :: a2, y :: b2 -> eq x y && equal eq a2 b2
+  | _ -> false
+let rec compare cmp a b =
+  match a, b with
+  | [], [] -> 0
+  | [], _ -> 0 - 1
+  | _, [] -> 1
+  | x :: a2, y :: b2 -> let c = cmp x y in if c <> 0 then c else compare cmp a2 b2
+let rev_map2 f a b =
+  let rec go acc a b =
+    match a, b with
+    | [], [] -> acc
+    | x :: a2, y :: b2 -> go (f x y :: acc) a2 b2
+    | _ -> invalid_arg "List.rev_map2"
+  in
+  go [] a b
+let fold_left_map f acc l =
+  let rec go acc out l =
+    match l with
+    | [] -> (acc, rev out)
+    | x :: t -> let (acc2, y) = f acc x in go acc2 (y :: out) t
+  in
+  go acc [] l
+let rec fold_right2 f a b acc =
+  match a, b with
+  | [], [] -> acc
+  | x :: a2, y :: b2 -> f x y (fold_right2 f a2 b2 acc)
+  | _ -> invalid_arg "List.fold_right2"
+let rec for_all2 p a b =
+  match a, b with
+  | [], [] -> true
+  | x :: a2, y :: b2 -> p x y && for_all2 p a2 b2
+  | _ -> invalid_arg "List.for_all2"
+let rec exists2 p a b =
+  match a, b with
+  | [], [] -> false
+  | x :: a2, y :: b2 -> p x y || exists2 p a2 b2
+  | _ -> invalid_arg "List.exists2"
+let find_index p l =
+  let rec go i l =
+    match l with
+    | [] -> None
+    | x :: t -> if p x then Some i else go (i + 1) t
+  in
+  go 0 l
+let find_mapi f l =
+  let rec go i l =
+    match l with
+    | [] -> None
+    | x :: t -> (match f i x with Some y -> Some y | None -> go (i + 1) t)
+  in
+  go 0 l
+let find_all p l = filter p l
+let partition_map f l =
+  let rec go l r xs =
+    match xs with
+    | [] -> (rev l, rev r)
+    | x :: t ->
+      (match f x with
+       | Either.Left y -> go (y :: l) r t
+       | Either.Right y -> go l (y :: r) t)
+  in
+  go [] [] l
+let rec take n l =
+  if n < 0 then invalid_arg "List.take"
+  else if n = 0 then []
+  else (match l with [] -> [] | x :: t -> x :: take (n - 1) t)
+let rec drop n l =
+  if n < 0 then invalid_arg "List.drop"
+  else if n = 0 then l
+  else (match l with [] -> [] | _ :: t -> drop (n - 1) t)
+let rec take_while p l =
+  match l with
+  | [] -> []
+  | x :: t -> if p x then x :: take_while p t else []
+let rec drop_while p l =
+  match l with
+  | [] -> []
+  | x :: t -> if p x then drop_while p t else l
+let fast_sort cmp l = stable_sort cmp l
+let to_seq l =
+  let rec go l () =
+    match l with
+    | [] -> Seq.Nil
+    | x :: t -> Seq.Cons (x, go t)
+  in
+  go l
+let of_seq s = rev (Seq.fold_left (fun acc x -> x :: acc) [] s)
 end
 
 module Option = struct
@@ -319,6 +596,22 @@ let to_list = function
 let join = function
   | Some o -> o
   | None -> None
+
+let none = None
+let some v = Some v
+let equal eq a b =
+  match a, b with
+  | None, None -> true
+  | Some x, Some y -> eq x y
+  | _ -> false
+let compare cmp a b =
+  match a, b with
+  | None, None -> 0
+  | None, Some _ -> 0 - 1
+  | Some _, None -> 1
+  | Some x, Some y -> cmp x y
+let to_result err o = match o with Some x -> Ok x | None -> Error err
+let to_seq o = match o with None -> Seq.empty | Some x -> Seq.return x
 end
 
 module Result = struct
@@ -347,6 +640,29 @@ let value r d =
   match r with
   | Ok x -> x
   | Error _ -> d
+
+let ok v = Ok v
+let error e = Error e
+let get_error = function Error e -> e | Ok _ -> invalid_arg "result is Ok _"
+let map_error f = function Ok x -> Ok x | Error e -> Error (f e)
+let join = function Ok r -> r | Error e -> Error e
+let iter f = function Ok x -> f x | Error _ -> ()
+let iter_error f = function Ok _ -> () | Error e -> f e
+let fold ok_f err_f = function Ok x -> ok_f x | Error e -> err_f e
+let to_option = function Ok x -> Some x | Error _ -> None
+let to_list = function Ok x -> [x] | Error _ -> []
+let to_seq = function Ok x -> Seq.return x | Error _ -> Seq.empty
+let equal ok_eq err_eq a b =
+  match a, b with
+  | Ok x, Ok y -> ok_eq x y
+  | Error x, Error y -> err_eq x y
+  | _ -> false
+let compare ok_cmp err_cmp a b =
+  match a, b with
+  | Ok x, Ok y -> ok_cmp x y
+  | Ok _, Error _ -> 0 - 1
+  | Error _, Ok _ -> 1
+  | Error x, Error y -> err_cmp x y
 end
 
 module Char = struct
@@ -443,6 +759,40 @@ let trim s =
     | l -> l
   in
   String.of_list (List.rev (drop (List.rev (drop (String.to_list s)))))
+
+let fold_right f s acc = List.fold_right f (String.to_list s) acc
+let to_seq s =
+  let n = String.length s in
+  let rec go i () = if i >= n then Seq.Nil else Seq.Cons (String.get s i, go (i + 1)) in
+  go 0
+let of_seq sq = String.of_list (List.of_seq sq)
+let index_from_opt s i c =
+  let n = String.length s in
+  if i < 0 || i > n then invalid_arg "String.index_from_opt"
+  else
+    let rec go j = if j >= n then None else if String.get s j = c then Some j else go (j + 1) in
+    go i
+let index_from s i c =
+  match index_from_opt s i c with
+  | Some j -> j
+  | None -> raise Not_found
+let rindex_from_opt s i c =
+  let n = String.length s in
+  if i < 0 - 1 || i >= n then invalid_arg "String.rindex_from_opt"
+  else
+    let rec go j = if j < 0 then None else if String.get s j = c then Some j else go (j - 1) in
+    go i
+let rindex_from s i c =
+  match rindex_from_opt s i c with
+  | Some j -> j
+  | None -> raise Not_found
+let rindex s c =
+  match rindex_opt s c with
+  | Some j -> j
+  | None -> raise Not_found
+let contains_from s i c = match index_from_opt s i c with Some _ -> true | None -> false
+let rcontains_from s i c = match rindex_from_opt s i c with Some _ -> true | None -> false
+let cat a b = a ++ b
 end
 
 module Float = struct
@@ -451,6 +801,37 @@ let to_int x = int_of_float x
 let abs x = if x < 0.0 then 0.0 -. x else x
 let pow x y = x ** y
 let round x = if x < 0.0 then ceil (x -. 0.5) else floor (x +. 0.5)
+
+let zero = 0.0
+let one = 1.0
+let minus_one = 0.0 -. 1.0
+let neg x = 0.0 -. x
+let add a b = a +. b
+let sub a b = a -. b
+let mul a b = a *. b
+let div a b = a /. b
+let sqrt x = sqrt x
+let exp x = exp x
+let log x = log x
+let sin x = sin x
+let cos x = cos x
+let tan x = tan x
+let atan x = atan x
+let atan2 y x = atan2 y x
+let floor x = floor x
+let ceil x = ceil x
+let pi = 3.14159265358979323846
+let infinity = 1.0 /. 0.0
+let neg_infinity = (0.0 -. 1.0) /. 0.0
+let nan = 0.0 /. 0.0
+let is_nan x = x <> x
+let is_integer x = floor x = x && abs x < infinity
+let equal a b = compare a b = 0
+let compare a b = compare a b
+let min a b = if is_nan a || is_nan b then nan else if a < b then a else b
+let max a b = if is_nan a || is_nan b then nan else if a > b then a else b
+let to_string x = string_of_float x
+let of_string_opt s = float_of_string_opt s
 end
 
 module Int = struct
@@ -462,6 +843,27 @@ let equal a b = a = b
 let compare a b = if a < b then 0 - 1 else if a > b then 1 else 0
 let min a b = if a < b then a else b
 let max a b = if a > b then a else b
+
+let zero = 0
+let one = 1
+let minus_one = 0 - 1
+let neg n = 0 - n
+let add a b = a + b
+let sub a b = a - b
+let mul a b = a * b
+let div a b = a / b
+let rem a b = a mod b
+let succ n = n + 1
+let pred n = n - 1
+let to_float n = float_of_int n
+let of_float f = int_of_float f
+let of_string_opt s = int_of_string_opt s
+let logand a b = a land b
+let logor a b = a lor b
+let logxor a b = a lxor b
+let lognot a = lnot a
+let max_int = 4611686018427387903
+let min_int = (0 - 4611686018427387903) - 1
 end
 
 module Array = struct
@@ -543,6 +945,76 @@ let sort cmp a =
   List.iteri (fun i x -> Array.set a i x) l
 
 let stable_sort cmp a = sort cmp a
+
+let map2 f a b =
+  let n = Array.length a in
+  if n <> Array.length b then invalid_arg "Array.map2: arrays must have the same length"
+  else init n (fun i -> f (Array.get a i) (Array.get b i))
+let iter2 f a b =
+  let n = Array.length a in
+  if n <> Array.length b then invalid_arg "Array.iter2: arrays must have the same length"
+  else for i = 0 to n - 1 do f (Array.get a i) (Array.get b i) done
+let for_all2 p a b =
+  let n = Array.length a in
+  if n <> Array.length b then invalid_arg "Array.for_all2: arrays must have the same length"
+  else
+    let rec go i = i >= n || (p (Array.get a i) (Array.get b i) && go (i + 1)) in
+    go 0
+let exists2 p a b =
+  let n = Array.length a in
+  if n <> Array.length b then invalid_arg "Array.exists2: arrays must have the same length"
+  else
+    let rec go i = i < n && (p (Array.get a i) (Array.get b i) || go (i + 1)) in
+    go 0
+let find_opt p a =
+  let n = Array.length a in
+  let rec go i =
+    if i >= n then None else (let x = Array.get a i in if p x then Some x else go (i + 1))
+  in
+  go 0
+let find_index p a =
+  let n = Array.length a in
+  let rec go i = if i >= n then None else if p (Array.get a i) then Some i else go (i + 1) in
+  go 0
+let find_map f a =
+  let n = Array.length a in
+  let rec go i =
+    if i >= n then None else (match f (Array.get a i) with Some y -> Some y | None -> go (i + 1))
+  in
+  go 0
+let find_mapi f a =
+  let n = Array.length a in
+  let rec go i =
+    if i >= n then None else (match f i (Array.get a i) with Some y -> Some y | None -> go (i + 1))
+  in
+  go 0
+let split a = (map (fun (x, _) -> x) a, map (fun (_, y) -> y) a)
+let combine a b =
+  let n = Array.length a in
+  if n <> Array.length b then invalid_arg "Array.combine"
+  else init n (fun i -> (Array.get a i, Array.get b i))
+let fold_left_map f acc a =
+  let r = ref acc in
+  let out = init (Array.length a) (fun i -> let (acc2, y) = f !r (Array.get a i) in r := acc2; y) in
+  (!r, out)
+let to_seq a =
+  let n = Array.length a in
+  let rec go i () = if i >= n then Seq.Nil else Seq.Cons (Array.get a i, go (i + 1)) in
+  go 0
+let of_seq sq = of_list (List.of_seq sq)
+let fast_sort cmp a = stable_sort cmp a
+let equal eq a b =
+  let n = Array.length a in
+  n = Array.length b && (let rec go i = i >= n || (eq (Array.get a i) (Array.get b i) && go (i + 1)) in go 0)
+let compare cmp a b =
+  let na = Array.length a and nb = Array.length b in
+  if na <> nb then (if na < nb then 0 - 1 else 1)
+  else
+    let rec go i =
+      if i >= na then 0
+      else (let c = cmp (Array.get a i) (Array.get b i) in if c <> 0 then c else go (i + 1))
+    in
+    go 0
 end
 
 module Hashtbl = struct
@@ -620,6 +1092,21 @@ let clear h =
 
 let reset h = clear h
 let copy h = { size = h.size; data = Array.map (fun b -> b) h.data }
+
+let to_seq h = List.to_seq (fold (fun k v acc -> (k, v) :: acc) h [])
+let to_seq_keys h = Seq.map (fun (k, _) -> k) (to_seq h)
+let to_seq_values h = Seq.map (fun (_, v) -> v) (to_seq h)
+let add_seq h sq = Seq.iter (fun (k, v) -> add h k v) sq
+let replace_seq h sq = Seq.iter (fun (k, v) -> replace h k v) sq
+let of_seq sq = let h = create 16 in replace_seq h sq; h
+let filter_map_inplace f h =
+  let total = ref 0 in
+  for i = 0 to Array.length h.data - 1 do
+    let nb = List.filter_map (fun (k, v) -> match f k v with Some v2 -> Some (k, v2) | None -> None) (Array.get h.data i) in
+    Array.set h.data i nb;
+    total := !total + List.length nb
+  done;
+  h.size <- !total
 end
 
 module Buffer = struct
@@ -647,6 +1134,85 @@ let clear b =
 let reset b = clear b
 let add_buffer b o = add_string b (contents o)
 let sub b pos len = String.sub (contents b) pos len
+
+let add_substring b s ofs len = add_string b (String.sub s ofs len)
+let nth b i =
+  if i < 0 || i >= b.len then invalid_arg "Buffer.nth" else String.get (contents b) i
+let truncate b n =
+  if n < 0 || n > b.len then invalid_arg "Buffer.truncate"
+  else begin
+    let s = String.sub (contents b) 0 n in
+    b.parts <- [s];
+    b.len <- n
+  end
+let to_seq b = String.to_seq (contents b)
+let add_seq b sq = Seq.iter (fun c -> add_char b c) sq
+end
+
+module Queue = struct
+exception Empty
+type 'a t = { mutable front : 'a list; mutable back : 'a list; mutable len : int }
+let create () = { front = []; back = []; len = 0 }
+let add x q = q.back <- x :: q.back; q.len <- q.len + 1
+let push x q = add x q
+let norm q =
+  match q.front with
+  | [] -> q.front <- List.rev q.back; q.back <- []
+  | _ -> ()
+let take q =
+  norm q;
+  match q.front with
+  | [] -> raise Empty
+  | x :: rest -> q.front <- rest; q.len <- q.len - 1; x
+let take_opt q = if q.len = 0 then None else Some (take q)
+let pop q = take q
+let peek q =
+  norm q;
+  match q.front with
+  | [] -> raise Empty
+  | x :: _ -> x
+let peek_opt q = if q.len = 0 then None else Some (peek q)
+let top q = peek q
+let clear q = q.front <- []; q.back <- []; q.len <- 0
+let copy q = { front = q.front; back = q.back; len = q.len }
+let is_empty q = q.len = 0
+let length q = q.len
+let to_list q = q.front @ List.rev q.back
+let iter f q = List.iter f (to_list q)
+let fold f acc q = List.fold_left f acc (to_list q)
+let transfer q1 q2 =
+  List.iter (fun x -> add x q2) (to_list q1);
+  clear q1
+let to_seq q = List.to_seq (to_list q)
+let add_seq q s = Seq.iter (fun x -> add x q) s
+let of_seq s = let q = create () in add_seq q s; q
+end
+
+module Stack = struct
+exception Empty
+type 'a t = { mutable items : 'a list; mutable size : int }
+let create () = { items = []; size = 0 }
+let push x s = s.items <- x :: s.items; s.size <- s.size + 1
+let pop s =
+  match s.items with
+  | [] -> raise Empty
+  | x :: rest -> s.items <- rest; s.size <- s.size - 1; x
+let pop_opt s = if s.size = 0 then None else Some (pop s)
+let top s =
+  match s.items with
+  | [] -> raise Empty
+  | x :: _ -> x
+let top_opt s = match s.items with [] -> None | x :: _ -> Some x
+let drop s = ignore (pop s)
+let clear s = s.items <- []; s.size <- 0
+let copy s = { items = s.items; size = s.size }
+let is_empty s = s.size = 0
+let length s = s.size
+let iter f s = List.iter f s.items
+let fold f acc s = List.fold_left f acc s.items
+let to_seq s = List.to_seq s.items
+let add_seq s q = Seq.iter (fun x -> push x s) q
+let of_seq q = let s = create () in add_seq s q; s
 end
 
 module Lazy = struct

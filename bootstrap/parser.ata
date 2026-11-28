@@ -560,6 +560,8 @@ and parse_concat ts =
     let (rhs, ts2) = parse_concat (adv ts1) in (app2 "++" lhs rhs, ts2)
   | OP "@" ->
     let (rhs, ts2) = parse_concat (adv ts1) in (app2 "@" lhs rhs, ts2)
+  | OP "@@" ->
+    let (rhs, ts2) = parse_concat (adv ts1) in (app2 "@@" lhs rhs, ts2)
   | _ -> (lhs, ts1)
 
 and parse_cons ts =

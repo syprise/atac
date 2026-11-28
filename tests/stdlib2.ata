@@ -1,0 +1,111 @@
+(* Seq, Queue, Stack, Fun, Either ve List/Array/String/Option/Result/Hashtbl/Buffer/Int/Float eklentileri *)
+let pl l = print_endline (String.concat "," (List.map string_of_int l))
+let ps l = print_endline (String.concat "," l)
+
+let () =
+  (* List *)
+  print_endline (string_of_bool (List.is_empty []) ++ string_of_bool (List.is_empty [1]));
+  print_int (List.compare_lengths [1;2] [3]); print_int (List.compare_length_with [1;2;3] 3); print_newline ();
+  print_endline (string_of_bool (List.equal (fun a b -> a = b) [1;2] [1;2]));
+  print_int (List.compare (fun a b -> compare a b) [1;2] [1;3]); print_newline ();
+  pl (List.rev_map2 (fun a b -> a + b) [1;2;3] [10;20;30]);
+  let (acc, l) = List.fold_left_map (fun a x -> (a + x, a * x)) 0 [1;2;3] in
+  print_int acc; pl l;
+  print_int (List.fold_right2 (fun x y a -> x * y + a) [1;2] [3;4] 0); print_newline ();
+  print_endline (string_of_bool (List.for_all2 (fun a b -> a < b) [1;2] [2;3]) ++ string_of_bool (List.exists2 (fun a b -> a = b) [1;2] [3;2]));
+  (match List.find_index (fun x -> x > 1) [1;2;3] with Some i -> print_int i | None -> print_string "-");
+  (match List.find_mapi (fun i x -> if x = 3 then Some (i * 10) else None) [1;2;3] with Some i -> print_int i | None -> print_string "-");
+  print_newline ();
+  pl (List.find_all (fun x -> x > 1) [1;2;3]);
+  let (ls, rs) = List.partition_map (fun x -> if x mod 2 = 0 then Either.Left x else Either.Right (string_of_int x)) [1;2;3;4] in
+  pl ls; ps rs;
+  pl (List.take 2 [1;2;3]); pl (List.drop 2 [1;2;3]);
+  pl (List.take_while (fun x -> x < 3) [1;2;3;1]); pl (List.drop_while (fun x -> x < 3) [1;2;3;1]);
+  pl (List.fast_sort compare [3;1;2]);
+  pl (List.of_seq (List.to_seq [4;5;6]));
+  (* Seq *)
+  let nat = Seq.iterate (fun x -> x + 1) 0 in
+  pl (List.of_seq (Seq.take 5 nat));
+  pl (List.of_seq (Seq.take 3 (Seq.drop 4 nat)));
+  pl (List.of_seq (Seq.filter (fun x -> x mod 2 = 0) (Seq.take 8 nat)));
+  pl (List.of_seq (Seq.map (fun (a, b) -> a * b) (Seq.zip (Seq.take 4 nat) (Seq.take 4 (Seq.drop 1 nat)))));
+  print_int (Seq.fold_left (fun a x -> a + x) 0 (Seq.take 101 nat)); print_newline ();
+  print_int (Seq.length (Seq.init 7 (fun i -> i))); print_newline ();
+  pl (List.of_seq (Seq.take_while (fun x -> x < 4) nat));
+  pl (List.of_seq (Seq.scan (fun a x -> a + x) 0 (Seq.take 4 nat)));
+  pl (List.of_seq (Seq.unfold (fun n -> if n > 3 then None else Some (n * n, n + 1)) 1));
+  pl (List.of_seq (Seq.append (Seq.return 1) (Seq.cons 2 Seq.empty)));
+  print_endline (string_of_bool (Seq.exists (fun x -> x = 3) (Seq.take 5 nat)) ++ string_of_bool (Seq.for_all (fun x -> x < 3) (Seq.take 5 nat)));
+  (* Queue / Stack *)
+  let q = Queue.create () in
+  List.iter (fun x -> Queue.add x q) [1;2;3];
+  print_int (Queue.take q); print_int (Queue.peek q); print_int (Queue.length q);
+  Queue.add 9 q;
+  Queue.iter print_int q; print_newline ();
+  print_endline (string_of_bool (Queue.is_empty q));
+  Queue.clear q;
+  (try ignore (Queue.take q) with Queue.Empty -> print_endline "Queue.Empty");
+  let st = Stack.create () in
+  List.iter (fun x -> Stack.push x st) [1;2;3];
+  print_int (Stack.pop st); print_int (Stack.top st); print_int (Stack.length st); print_newline ();
+  Stack.clear st;
+  (try ignore (Stack.pop st) with Stack.Empty -> print_endline "Stack.Empty");
+  (* Fun / Either *)
+  print_int (Fun.id 4 + Fun.const 1 2 + Fun.flip (fun a b -> a - b) 1 10); print_newline ();
+  print_endline (string_of_bool (Fun.negate (fun x -> x > 1) 0));
+  print_int ((fun x -> x + 1) @@ 4); print_newline ();
+  (match Either.map_left (fun x -> x + 1) (Either.Left 1) with Either.Left v -> print_int v | Either.Right _ -> print_string "R");
+  print_endline (string_of_bool (Either.is_right (Either.Right "x")));
+  (* Option / Result *)
+  print_endline (string_of_bool (Option.equal (fun a b -> a = b) (Some 1) (Some 1)) ++ string_of_int (Option.compare compare None (Some 1)));
+  (match Option.to_result "e" None with Error e -> print_endline e | Ok _ -> print_endline "ok");
+  print_endline (string_of_bool (Result.is_ok (Result.ok 1)) ++ string_of_int (Result.fold (fun x -> x) (fun _ -> 0) (Result.map_error (fun e -> e ++ "!") (Ok 7))));
+  (match Result.to_option (Error 1) with Some _ -> print_endline "s" | None -> print_endline "n")
+
+let () =
+  (* Array *)
+  let a = [|1; 2; 3|] and b = [|10; 20; 30|] in
+  pl (Array.to_list (Array.map2 (fun x y -> x + y) a b));
+  Array.iter2 (fun x y -> print_int (x * y); print_string " ") a b; print_newline ();
+  print_endline (string_of_bool (Array.for_all2 (fun x y -> x < y) a b) ++ string_of_bool (Array.exists2 (fun x y -> y = 20 + x) a b));
+  (match Array.find_opt (fun x -> x > 1) a with Some v -> print_int v | None -> print_string "-");
+  (match Array.find_index (fun x -> x = 3) a with Some v -> print_int v | None -> print_string "-");
+  (match Array.find_map (fun x -> if x = 2 then Some (x * 7) else None) a with Some v -> print_int v | None -> print_string "-");
+  print_newline ();
+  let (xs, ys) = Array.split [|(1, "a"); (2, "b")|] in
+  pl (Array.to_list xs); ps (Array.to_list ys);
+  print_int (Array.length (Array.combine a b)); print_newline ();
+  let (sum, ar) = Array.fold_left_map (fun acc x -> (acc + x, acc)) 0 a in
+  print_int sum; pl (Array.to_list ar);
+  pl (List.of_seq (Array.to_seq a)); pl (Array.to_list (Array.of_seq (Seq.take 3 (Seq.init 9 (fun i -> i * 2)))));
+  print_endline (string_of_bool (Array.equal (fun x y -> x = y) a [|1;2;3|]) ++ string_of_int (Array.compare compare a b));
+  (* String *)
+  let s = "hello, world" in
+  print_int (String.index_from s 3 'o'); print_int (String.rindex s 'o'); print_int (String.rindex_from s 5 'l'); print_newline ();
+  print_endline (string_of_bool (String.contains_from s 5 'w') ++ string_of_bool (String.rcontains_from s 3 'z'));
+  print_endline (String.fold_right (fun c acc -> acc ++ Char.to_string c) "abc" "");
+  print_endline (String.of_seq (String.to_seq "seq"));
+  print_endline (String.cat "a" "b");
+  (try ignore (String.index_from s 99 'o') with Invalid_argument m -> print_endline m);
+  (try ignore (String.rindex s 'z') with Not_found -> print_endline "Not_found");
+  (* Hashtbl *)
+  let h = Hashtbl.create 8 in
+  Hashtbl.add_seq h (List.to_seq [(1, "a"); (2, "b"); (3, "c")]);
+  print_int (Hashtbl.length h);
+  Hashtbl.filter_map_inplace (fun k v -> if k = 2 then None else Some (v ++ "!")) h;
+  print_int (Hashtbl.length h);
+  ps (List.sort compare (List.of_seq (Hashtbl.to_seq_values h)));
+  pl (List.sort compare (List.of_seq (Hashtbl.to_seq_keys (Hashtbl.of_seq (List.to_seq [(5, 1); (4, 2)])))));
+  (* Buffer *)
+  let bf = Buffer.create 8 in
+  Buffer.add_string bf "abcdef";
+  Buffer.add_substring bf "xyz123" 1 3;
+  print_endline (Buffer.contents bf ++ " " ++ Char.to_string (Buffer.nth bf 2));
+  Buffer.truncate bf 4;
+  Buffer.add_seq bf (String.to_seq "ZZ");
+  print_endline (Buffer.contents bf);
+  (* Int / Float *)
+  print_int (Int.add 1 2 + Int.neg 3 + Int.mul 2 3 + Int.rem 7 4 + Int.logand 6 3 + Int.succ 0); print_newline ();
+  print_endline (string_of_bool (Float.is_nan Float.nan) ++ string_of_bool (Float.is_integer 3.0) ++ string_of_bool (Float.is_integer 3.5));
+  print_endline (Float.to_string (Float.max 1.5 2.5 +. Float.sqrt 16.0 +. Float.neg 1.0));
+  print_int (Float.compare 1.0 2.0); print_int (Float.compare nan nan); print_newline ()
