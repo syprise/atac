@@ -400,7 +400,7 @@ let rp_runtime_error m =
   raise Rp_abort
 
 (* Girdiyi çalıştırır ve OCaml REPL'indeki gibi `val x : t = v` / `- : t = v` yazar. *)
-let rp_exec st src =
+let rp_exec_gen st n echo src =
   let src_lines = vm_split_lines (String.to_list src) [] [] in
   let rep kind m l c = rp_report kind m l c src_lines in
   let value_of binds x =
@@ -408,7 +408,7 @@ let rp_exec st src =
      | Some g -> Some (!(vm_gcell g))
      | None -> None)
   in
-  let run_item item0 =
+  let rec run_item echo item0 =
     let was_expr = (match item0 with IExpr _ -> true | _ -> false) in
     let item = (match item0 with IExpr e -> ILet (PVar "it", e) | _ -> item0) in
     let ty = (try check_item st item with Type_error (m, l, c) -> rep "Tip hatası" m l c; raise Rp_abort) in
@@ -432,7 +432,7 @@ let rp_exec st src =
        | VmRaise v -> rp_runtime_error ("yakalanmamış istisna " ++ vm_show_value v)
        | VmStackOverflow -> rp_runtime_error "Stack_overflow: özyineleme çok derin")
     in
-    (match ty with
+    (if not echo then () else match ty with
      | Values schemes ->
        List.iter
          (fun (x, s) ->
@@ -449,17 +449,22 @@ let rp_exec st src =
         | None -> ())
      | TypeDecl n -> if not (rp_has_pct n) then print_string ("type " ++ n ++ "\n")
      | ExnDecl n -> print_string ("exception " ++ n ++ "\n")
-     | NoPrint -> ())
+     | NoPrint -> ());
+    (* utop'taki gibi: ifade değeri `_N` adıyla da saklanır (N: komut sayacı) *)
+    if was_expr && echo && n > 0 then
+      run_item false (ILet (PVar ("_" ++ string_of_int n), { e = Var "it"; l = 0; c = 0 }))
   in
   (try
      let items = elab_program (parse_program src) in
-     List.iter run_item items
+     List.iter (run_item echo) items
    with
    | Lex_error (m, l, c) -> rep "Sözdizimi hatası" m l c
    | Parse_error (m, l, c) -> rep "Sözdizimi hatası" m l c
    | Compile_error (m, (l, c)) -> rep "Modül hatası" m l c
    | Failure m -> if m = vm_break_tag then prerr_endline "Kesildi." else raise (Failure m)
    | Rp_abort -> ())
+
+let rp_exec st src = rp_exec_gen st 0 true src
 
 (* Girdi bitmemiş mi? Ayrıştırıcı dosya sonunda takılıyorsa eksiktir. *)
 let rp_incomplete src =
@@ -533,7 +538,7 @@ let rp_ends_semis src =
 
 let rp_help () =
   print_string
-    "  #help          bu yardım\n  #quit          çık\n  #use \"dosya\"  dosyayı yükle ve çalıştır\n  #clear         ekranı temizle\n  ;;             girdiyi hemen çalıştır (çok satırlı girdi bitmiş görünüyorsa kendiliğinden çalışır)\n  boş satır      çok kollu `match` gibi girdileri bitirir\n"
+    "  #help          bu yardım\n  #quit          çık\n  #use \"dosya\"  dosyayı yükle ve çalıştır\n  #clear         ekranı temizle\n  #typeof \"ad\"   değerin/yapıcının tipini göster\n  #prompt TÜR    istem türü: fancy | simple | dummy\n  _N             N. komutun ifade değeri (it: sonuncusu)\n  ;;             girdiyi hemen çalıştır (çok satırlı girdi bitmiş görünüyorsa kendiliğinden çalışır)\n  boş satır      çok kollu `match` gibi girdileri bitirir\n"
 
 let repl_main () =
   List.iter (fun (n, ar) -> ds_add_prim n ar) ds_prim_table;
@@ -544,15 +549,37 @@ let repl_main () =
   ex_init ();
   register_prim_modules ex_prim_names;
   List.iter (fun it -> ignore (ex_exhaust_item it)) items;
+  (match Sys.getenv_opt "HOME" with
+   | Some h ->
+     (match (try Some (read_file (h ++ "/.config/atac/init.ata")) with Failure _ -> None) with
+      | Some src -> rp_exec_gen st 0 false src
+      | None -> ())
+   | None -> ());
   rp_load_history ();
   print_string "Atac 0.1 (yerel) — Tab: tamamla, ↑/↓: geçmiş, #help: yardım, Ctrl-D: çık\n";
-  let prompt1 = rp_csi "1;32m" ++ "atac" ++ rp_csi "0m" ++ "> " in
+  let cnt = ref 1 in
+  let style = ref "fancy" in
+  (* istem: (renkli metin, görünür uzunluk); fancy türünde istemin üstüne utop gibi bir başlık satırı yazılır *)
+  let make_prompt () =
+    let nstr = string_of_int !cnt in
+    if !style = "simple" then
+      (rp_csi "1;32m" ++ "atac" ++ rp_csi "0m" ++ " [" ++ nstr ++ "]> ", 8 + String.length nstr)
+    else if !style = "dummy" then ("# ", 2)
+    else begin
+      let w = Tty.width () in
+      let k = w - 13 - String.length nstr in
+      let dashes = Buffer.create 0 in
+      for _ = 1 to (if k > 0 then k else 0) do Buffer.add_string dashes "─" done;
+      print_string (rp_csi "2;36m" ++ "─< command " ++ nstr ++ " >" ++ Buffer.contents dashes ++ rp_csi "0m" ++ "\n");
+      (rp_csi "1;32m" ++ "atac" ++ rp_csi "0m" ++ " # ", 7)
+    end
+  in
   let prompt2 = rp_csi "2m" ++ "  ..." ++ rp_csi "0m" ++ " " in
   let buf = ref "" in
   let fin = ref false in
   while not !fin do
-    let prompt = if !buf = "" then prompt1 else prompt2 in
-    (match rp_read_line prompt 6 (rp_completions st) with
+    let (prompt, plen) = if !buf = "" then make_prompt () else (prompt2, 6) in
+    (match rp_read_line prompt plen (rp_completions st) with
      | RpEof -> fin := true
      | RpInterrupt -> buf := ""
      | RpLine line ->
@@ -564,6 +591,25 @@ let repl_main () =
           | "#q" :: _ -> fin := true
           | "#help" :: _ -> rp_help ()
           | "#clear" :: _ -> print_string (rp_csi "2J" ++ rp_csi "H")
+          | "#prompt" :: k :: _ ->
+            if k = "fancy" || k = "simple" || k = "dummy" then style := k
+            else print_string "istem türü: fancy | simple | dummy\n"
+          | "#typeof" :: rest ->
+            let name = String.trim (String.concat " " rest) in
+            let name =
+              if String.length name >= 2 && String.get name 0 = '"'
+              then String.sub name 1 (String.length name - 2) else name
+            in
+            (match tenv_find name st.env with
+             | Some sc -> print_string ("val " ++ name ++ " : " ++ show_scheme sc ++ "\n")
+             | None ->
+               (match List.assoc_opt name st.ctors with
+                | Some ci ->
+                  let res = show_type (new_namer ()) ci.ci_res in
+                  (match ci.ci_arg with
+                   | Some a -> print_string ("constructor " ++ name ++ " : " ++ show_type (new_namer ()) a ++ " -> " ++ res ++ "\n")
+                   | None -> print_string ("constructor " ++ name ++ " : " ++ res ++ "\n"))
+                | None -> print_string ("bilinmeyen ad: " ++ name ++ "\n")))
           | "#use" :: rest ->
             let path = String.trim (String.concat " " rest) in
             let path =
@@ -581,7 +627,8 @@ let repl_main () =
          else if t = "" || rp_ends_semis src || not (rp_incomplete src || rp_starts_with_arm src) then begin
            rp_add_history src;
            buf := "";
-           rp_exec st src
+           rp_exec_gen st !cnt true src;
+           cnt := !cnt + 1
          end
          else buf := src
        end)
