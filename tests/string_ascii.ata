@@ -1,0 +1,41 @@
+(* String.get/length/sub: ASCII hızlı yolu ile ASCII olmayan yavaş yol aynı sonucu vermeli *)
+let show_exn f = try f () with Invalid_argument m -> "Invalid_argument " ++ m | Failure m -> "Failure " ++ m
+
+let () =
+  let a = "merhaba dunya" in
+  let u = "çay ğüşiöı ✓ 日本語" in
+  let m = a ++ " " ++ u in
+  print_endline (string_of_int (String.length a));
+  print_endline (string_of_int (String.length u));
+  print_endline (string_of_int (String.byte_length u));
+  print_endline (string_of_int (String.length m));
+  print_endline (Char.to_string (String.get a 3));
+  print_endline (Char.to_string (String.get u 1));
+  print_endline (Char.to_string (String.get u 4));
+  print_endline (Char.to_string (String.get m 15));
+  print_endline (String.sub a 3 4);
+  print_endline (String.sub u 4 5);
+  print_endline (String.sub m 10 8);
+  print_endline (String.sub a 0 0 ++ "|" ++ String.sub u 0 0 ++ "|");
+  print_endline (show_exn (fun () -> Char.to_string (String.get a 13)));
+  print_endline (show_exn (fun () -> Char.to_string (String.get a (0 - 1))));
+  print_endline (show_exn (fun () -> Char.to_string (String.get u 14)));
+  print_endline (show_exn (fun () -> String.sub a 10 4));
+  print_endline (show_exn (fun () -> String.sub u 10 20));
+  print_endline (show_exn (fun () -> String.sub a (0 - 1) 2))
+
+(* uzun ASCII dizgide dolaşım (önbellekli yol) ve alt dizgiler *)
+let () =
+  let b = Buffer.create 16 in
+  for i = 0 to 9999 do Buffer.add_char b (Char.chr (97 + i mod 26)) done;
+  let s = Buffer.contents b in
+  let n = ref 0 in
+  for i = 0 to String.length s - 1 do if String.get s i = 'e' then incr n done;
+  print_endline (string_of_int (String.length s) ++ " " ++ string_of_int !n);
+  let t = String.sub s 9990 10 in
+  print_endline (t ++ " " ++ string_of_int (String.length t));
+  (* tek bir ASCII olmayan karakter dizgiyi ASCII dışı yapar: indeksler karakter sayar *)
+  let w = s ++ "ş" ++ "x" in
+  print_endline (string_of_int (String.length w) ++ " " ++ string_of_int (String.byte_length w));
+  print_endline (Char.to_string (String.get w 10000) ++ Char.to_string (String.get w 10001));
+  print_endline (String.sub w 9999 3)

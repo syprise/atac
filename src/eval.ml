@@ -44,12 +44,37 @@ let fmt_float f =
     if String.contains s '.' || String.contains s 'e' then s else s ^ "."
   end
 
+(* Dizgi ASCII mi? Tek girişli önbellek (fiziksel eşitlik): aynı dizgi üzerinde yinelenen get/length O(1) olur. *)
+let ascii_cache : (string * bool) ref = ref ("", true)
+let is_ascii s =
+  let n = String.length s in
+  if n < 16 then begin
+    let r = ref true and i = ref 0 in
+    while !r && !i < n do (if Char.code (String.unsafe_get s !i) >= 0x80 then r := false); incr i done;
+    !r
+  end
+  else if s == fst !ascii_cache then snd !ascii_cache
+  else begin
+    let r = ref true and i = ref 0 in
+    while !r && !i < n do (if Char.code (String.unsafe_get s !i) >= 0x80 then r := false); incr i done;
+    ascii_cache := (s, !r);
+    !r
+  end
+
 let utf8_length s =
-  let n = ref 0 in
-  String.iter (fun c -> if Char.code c land 0xC0 <> 0x80 then incr n) s;
-  !n
+  if is_ascii s then String.length s
+  else begin
+    let n = ref 0 in
+    String.iter (fun c -> if Char.code c land 0xC0 <> 0x80 then incr n) s;
+    !n
+  end
 
 let utf8_sub s start len =
+  if is_ascii s then begin
+    if start < 0 || len < 0 || start + len > String.length s then rt "Invalid_argument: String.sub";
+    String.sub s start len
+  end
+  else begin
   if start < 0 || len < 0 || start + len > utf8_length s then
     rt "Invalid_argument: String.sub";
   let n = String.length s in
@@ -65,6 +90,7 @@ let utf8_sub s start len =
   let b0 = byte_of start in
   let b1 = byte_of (start + len) in
   String.sub s b0 (b1 - b0)
+  end
 
 (* ieee: =, <>, <, ... için nan sırasızdır (yapısal olarak da, ilk sırasız çiftte durur); `compare` toplam sıradır *)
 let ieee = ref false
@@ -266,7 +292,11 @@ let prim_defs : (string * string * int * (value array -> value)) list =
     ( "String.get", "string -> int -> char", 2,
       fun a ->
         let s = vstr a.(0) and i = vint a.(1) in
-        if i < 0 || i >= utf8_length s then rt "Invalid_argument: index out of bounds"
+        if is_ascii s then begin
+          if i < 0 || i >= String.length s then rt "Invalid_argument: index out of bounds"
+          else VChar (Char.code (String.unsafe_get s i))
+        end
+        else if i < 0 || i >= utf8_length s then rt "Invalid_argument: index out of bounds"
         else begin
           let sub = utf8_sub s i 1 in
           VChar (Uchar.to_int (Uchar.utf_decode_uchar (String.get_utf_8_uchar sub 0)))

@@ -236,10 +236,33 @@ static Val p_print_char(Val *a) {
   fwrite(u, 1, k, stdout);
   return V_UNIT;
 }
+/* Dizgi ASCII mi? Sonuç başlığın aux alanında önbelleklenir (0 bilinmiyor, 1 ASCII, 2 değil);
+   dizgiler değişmezdir. ASCII dizgide karakter indeksi = bayt indeksi, String.get/length/sub O(1). */
+static int str_is_ascii(Val v) {
+  Obj *o = OBJ(v);
+  int a = HAUX(o->h);
+  if (a == 0) {
+    const char *s = STR_PTR(v);
+    size_t n = STR_LEN(v), i = 0;
+    a = 1;
+    for (; i + 8 <= n; i += 8) {
+      uint64_t w;
+      memcpy(&w, s + i, 8);
+      if (w & 0x8080808080808080ULL) { a = 2; break; }
+    }
+    if (a == 1) for (; i < n; i++) if ((unsigned char)s[i] & 0x80) { a = 2; break; }
+    o->h = (o->h & ~((uint64_t)0xffffff << 8)) | ((uint64_t)a << 8);
+  }
+  return a == 1;
+}
 static Val p_str_get(Val *a) {
   const char *s = STR_PTR(a[0]);
   size_t n = STR_LEN(a[0]);
   int64_t i = TO_INT(a[1]);
+  if (str_is_ascii(a[0])) {
+    if (i < 0 || (uint64_t)i >= n) return rt_fail("Invalid_argument: index out of bounds");
+    return CHAR((unsigned char)s[i]);
+  }
   if (i < 0 || (uint64_t)i >= utf8_length(s, n)) return rt_fail("Invalid_argument: index out of bounds");
   size_t b0 = utf8_byte_of(s, n, (size_t)i), b1 = utf8_byte_of(s, n, (size_t)i + 1);
   size_t len;
@@ -258,11 +281,17 @@ static Val p_str_make(Val *a) {
   *p = 0;
   return r;
 }
-static Val p_str_length(Val *a) { return INT(utf8_length(STR_PTR(a[0]), STR_LEN(a[0]))); }
+static Val p_str_length(Val *a) { return INT(str_is_ascii(a[0]) ? STR_LEN(a[0]) : utf8_length(STR_PTR(a[0]), STR_LEN(a[0]))); }
 static Val p_str_sub(Val *a) {
   const char *s = STR_PTR(a[0]);
   size_t n = STR_LEN(a[0]);
   int64_t st = TO_INT(a[1]), ln = TO_INT(a[2]);
+  if (str_is_ascii(a[0])) {
+    if (st < 0 || ln < 0 || (uint64_t)st + (uint64_t)ln > n) return rt_fail("Invalid_argument: String.sub");
+    Val r = mk_str(s + st, (size_t)ln);
+    OBJ(r)->h |= (uint64_t)1 << 8; /* ASCII dizgenin alt dizgisi de ASCII */
+    return r;
+  }
   if (st < 0 || ln < 0 || (uint64_t)st + (uint64_t)ln > utf8_length(s, n)) return rt_fail("Invalid_argument: String.sub");
   size_t b0 = utf8_byte_of(s, n, (size_t)st), b1 = utf8_byte_of(s, n, (size_t)(st + ln));
   return mk_str(s + b0, b1 - b0);
