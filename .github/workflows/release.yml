@@ -1,0 +1,40 @@
+name: Sürüm
+# v* etiketi atılınca (ya da elle çalıştırılınca) OCaml'sız, tohum C'den yerel `atac` ikilisi kurulur
+# ve Linux/macOS arşivleri GitHub sürümüne eklenir.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Yerel atac kur (tohum C, iki aşamalı sabit nokta denetimiyle)
+        run: SEED=1 sh bootstrap/build_native.sh _native
+      - name: Hızlı duman testi
+        run: |
+          echo 'let () = print_endline "merhaba"' > /tmp/m.ata
+          test "$(_native/atac /tmp/m.ata)" = "merhaba"
+      - name: Arşivle
+        run: |
+          N=atac-$(uname -s | tr A-Z a-z)-$(uname -m)
+          mkdir -p dist/$N
+          cp _native/atac dist/$N/atac
+          cp README.md dist/$N/
+          tar -C dist -czf $N.tar.gz $N
+          echo "ARCHIVE=$N.tar.gz" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+      - name: Sürüme ekle
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" "$ARCHIVE" --generate-notes || gh release upload "${{ github.ref_name }}" "$ARCHIVE" --clobber

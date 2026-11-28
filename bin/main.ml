@@ -34,6 +34,13 @@ let run src ~echo ~quiet : bool =
     try
       List.iter
         (fun item ->
+          (* REPL: ifade değeri `it` adıyla saklanır (sonraki girdilerde kullanılabilir) *)
+          let was_expr = (match item with Syntax.IExpr _ -> echo | _ -> false) in
+          let item =
+            match item with
+            | Syntax.IExpr e when echo -> Syntax.ILet (Syntax.PVar (Syntax.sym "it"), e)
+            | _ -> item
+          in
           let ty =
             try Types.check_item ts item
             with Syntax.Type_error (m, p) ->
@@ -87,6 +94,8 @@ let run src ~echo ~quiet : bool =
               List.iter
                 (fun (x, s) ->
                   match List.assoc_opt x vals with
+                  | Some v when was_expr && Syntax.name x = "it" ->
+                    Printf.printf "- : %s = %s\n" (Types.show_scheme s) (Eval.show_value v)
                   | Some v when not (String.contains (Syntax.name x) '%') ->
                     Printf.printf "val %s : %s = %s\n" (Syntax.name x)
                       (Types.show_scheme s) (Eval.show_value v)

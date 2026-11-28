@@ -387,7 +387,9 @@ let rp_exec st src =
      | Some g -> Some (!(vm_gcell g))
      | None -> None)
   in
-  let run_item item =
+  let run_item item0 =
+    let was_expr = (match item0 with IExpr _ -> true | _ -> false) in
+    let item = (match item0 with IExpr e -> ILet (PVar "it", e) | _ -> item0) in
     let ty = (try check_item st item with Type_error (m, l, c) -> rep "Tip hatası" m l c; raise Rp_abort) in
     List.iter (fun (l, c, m) -> rep "Uyarı" m l c) (ex_exhaust_item item);
     let k = (try ds_desugar_item item with Compile_error (m, (l, c)) -> rep "Derleme hatası" m l c; raise Rp_abort) in
@@ -415,6 +417,8 @@ let rp_exec st src =
          (fun (x, s) ->
            if not (rp_has_pct x) then
              (match value_of binds x with
+              | Some v when was_expr && x = "it" ->
+                print_string ("- : " ++ show_scheme s ++ " = " ++ vm_show_value v ++ "\n")
               | Some v -> print_string ("val " ++ x ++ " : " ++ show_scheme s ++ " = " ++ vm_show_value v ++ "\n")
               | None -> ()))
          schemes

@@ -202,9 +202,11 @@ Boru hattı: `... → Desugar (Kernel) → Bytecode.comp → Vm.run_code`.
 Uçbirimde `atac` (dosyasız) utop benzeri bir REPL açar (`bin/editor.ml`, yalnızca `unix`): renkli sözdizimi, ok tuşları ve `Ctrl-A/E/K/U/W`, Alt-b/f ile satır düzenleme,
 `↑/↓` ile kalıcı geçmiş (`~/.atac_history`), **Tab** ile ad/modül tamamlama (`List.ma<Tab>`), `Ctrl-L` ekran temizleme, `Ctrl-C` ile girdiyi/çalışan programı kesme.
 `;;` gerekmez: ayrıştırıcı dosya sonunda takılıyorsa girdi eksik sayılır ve `...` istemiyle sürer; `|` ile başlayan kollar (çok satırlı `match`) boş satırla bitirilir.
-Komutlar: `#help`, `#quit`, `#use "dosya"`, `#clear`. Girdi boru/dosyadan geliyorsa eski davranış (`;;` ile biten girdiler, çıktıda renk yok) sürer.
+Komutlar: `#help`, `#quit`, `#use "dosya"`, `#clear`. Bir ifadenin değeri `it` adıyla saklanır (`3 + 4` → `- : int = 7`, sonra `it * 2`); iki REPL'de de geçerlidir. Girdi boru/dosyadan geliyorsa eski davranış (`;;` ile biten girdiler, çıktıda renk yok) sürer.
 Yerel `atac` (OCaml'sız) da argümansız ve uçbirimde çalıştırılınca aynı REPL'i açar (`bootstrap/repl.ata`; `Tty.isatty/raw/read_byte/byte_ready/width` yerleşikleri), aynı tuşlar, geçmiş, tamamlama ve `val x : t = v` çıktısıyla.
 Çalışan bir programı Ctrl-C ile kesersen "Kesildi." yazar ve REPL'de kalırsınız (OCaml'daki `Sys.Break` gibi: kullanıcı `try … with _` onu yakalayamaz; yerel sürümde derlenmiş kodun güvenli noktasında `VmBreak` olarak yayılır); girdiyi yazarken Ctrl-C yalnızca girdiyi iptal eder.
+
+Sürüm ikilileri: `v*` etiketi atılınca `.github/workflows/release.yml` OCaml'sız (tohum C'den) Linux ve macOS için `atac-<os>-<mimari>.tar.gz` üretip GitHub sürümüne ekler (elle de çalıştırılabilir; arşivler iş çıktısında durur).
 
 ## Bootstrap (derleyiciyi Atac ile yazma)
 `bootstrap/` altında derleyicinin ön yüzü Atac ile yazılıyor; her adım OCaml sürümüyle **birebir aynı çıktıyı** vermek zorunda:
