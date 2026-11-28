@@ -1,0 +1,71 @@
+(* Bytes: bayt indeksli, değiştirilebilir; of_string/to_string UTF-8 kodlar/çözer *)
+let show_exn f = try f () with Invalid_argument m -> "Invalid_argument " ++ m | Not_found -> "Not_found"
+
+let () =
+  let b = Bytes.make 5 'a' in
+  Bytes.set b 1 'b'; Bytes.set b 3 'z';
+  print_endline (Bytes.to_string b);
+  print_int (Bytes.length b); print_newline ();
+  print_endline (Char.to_string (Bytes.get b 1));
+  print_endline (show_exn (fun () -> Char.to_string (Bytes.get b 5)));
+  print_endline (show_exn (fun () -> Bytes.set b (0 - 1) 'x'; "ok"));
+  print_endline (show_exn (fun () -> Bytes.set b 0 'ğ'; "ok"));
+  print_endline (show_exn (fun () -> Bytes.set b 0 '日'; "bad"));
+  (* UTF-8: ğ iki bayt, ✓ üç bayt, 😀 dört bayt *)
+  let u = Bytes.of_string "ağ✓😀" in
+  print_int (Bytes.length u); print_newline ();
+  print_int (Bytes.get_uint8 u 1); print_char ' '; print_int (Bytes.get_uint8 u 2); print_newline ();
+  print_endline (Bytes.to_string u);
+  print_endline (Bytes.to_string (Bytes.sub u 0 3));
+  print_endline (Bytes.sub_string u 1 2 ++ "|" ++ Bytes.sub_string u 3 3);
+  (* geçersiz UTF-8 U+FFFD olur *)
+  let bad = Bytes.of_string "ab" in
+  Bytes.set_uint8 bad 1 200;
+  print_endline (Bytes.to_string bad);
+  (* kopya, doldurma, blit *)
+  let c = Bytes.copy b in
+  Bytes.fill c 0 5 '-';
+  print_endline (Bytes.to_string b ++ " " ++ Bytes.to_string c);
+  let d = Bytes.of_string "hello world" in
+  Bytes.blit d 0 d 6 5;
+  print_endline (Bytes.to_string d);
+  Bytes.blit_string "XY" 0 d 0 2;
+  print_endline (Bytes.to_string d);
+  print_endline (show_exn (fun () -> Bytes.blit d 0 d 10 5; "ok"));
+  let e = Bytes.extend (Bytes.of_string "mid") 2 3 in
+  print_int (Bytes.length e); print_endline (" " ++ Bytes.sub_string e 2 3);
+  print_endline (Bytes.to_string (Bytes.concat (Bytes.of_string ", ") [Bytes.of_string "a"; Bytes.of_string "b"; Bytes.of_string "c"]));
+  print_endline (Bytes.to_string (Bytes.cat (Bytes.of_string "ab") (Bytes.of_string "cd")));
+  (* yüksek mertebeden *)
+  print_endline (Bytes.to_string (Bytes.map Char.uppercase_ascii (Bytes.of_string "shout")));
+  print_endline (Bytes.to_string (Bytes.mapi (fun i ch -> if i mod 2 = 0 then Char.uppercase_ascii ch else ch) (Bytes.of_string "abcdef")));
+  print_int (Bytes.fold_left (fun a ch -> a + Char.code ch) 0 (Bytes.of_string "abc")); print_newline ();
+  print_endline (string_of_bool (Bytes.exists (fun ch -> ch = 'x') (Bytes.of_string "abx")) ++ string_of_bool (Bytes.for_all (fun ch -> ch = 'a') (Bytes.of_string "aab")));
+  Bytes.iteri (fun i ch -> print_int i; print_char ch) (Bytes.of_string "xyz"); print_newline ();
+  (* arama *)
+  let h = Bytes.of_string "banana" in
+  print_int (Bytes.index h 'n'); print_int (Bytes.rindex h 'n'); print_int (Bytes.index_from h 3 'n'); print_newline ();
+  print_endline (string_of_bool (Bytes.contains h 'b') ++ string_of_bool (Bytes.contains h 'q'));
+  print_endline (show_exn (fun () -> string_of_int (Bytes.index h 'q')));
+  print_endline (Bytes.to_string (Bytes.trim (Bytes.of_string "  pad \n")) ++ "|");
+  print_endline (Bytes.to_string (Bytes.capitalize_ascii (Bytes.of_string "word")) ++ Bytes.to_string (Bytes.lowercase_ascii (Bytes.of_string "ABC")));
+  (* karşılaştırma *)
+  print_int (Bytes.compare (Bytes.of_string "abc") (Bytes.of_string "abd"));
+  print_int (Bytes.compare (Bytes.of_string "ab") (Bytes.of_string "abc"));
+  print_int (Bytes.compare (Bytes.of_string "z") (Bytes.of_string "a"));
+  print_endline (string_of_bool (Bytes.equal (Bytes.of_string "q") (Bytes.of_string "q")));
+  print_endline (string_of_bool (Bytes.starts_with (Bytes.of_string "ab") h) ++ string_of_bool (Bytes.starts_with (Bytes.of_string "ba") h) ++ string_of_bool (Bytes.ends_with (Bytes.of_string "na") h));
+  (* çok baytlı okuma/yazma *)
+  let w = Bytes.create 4 in
+  Bytes.set_uint16_le w 0 0x1234; Bytes.set_uint16_be w 2 0x1234;
+  print_int (Bytes.get_uint8 w 0); print_char ' '; print_int (Bytes.get_uint8 w 1); print_char ' ';
+  print_int (Bytes.get_uint8 w 2); print_char ' '; print_int (Bytes.get_uint8 w 3); print_newline ();
+  print_int (Bytes.get_uint16_le w 0); print_char ' '; print_int (Bytes.get_uint16_be w 2); print_newline ();
+  Bytes.set_int8 w 0 (0 - 3);
+  print_int (Bytes.get_int8 w 0); print_char ' '; print_int (Bytes.get_uint8 w 0); print_newline ();
+  (* Seq, Buffer *)
+  print_endline (String.of_seq (Bytes.to_seq (Bytes.of_seq (String.to_seq "seq"))));
+  let bf = Buffer.create 8 in
+  Buffer.add_bytes bf (Bytes.of_string "ab");
+  Buffer.add_subbytes bf (Bytes.of_string "wxyz") 1 2;
+  print_endline (Buffer.contents bf ++ " " ++ Bytes.to_string (Buffer.to_bytes bf))
