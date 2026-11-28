@@ -40,7 +40,8 @@ let at_run src =
 
 let atac_main () =
   match Sys.args () with
-  | [] -> if Tty.isatty () then repl_main () else print_endline "kullanım: atac dosya.ata [argümanlar]   (argümansız ve uçbirimde: REPL)"
+  | [] -> if Tty.isatty () then repl_main () else print_endline "kullanım: atac dosya.ata [argümanlar]   (argümansız ya da `atac repl`: REPL)"
+  | "repl" :: _ -> if Tty.isatty () then repl_main () else print_endline "REPL için bir uçbirim gerekir"
   | "--bcdump" :: path :: _ -> print_string (bd_run (read_file path))
   | "--emit-c" :: "--no-prune" :: path :: _ -> print_string (ec_run (read_file path) true)
   | "--emit-c" :: path :: _ -> print_string (ec_run (read_file path) false)

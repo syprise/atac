@@ -267,6 +267,7 @@ let () =
         else if a = "-b" || a = "--bytecode" then dump_bytecode := true
         else if a = "--vm" then use_vm := true
         else if a = "--interp" then use_vm := false
+        else if a = "repl" && i = 1 then () (* `atac repl`: dosyasız çalışır = REPL *)
         else if a = "--tokens" then tokens_only := true
         else if a = "--ast" then ast_only := true
         else if a = "--elab" || a = "--types" || a = "--exhaust" || a = "--desugar" || a = "--bcdump" || a = "--emit-c" then dump_mode := Some a
