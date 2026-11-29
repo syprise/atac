@@ -200,8 +200,7 @@ let rec expand_modules dir src seen =
           Buffer.add_string decls dep;
           if Sys.file_exists mli then
             Buffer.add_string decls
-              (Printf.sprintf " module type Sig_of_%s = sig %s end module %s : Sig_of_%s = struct %s end " n
-                 (one (read_file_raw mli)) n n (one ml))
+              (Printf.sprintf " module %s : sig %s end = struct %s end " n (one (read_file_raw mli)) (one ml))
           else Buffer.add_string decls (Printf.sprintf " module %s = struct %s end " n (one ml))
         end
       end)

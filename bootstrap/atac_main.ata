@@ -62,8 +62,7 @@ let rec pm_expand dir src seen =
             let mli = Filename.concat dir (base ++ ".mli") in
             decls := (!decls) ++ dep
               ++ (if pm_exists mli then
-                    " module type Sig_of_" ++ n ++ " = sig " ++ one (read_file mli) ++ " end module " ++ n ++ " : Sig_of_" ++ n
-                    ++ " = struct " ++ one ml ++ " end "
+                    " module " ++ n ++ " : sig " ++ one (read_file mli) ++ " end = struct " ++ one ml ++ " end "
                   else " module " ++ n ++ " = struct " ++ one ml ++ " end "))))
     (pm_cap_words src);
   !decls

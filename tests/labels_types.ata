@@ -1,0 +1,8 @@
+(* Etiket imzaları tip ek açıklamalarından (parametre, let ek açıklaması, sig); beklenen çıktı gerçek OCaml ile üretilmiştir *)
+let apply_to (f : x:int -> y:int -> int) = f ~y:2 ~x:10
+let g : a:int -> ?b:int -> unit -> int = fun ~a ?(b = 5) () -> a * b
+let () =
+  Printf.printf "%d\n" (apply_to (fun ~x ~y -> x - y));
+  let u = g ~a:3 () in
+  let v = g ~a:3 ~b:2 () in
+  Printf.printf "%d %d\n" u v

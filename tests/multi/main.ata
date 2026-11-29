@@ -1,3 +1,4 @@
 let () =
   let p = Geometry.make 3 4 in
-  Printf.printf "%d %s\n" (Geometry.dist2 p) Util.helper
+  let q = Geometry.scale ~by:2 p in
+  Printf.printf "%d %s %d\n" (Geometry.dist2 p) Util.helper (Geometry.dist2 q)

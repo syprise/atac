@@ -22,6 +22,9 @@ let method_arity : (string, int) Hashtbl.t = Hashtbl.create 16
 let module_path : string list ref = ref []
 let qual_name n = match !module_path with [] -> n | p -> String.concat "." (List.rev p) ^ "." ^ n
 
+(* parse_type'ın son okuduğu en dıştaki ok zincirinin parametre imzası: (tür, etiket); tür 0 konumsal, 1 etiketli, 2 isteğe bağlı *)
+let type_sig : (int * string) list ref = ref []
+
 let label_sigs : (string, (int * string) list) Hashtbl.t = Hashtbl.create 16
 
 let peek st = fst st.toks.(st.i)
@@ -178,17 +181,28 @@ let wrap_params params body ps =
 (* ------------------------------------------------------------ tip ifadeleri *)
 
 let rec parse_type st =
-  (* `x:t ->`, `~x:t ->` etiketleri yok sayılır; `?x:t` = `t option` *)
-  let opt =
+  (* `x:t ->`, `~x:t ->` etiketleri tipten silinir (imza `type_sig`e yazılır); `?x:t` = `t option` *)
+  let opt, lbl =
     match (peek st, peek_at st 1) with
-    | IDENT s, COLON when s <> "" && s.[0] <> '~' && s.[0] <> '?' -> ignore (bump st); ignore (bump st); false
+    | IDENT s, COLON when s <> "" && s.[0] <> '~' && s.[0] <> '?' -> ignore (bump st); ignore (bump st); (false, Some (1, s))
     | IDENT s, _ when String.length s > 2 && (s.[0] = '~' || s.[0] = '?') && s.[String.length s - 1] = ':' ->
-      ignore (bump st); s.[0] = '?'
-    | _ -> false
+      ignore (bump st);
+      (s.[0] = '?', Some ((if s.[0] = '?' then 2 else 1), String.sub s 1 (String.length s - 2)))
+    | _ -> (false, None)
   in
   let t = parse_type_tuple st in
   let t = if opt then TECon ("option", [ t ]) else t in
-  if eat st ARROW then TEArrow (t, parse_type st) else t
+  if eat st ARROW then begin
+    let r = parse_type st in
+    let rest = !type_sig in
+    type_sig := (match lbl with Some kl -> kl | None -> (0, "")) :: rest;
+    TEArrow (t, r)
+  end
+  else begin
+    type_sig := [];
+    t
+  end
+
 
 and parse_type_tuple st =
   let first = parse_type_app st in
@@ -294,6 +308,8 @@ and parse_type_atom st =
     err st
       (Printf.sprintf "tip bekleniyordu ama %s bulundu" (token_text other))
 
+let register_type_sig key = if List.exists (fun (k, _) -> k <> 0) !type_sig then Hashtbl.replace label_sigs key !type_sig
+
 let parse_type_string (s : string) : texpr =
   let st = { toks = Lexer.lex s; i = 0 } in
   parse_type st
@@ -386,7 +402,14 @@ and parse_pat_atom st =
     if eat st RPAREN then PUnit
     else begin
       let p = parse_pattern st in
-      let p = if eat st COLON then PAnnot (p, parse_type st) else p in
+      let p =
+        if eat st COLON then begin
+          let t = parse_type st in
+          (match p with PVar f -> register_type_sig (Syntax.name f) | _ -> ());
+          PAnnot (p, t)
+        end
+        else p
+      in
       expect st RPAREN "`)`";
       p
     end
@@ -1176,7 +1199,12 @@ and parse_binding st rec_ =
         else None
       in
       let ret =
-        if locabs = None && eat st COLON then Some (parse_type st) else None
+        if locabs = None && eat st COLON then begin
+          let t = parse_type st in
+          if !params = [] then register_type_sig (qual_name (Syntax.name name));
+          Some t
+        end
+        else None
       in
       if peek st = EQ then begin
         ignore (bump st);
@@ -1462,9 +1490,9 @@ and parse_module st =
       expect st RPAREN "`)`";
       params := (x, Some sg) :: !params
     done;
-    let msig = if eat st COLON then Some (parse_sigexpr st) else None in
-    expect st EQ "`=`";
     module_path := name :: !module_path;
+    let msig = (try if eat st COLON then Some (parse_sigexpr st) else None with e -> module_path := List.tl !module_path; raise e) in
+    expect st EQ "`=`";
     let body = (try parse_modexpr st with e -> module_path := List.tl !module_path; raise e) in
     module_path := List.tl !module_path;
     IModule { mname = name; mparams = List.rev !params; msig; mbody = body; mpos = ps }
@@ -1551,7 +1579,9 @@ and parse_sigexpr st =
            | _ -> err st "değer adı bekleniyordu"
          in
          expect st COLON "`:`";
-         items := SVal (name, parse_type st, ps) :: !items
+         let t = parse_type st in
+         register_type_sig (qual_name name);
+         items := SVal (name, t, ps) :: !items
        | TYPE ->
          let d, abs = parse_type_decl_gen st ~sig_:true in
          items := SType (d, abs) :: !items

@@ -10,6 +10,8 @@ let eof_prev = ref (1, 1)
 let module_path : string list ref = ref []
 let qual_name n = (match !module_path with [] -> n | p -> String.concat "." (List.rev p) ++ "." ++ n)
 
+let type_sig : (int * string) list ref = ref []
+
 let label_sigs : (string * (int * string) list) list ref = ref []
 let label_sigs_set name sg =
   label_sigs := (name, sg) :: List.filter (fun (n, _) -> n <> name) (!label_sigs)
@@ -229,6 +231,9 @@ let pkg_marker_of p =
     else None
   | _ -> None
 
+let register_type_sig key =
+  if List.exists (fun (k, _) -> k <> 0) (!type_sig) then label_sigs_set key (!type_sig) else ()
+
 let wrap_param p b ps =
   match pkg_marker_of p with
   | Some (m, sg, mp) ->
@@ -257,21 +262,25 @@ let wrap_params params body ps =
 (* ------------------------------------------------------------ tip ifadeleri *)
 
 let rec parse_type ts =
-  (* `x:t ->`, `~x:t ->` etiketleri yok sayılır; `?x:t` = `t option` *)
-  let (opt, tsa) =
+  (* `x:t ->`, `~x:t ->` etiketleri tipten silinir (imza `type_sig`e yazılır); `?x:t` = `t option` *)
+  let (opt, lbl, tsa) =
     (match (tk ts, peek_at ts 1) with
      | (IDENT s, COLON) ->
-       if s <> "" && String.get s 0 <> '~' && String.get s 0 <> '?' then (false, adv (adv ts)) else (false, ts)
+       if s <> "" && String.get s 0 <> '~' && String.get s 0 <> '?' then (false, Some (1, s), adv (adv ts)) else (false, None, ts)
      | (IDENT s, _) ->
        if String.length s > 2 && (String.get s 0 = '~' || String.get s 0 = '?') && String.get s (String.length s - 1) = ':'
-       then (String.get s 0 = '?', adv ts) else (false, ts)
-     | _ -> (false, ts))
+       then (String.get s 0 = '?', Some ((if String.get s 0 = '?' then 2 else 1), String.sub s 1 (String.length s - 2)), adv ts)
+       else (false, None, ts)
+     | _ -> (false, None, ts))
   in
   let (t0, ts1) = parse_type_tuple tsa in
   let t = if opt then TECon ("option", [t0]) else t0 in
   if tk ts1 = ARROW then
-    (let (r, ts2) = parse_type (adv ts1) in (TEArrow (t, r), ts2))
-  else (t, ts1)
+    (let (r, ts2) = parse_type (adv ts1) in
+     let rest = !type_sig in
+     type_sig := (match lbl with Some kl -> kl | None -> (0, "")) :: rest;
+     (TEArrow (t, r), ts2))
+  else (type_sig := []; (t, ts1))
 
 and parse_type_tuple ts =
   let (first, ts1) = parse_type_app ts in
@@ -465,7 +474,9 @@ and parse_pat_atom ts =
       (let (p, ts2) = parse_pattern ts1 in
        let (p2, ts3) =
          if tk ts2 = COLON then
-           (let (t, ts4) = parse_type (adv ts2) in (PAnnot (p, t), ts4))
+           (let (t, ts4) = parse_type (adv ts2) in
+            (match p with PVar f -> register_type_sig f | _ -> ());
+            (PAnnot (p, t), ts4))
          else (p, ts2)
        in
        let ts5 = expect ts3 RPAREN "`)`" in
@@ -1211,7 +1222,9 @@ and parse_binding ts rec_ =
        in
        let (ret, ts4) =
          if locabs = None && tk ts3 = COLON then
-           (let (t, ts) = parse_type (adv ts3) in (Some t, ts))
+           (let (t, ts) = parse_type (adv ts3) in
+            (if prms = [] then register_type_sig (qual_name name) else ());
+            (Some t, ts))
          else (None, ts3)
        in
        if tk ts4 = EQ then
@@ -1481,13 +1494,13 @@ and parse_module ts =
        else (List.rev acc, ts)
      in
      let (prms, ts3) = params ts2 [] in
+     module_path := name :: (!module_path);
      let (msig, ts4) =
        if tk ts3 = COLON then
          (let (sg, ts) = parse_sigexpr (adv ts3) in (Some sg, ts))
        else (None, ts3)
      in
      let ts5 = expect ts4 EQ "`=`" in
-     module_path := name :: (!module_path);
      let (body, ts6) = parse_modexpr ts5 in
      module_path := List.tl (!module_path);
      (IModule { mname = name; mparams = prms; msig = msig; mbody = body; mpl = fst mpos; mpc = snd mpos }, ts6))
@@ -1571,6 +1584,7 @@ and parse_sigexpr ts =
            in
            let ts4 = expect ts3 COLON "`:`" in
            let (t, ts5) = parse_type ts4 in
+           register_type_sig (qual_name name);
            loop ts5 (SVal (name, t, ps) :: acc)
          | TYPE ->
            let (d, abs, ts2) = parse_type_decl_gen ts true in
