@@ -65,6 +65,9 @@ let rec expr (e : expr) =
   | LetModVal (x, e, sg, b) -> par [ "LetModVal"; x; expr e; opt psg sg; expr b ]
   | LetModAlias (x, p, b) -> par [ "LetModAlias"; x; p; expr b ]
   | LocAbs (ns, t, b) -> par [ "LocAbs"; par ns; ty t; expr b ]
+  | LFun (k, l, p, b) -> par [ "LFun"; string_of_int k; l; pat p; expr b ]
+  | LApp (f, args, _) ->
+    par ("LApp" :: expr f :: List.map (fun (k, l, a) -> par [ string_of_int k; l; expr a ]) args)
 
 and binds bs = par (List.map (fun (x, e) -> par [ sy x; expr e ]) bs)
 and arm a = par [ "Arm"; pat a.pat; opt expr a.guard; expr a.body ]

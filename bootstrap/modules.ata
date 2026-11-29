@@ -265,6 +265,7 @@ let rec rn_texpr env te pos =
   | TEVar _ -> te
   | TEPack (sp, cs) -> TECon ((!pkg_hook) env sp cs pos, [])
   | TECon ("%app", args) -> TECon ("%app", map_lr (fun a -> rn_texpr env a pos) args)
+  | TECon (n, args) when is_label_con n -> TECon (n, map_lr (fun a -> rn_texpr env a pos) args)
   | TECon (n, args) ->
     let args2 = map_lr (fun a -> rn_texpr env a pos) args in
     TECon (res_t env n pos, args2)
@@ -874,6 +875,14 @@ let rec rn_expr env lo e =
       let b2 = rn_expr (pv_bind env p None) (bind_names lo (pat_vars p)) b in
       let p2 = rn_pat env p in
       Fun (p2, b2)
+    | LFun (k, l, p, b) ->
+      let b2 = rn_expr (pv_bind env p None) (bind_names lo (pat_vars p)) b in
+      let p2 = rn_pat env p in
+      LFun (k, l, p2, b2)
+    | LApp (f, args, _) ->
+      let args2 = map_lr (fun (k, l, a) -> (k, l, r a)) args in
+      let f2 = r f in
+      LApp (f2, args2, ref None)
     | Let (p, e1, e2) ->
       let e1' = r e1 in
       let known = pkg_of_expr env lo e1 in

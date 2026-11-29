@@ -1,0 +1,2 @@
+(* Etiketli argüman: işlevde olmayan etiket *)
+let apply (f : x:int -> int) = f ~y:1

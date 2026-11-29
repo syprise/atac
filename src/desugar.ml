@@ -147,6 +147,11 @@ let rec ce (scope : scope) (e : expr) : kexpr =
       let sc = anon :: scope in
       let arm = carm_of_pat sc p None body in
       KFun (KMatch (KLocal 0, [ arm ], msg_bind)))
+  | LFun (_, _, p, body) -> ce scope { e with e = Fun (p, body) }
+  | LApp (f, args, res) -> (
+    match !res with
+    | Some r -> ce scope r
+    | None -> ce scope (List.fold_left (fun f (_, _, a) -> { e = App (f, a); pos = f.pos }) f args))
   | Let (p, e1, e2) -> (
     let e1' = ce scope e1 in
     match strip_pat p with
@@ -215,7 +220,7 @@ let rec ce (scope : scope) (e : expr) : kexpr =
 
 and rec_rhs scope (r : expr) : kexpr =
   match (strip_expr r).e with
-  | Fun _ -> ce scope r
+  | Fun _ | LFun _ -> ce scope r
   | _ ->
     cerr
       "`let rec` ifadesinin sağ tarafı bir fonksiyon olmalı (örn. `let rec f x = ...`)"

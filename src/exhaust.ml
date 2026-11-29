@@ -234,7 +234,11 @@ let rec walk c (e : expr) =
   | Int _ | Float _ | Str _ | Char _ | Bool _ | Unit | Var _ | Con _ -> ()
   | Tuple es -> List.iter (walk c) es
   | App (f, a) -> walk c f; walk c a
-  | Fun (p, b) -> check_irrefutable c p e.pos; walk c b
+  | Fun (p, b) | LFun (_, _, p, b) -> check_irrefutable c p e.pos; walk c b
+  | LApp (f, args, res) -> (
+    match !res with
+    | Some r -> walk c r
+    | None -> walk c f; List.iter (fun (_, _, a) -> walk c a) args)
   | Let (p, e1, e2) ->
     check_irrefutable c p e1.pos;
     walk c e1;
