@@ -46,6 +46,9 @@ type texpr =
   | TEPack of string * (string * string list * texpr) list
     (* (module S) ya da (module S with type t = ...): birinci sınıf modül paket tipi *)
 
+(* etiketli ok tipi: `x:t -> r` = TEArrow (TECon ("~x", [t]), r); `?x:t -> r` = TEArrow (TECon ("?x", [t option]), r) *)
+let is_label_con n = String.length n > 1 && (n.[0] = '~' || n.[0] = '?')
+
 (* paket imzası: imza adı ve `with type` kısıtları (ad, parametreler, tip) *)
 type pksig = string * (string * string list * texpr) list
 
@@ -96,6 +99,11 @@ and expr_desc =
   | LetModVal of string * expr * pksig option * expr
     (* let module X = (val e : S) in body; imza yoksa `(val e)`: paket tipi yazımdan çıkarılır *)
   | LetModAlias of string * string * expr (* let module X = M in body *)
+  | LFun of int * string * pat * expr
+    (* etiketli parametre: tür 1 `~x`, 2 `?x`/`?(x = d)`; tip denetleyicisi etiketi ok tipine yazar, çalışma zamanında `Fun` gibidir *)
+  | LApp of expr * (int * string * expr) list * expr option ref
+    (* etiketli uygulama: argümanlar yazıldığı sırayla (tür 0 konumsal, 1 `~x:e`, 2 `?x:e`); tip denetleyicisi
+       çözülmüş konumsal uygulamayı hücreye yazar, desugar yalnızca onu okur *)
 
 and arm = { pat : pat; guard : expr option; body : expr }
 

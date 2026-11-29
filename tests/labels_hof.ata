@@ -1,0 +1,41 @@
+(* Etiketler tip denetleyicisinde çözülür: etiketli işlevler değer olarak geçer, tiplerde etiket taşınır;
+   beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+let mk () = fun ~x ~y -> x - y
+let app f = f ~x:10 ~y:1
+let app_opt f = f ~k:3 5
+let app_o f = f ?k:(Some 4) 5
+type ops = { sub : x:int -> y:int -> int; scale : ?by:int -> int -> int }
+let ops = { sub = (fun ~x ~y -> x - y); scale = (fun ?(by = 2) n -> n * by) }
+let f3 ~x ~y z = x * 100 + y * 10 + z
+let rec go ~acc ~n = if n = 0 then acc else go ~n:(n - 1) ~acc:(acc + n)
+let twice ~f x = f (f x)
+let fwd ?step n = match step with Some s -> n + s | None -> n + 1
+let wrap ?step n = fwd ?step n
+let wrap2 ?(step = 5) n = fwd ~step n
+module type S = sig
+  val h : a:int -> b:int -> int
+end
+module M : S = struct
+  let h ~a ~b = a * 10 + b
+end
+let () =
+  Printf.printf "%d\n" (mk () ~y:1 ~x:5);
+  Printf.printf "%d\n" (mk () ~x:5 ~y:1);
+  Printf.printf "%d %d\n" (app (fun ~x ~y -> x - y)) (app (fun ~x ~y -> x * y));
+  Printf.printf "%d %d\n" (app_opt (fun ~k n -> k + n)) (app_o (fun ?(k = 0) n -> k * n));
+  let fs = [ (fun ~a ~b -> a * 10 + b); (fun ~a ~b -> a + b) ] in
+  List.iter (fun f -> Printf.printf "%d\n" (f ~a:1 ~b:2)) fs;
+  Printf.printf "%d %d\n" (ops.sub ~y:1 ~x:2) (ops.sub ~x:2 ~y:1);
+  Printf.printf "%d %d\n" (ops.scale 4) (ops.scale ~by:3 4);
+  let g = f3 ~y:2 in
+  Printf.printf "%d %d\n" (g ~x:1 3) (g 3 ~x:1);
+  Printf.printf "%d\n" (f3 3 ~y:2 ~x:1);
+  let k = f3 7 in
+  Printf.printf "%d\n" (k ~x:1 ~y:2);
+  Printf.printf "%d\n" (go ~n:4 ~acc:0);
+  Printf.printf "%d %d\n" (twice ~f:(fun v -> v + 3) 1) (twice 1 ~f:(fun v -> v * 5));
+  Printf.printf "%d %d %d %d\n" (wrap 1) (wrap ~step:10 1) (wrap2 1) (wrap2 ~step:7 1);
+  Printf.printf "%d %d\n" (M.h ~a:1 ~b:2) (M.h ~b:2 ~a:1);
+  let apply2 (f : x:int -> y:int -> int) = f ~y:3 ~x:9 in
+  Printf.printf "%d\n" (apply2 (fun ~x ~y -> x - y));
+  ()

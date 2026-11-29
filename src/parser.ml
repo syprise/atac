@@ -161,7 +161,7 @@ let starts_param st = starts_pat_atom st || peek st = OP "?" || (peek st = OP "~
 (* parametre listesi (kaynak sırasıyla): `?(x = d)` varsayılanı `match %o_x with Some v -> v | None -> d` ile açılır *)
 let wrap_params params body ps =
   List.fold_right
-    (fun (k, _l, p, d) acc ->
+    (fun (k, l, p, d) acc ->
       match (k, d, p) with
       | 2, Some e, PVar x ->
         let o = sym ("%o_" ^ name x) in
@@ -174,14 +174,18 @@ let wrap_params params body ps =
                    { pat = PCon (sym "None", None, ps); guard = None; body = e } ] ))
             ps
         in
-        mk (Fun (PVar o, mk (Let (PVar x, m, acc)) ps)) ps
-      | _ -> wrap_param p acc ps)
+        mk (LFun (2, l, PVar o, mk (Let (PVar x, m, acc)) ps)) ps
+      | _ -> (
+        match wrap_param p acc ps with
+        | { e = Fun (p', b'); _ } when k <> 0 -> mk (LFun (k, l, p', b')) ps
+        | r -> r))
     params body
 
 (* ------------------------------------------------------------ tip ifadeleri *)
 
 let rec parse_type st =
-  (* `x:t ->`, `~x:t ->` etiketleri tipten silinir (imza `type_sig`e yazılır); `?x:t` = `t option` *)
+  (* `x:t ->`, `~x:t ->` etiketli ok tipi olur (`TECon ("~x", [t])`); `?x:t` = `TECon ("?x", [t option])`;
+     imza ipucu ayrıca `type_sig`e yazılır *)
   let opt, lbl =
     match (peek st, peek_at st 1) with
     | IDENT s, COLON when s <> "" && s.[0] <> '~' && s.[0] <> '?' -> ignore (bump st); ignore (bump st); (false, Some (1, s))
@@ -196,7 +200,13 @@ let rec parse_type st =
     let r = parse_type st in
     let rest = !type_sig in
     type_sig := (match lbl with Some kl -> kl | None -> (0, "")) :: rest;
-    TEArrow (t, r)
+    let dom =
+      match lbl with
+      | Some (1, l) -> TECon ("~" ^ l, [ t ])
+      | Some (2, l) -> TECon ("?" ^ l, [ t ])
+      | _ -> t
+    in
+    TEArrow (dom, r)
   end
   else begin
     type_sig := [];
@@ -894,9 +904,16 @@ and parse_param st =
     ignore (bump st);
     expect st LPAREN "`(`";
     let x = match bump st with IDENT x -> x | _ -> err st "etiketli parametre adı bekleniyordu" in
-    if eat st COLON then ignore (parse_type st);
+    let p =
+      if eat st COLON then begin
+        let t = parse_type st in
+        register_type_sig (qual_name x);
+        PAnnot (PVar (sym x), t)
+      end
+      else PVar (sym x)
+    in
     expect st RPAREN "`)`";
-    (1, x, PVar (sym x), None)
+    (1, x, p, None)
   | OP "?" ->
     ignore (bump st);
     expect st LPAREN "`(`";
@@ -957,45 +974,12 @@ and parse_app st =
          | None -> None))
     | _ -> None
   in
+  (* etiketler tip denetleyicisinde çözülür: etiketli argüman ya da imza ipucu (etiketli tanımı görünen ad) varsa
+     uygulama `LApp` olur (başı değişken/yapıcı olmayan ifadeler de: kayıt alanı, parantezli ifade...); konumsal çevrim tip denetiminden sonra desugar'a hücreden gelir *)
   let labeled = List.exists (fun (k, _, _) -> k <> 0) args in
-  match sg with
-  | None ->
-    if labeled then err st "etiketli argümanlar yalnızca tanımı görünen (etiketli parametreli) işlevlere uygulanabilir";
-    List.fold_left (fun f (_, _, a) -> mk (App (f, a)) f.pos) f args
-  | Some sg ->
-    let p = f.pos in
-    let pos_args = ref (List.filter_map (fun (k, _, e) -> if k = 0 then Some e else None) args) in
-    let lab = ref (List.filter_map (fun (k, l, e) -> if k <> 0 then Some (l, (k, e)) else None) args) in
-    let out = ref [] in
-    let stop = ref false in
-    let rec go sgl =
-      match sgl with
-      | [] -> ()
-      | (k, l) :: later ->
-        if not !stop then begin
-          (match k with
-           | 0 -> (match !pos_args with e :: r -> out := e :: !out; pos_args := r | [] -> stop := true)
-           | 1 -> (
-             match List.assoc_opt l !lab with
-             | Some (_, e) -> out := e :: !out; lab := List.remove_assoc l !lab
-             | None -> stop := true)
-           | _ -> (
-             match List.assoc_opt l !lab with
-             | Some (kk, e) ->
-               out := (if kk = 1 then mk (App (mk (Con (sym "Some")) p, e)) p else e) :: !out;
-               lab := List.remove_assoc l !lab
-             | None ->
-               if !pos_args <> [] || List.exists (fun (l2, _) -> List.exists (fun (_, l3) -> l3 = l2) later) !lab then
-                 out := mk (Con (sym "None")) p :: !out
-               else stop := true));
-          go later
-        end
-    in
-    go sg;
-    (match !lab with
-     | (l, _) :: _ -> err st (Printf.sprintf "`%s` etiketi bu işlevde yok ya da sırası uygun değil" l)
-     | [] -> ());
-    List.fold_left (fun f a -> mk (App (f, a)) f.pos) f (List.rev !out @ !pos_args)
+  if args = [] then f
+  else if labeled || sg <> None || (match f.e with Var _ | Con _ | App _ -> false | _ -> true) then mk (LApp (f, args, ref None)) f.pos
+  else List.fold_left (fun f (_, _, a) -> mk (App (f, a)) f.pos) f args
 
 (* önek `!`: uygulamadan da `.` alan erişiminden de sıkı bağlanır (`f !x`, `!r.a` = `(!r).a`) *)
 and parse_bang st =

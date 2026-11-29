@@ -206,6 +206,7 @@ let rec rn_texpr env te pos =
   | TEVar _ -> te
   | TEPack (sp, cs) -> TECon (!pkg_hook env sp cs pos, [])
   | TECon ("%app", args) -> TECon ("%app", List.map (fun a -> rn_texpr env a pos) args)
+  | TECon (n, args) when is_label_con n -> TECon (n, List.map (fun a -> rn_texpr env a pos) args)
   | TECon (n, args) -> TECon (res_t env n pos, List.map (fun a -> rn_texpr env a pos) args)
   | TEArrow (a, b) -> TEArrow (rn_texpr env a pos, rn_texpr env b pos)
   | TETuple ts -> TETuple (List.map (fun a -> rn_texpr env a pos) ts)
@@ -854,6 +855,9 @@ let rec rn_expr env (lo : SS.t) (e : expr) : expr =
     | Match (s, arms) -> Match (r s, List.concat_map (rn_arm env lo) arms)
     | Seq (a, b) -> Seq (r a, r b)
     | Annot (x, te) -> Annot (r x, rn_texpr env te e.pos)
+    | LFun (k, l, p, b) ->
+      LFun (k, l, rn_pat env p, rn_expr (pv_bind env p None) (bind_names lo (pat_vars p)) b)
+    | LApp (f, args, _) -> LApp (r f, List.map (fun (k, l, a) -> (k, l, r a)) args, ref None)
     | LocAbs (ns, te, x) ->
       (* yerel soyut tip adları tip ortamında bilinmez: ad aynen bırakılır *)
       LocAbs (ns, rn_texpr env te e.pos, r x)
