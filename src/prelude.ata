@@ -2344,6 +2344,137 @@ let getenv name =
   match Sys.getenv_list name with
   | [] -> raise Not_found
   | v :: _ -> v
+
+let argv = Array.of_list ("atac" :: Sys.args ())
+let executable_name = "atac"
+let os_type = "Unix"
+let unix = true
+let win32 = false
+let cygwin = false
+let word_size = 64
+let int_size = 63
+let big_endian = false
+let max_string_length = 4611686018427387903
+let max_array_length = 4611686018427387903
+let ocaml_version = "5.5.0"
+let quote_arg s = "'" ++ String.concat "'\\''" (String.split_on_char '\'' s) ++ "'"
+let capture_counter = ref 0
+(* kabuk komutunun çıkış kodu ve stdout'u (geçici dosya üzerinden) *)
+let capture cmd =
+  capture_counter := !capture_counter + 1;
+  let f = "/tmp/atac_cap_" ++ string_of_int (int_of_float (Sys.time () *. 1000000.0)) ++ "_" ++ string_of_int (Sys.time_of_day ()) ++ "_" ++ string_of_int !capture_counter in
+  let rc = Sys.command (cmd ++ " > " ++ quote_arg f ++ " 2>/dev/null") in
+  let out = (try read_file f with Failure _ -> "") in
+  ignore (Sys.command ("rm -f " ++ quote_arg f));
+  (rc, out)
+let file_exists p = Sys.command ("test -e " ++ quote_arg p ++ " 2>/dev/null") = 0
+let is_directory p =
+  if Sys.command ("test -e " ++ quote_arg p) <> 0 then raise (Sys_error (p ++ ": No such file or directory"))
+  else Sys.command ("test -d " ++ quote_arg p) = 0
+let is_regular_file p = Sys.command ("test -f " ++ quote_arg p) = 0
+let chk p rc what = if rc <> 0 then raise (Sys_error (p ++ ": " ++ what))
+let remove p = chk p (Sys.command ("rm " ++ quote_arg p ++ " 2>/dev/null")) "No such file or directory"
+let rename a b = chk a (Sys.command ("mv " ++ quote_arg a ++ " " ++ quote_arg b ++ " 2>/dev/null")) "No such file or directory"
+let mkdir p (_ : int) = chk p (Sys.command ("mkdir " ++ quote_arg p ++ " 2>/dev/null")) "File exists"
+let rmdir p = chk p (Sys.command ("rmdir " ++ quote_arg p ++ " 2>/dev/null")) "Directory not empty"
+let readdir p =
+  let (rc, out) = capture ("ls -1A " ++ quote_arg p) in
+  chk p rc "No such file or directory";
+  Array.of_list (List.filter (fun x -> x <> "") (String.split_on_char '\n' out))
+let getcwd () =
+  let (_, out) = capture "pwd" in
+  String.trim out
+let command cmd = Sys.command cmd
+end
+
+module Filename = struct
+let current_dir_name = "."
+let parent_dir_name = ".."
+let dir_sep = "/"
+let is_dir_sep s i = String.get s i = '/'
+let is_relative p = not (String.length p > 0 && String.get p 0 = '/')
+let is_implicit p =
+  is_relative p
+  && not (String.starts_with "./" p || String.starts_with "../" p || p = "." || p = "..")
+let strip_trailing p =
+  let rec go n = if n > 1 && String.get p (n - 1) = '/' then go (n - 1) else n in
+  String.sub p 0 (go (String.length p))
+let basename p =
+  if p = "" then "."
+  else begin
+    let q = strip_trailing p in
+    if q = "/" then "/"
+    else match String.rindex_opt q '/' with
+      | None -> q
+      | Some i -> String.sub q (i + 1) (String.length q - i - 1)
+  end
+let dirname p =
+  if p = "" then "."
+  else begin
+    let q = strip_trailing p in
+    if q = "/" then "/"
+    else match String.rindex_opt q '/' with
+      | None -> "."
+      | Some i -> if i = 0 then "/" else strip_trailing (String.sub q 0 i)
+  end
+let concat d f =
+  let n = String.length d in
+  if n = 0 || String.get d (n - 1) = '/' then d ++ f else d ++ "/" ++ f
+let extension name =
+  let b = basename name in
+  match String.rindex_opt b '.' with
+  | Some i when i > 0 -> String.sub b i (String.length b - i)
+  | _ -> ""
+let remove_extension name =
+  let e = extension name in
+  if e = "" then name else String.sub name 0 (String.length name - String.length e)
+let chop_extension name =
+  let e = extension name in
+  if e = "" then invalid_arg "Filename.chop_extension" else String.sub name 0 (String.length name - String.length e)
+let check_suffix name suff = String.ends_with suff name
+let chop_suffix name suff =
+  if check_suffix name suff then String.sub name 0 (String.length name - String.length suff)
+  else invalid_arg "Filename.chop_suffix"
+let chop_suffix_opt suffix name = if check_suffix name suffix then Some (chop_suffix name suffix) else None
+let quote = Sys.quote_arg
+let get_temp_dir_name () = match Sys.getenv_opt "TMPDIR" with Some d when d <> "" -> d | _ -> "/tmp"
+let temp_dir_name = get_temp_dir_name ()
+let set_temp_dir_name (_ : string) = ()
+let temp_file prefix suffix =
+  let (rc, out) = Sys.capture ("mktemp " ++ Sys.quote_arg (concat (get_temp_dir_name ()) (prefix ++ "XXXXXX"))) in
+  if rc <> 0 then raise (Sys_error "Filename.temp_file: mktemp failed")
+  else begin
+    let path = String.trim out in
+    if suffix = "" then path
+    else begin Sys.rename path (path ++ suffix); path ++ suffix end
+  end
+let temp_dir prefix suffix =
+  let (rc, out) = Sys.capture ("mktemp -d " ++ Sys.quote_arg (concat (get_temp_dir_name ()) (prefix ++ "XXXXXX"))) in
+  if rc <> 0 then raise (Sys_error "Filename.temp_dir: mktemp failed")
+  else begin
+    let path = String.trim out in
+    if suffix = "" then path
+    else begin Sys.rename path (path ++ suffix); path ++ suffix end
+  end
+end
+
+module Unix = struct
+type process_status = WEXITED of int | WSIGNALED of int | WSTOPPED of int
+let time () =
+  let (_, out) = Sys.capture "date +%s" in
+  float_of_string (String.trim out)
+let gettimeofday () =
+  let (rc, out) = Sys.capture "perl -MTime::HiRes=time -e 'printf \"%.6f\", time'" in
+  if rc = 0 then float_of_string (String.trim out) else time ()
+let sleepf (t : float) = ignore (Sys.command ("sleep " ++ string_of_float t))
+let sleep (n : int) = ignore (Sys.command ("sleep " ++ string_of_int n))
+let getcwd = Sys.getcwd
+let system cmd = let rc = Sys.command cmd in if rc >= 128 then WSIGNALED (rc - 128) else WEXITED rc
+let getenv = Sys.getenv
+let unlink = Sys.remove
+let rmdir = Sys.rmdir
+let rename = Sys.rename
+let mkdir = Sys.mkdir
 end
 
 module Random = struct

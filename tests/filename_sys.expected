@@ -1,0 +1,24 @@
+"a/b/c.txt": base="c.txt" dir="a/b" ext=".txt" rm="a/b/c" rel=true impl=true
+"/": base="/" dir="/" ext="" rm="/" rel=false impl=false
+"": base="." dir="." ext="" rm="" rel=true impl=true
+"foo": base="foo" dir="." ext="" rm="foo" rel=true impl=true
+"/usr/lib/": base="lib" dir="/usr" ext="" rm="/usr/lib/" rel=false impl=false
+"a//b": base="b" dir="a" ext="" rm="a//b" rel=true impl=true
+"x.tar.gz": base="x.tar.gz" dir="." ext=".gz" rm="x.tar" rel=true impl=true
+".bashrc": base=".bashrc" dir="." ext="" rm=".bashrc" rel=true impl=true
+"dir.d/file": base="file" dir="dir.d" ext="" rm="dir.d/file" rel=true impl=true
+"a.": base="a." dir="." ext="." rm="a" rel=true impl=true
+"/a": base="a" dir="/" ext="" rm="/a" rel=false impl=false
+"a/": base="a" dir="." ext="" rm="a/" rel=true impl=true
+"./x": base="x" dir="." ext="" rm="./x" rel=true impl=false
+"../y": base="y" dir=".." ext="" rm="../y" rel=true impl=false
+"a/b" "a/b" "b"
+true false
+"x"
+"'it'\\''s'"
+invalid
+true true false
+g.txt
+not empty
+false
+remove failed

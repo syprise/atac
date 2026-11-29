@@ -1,0 +1,25 @@
+(* Filename ve Sys dosya işlemleri; beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+let () =
+  let ps = ["a/b/c.txt"; "/"; ""; "foo"; "/usr/lib/"; "a//b"; "x.tar.gz"; ".bashrc"; "dir.d/file"; "a."; "/a"; "a/"; "./x"; "../y"] in
+  List.iter (fun p ->
+    Printf.printf "%S: base=%S dir=%S ext=%S rm=%S rel=%b impl=%b\n" p (Filename.basename p) (Filename.dirname p)
+      (Filename.extension p) (Filename.remove_extension p) (Filename.is_relative p) (Filename.is_implicit p)) ps;
+  Printf.printf "%S %S %S\n" (Filename.concat "a" "b") (Filename.concat "a/" "b") (Filename.concat "" "b");
+  Printf.printf "%b %b\n" (Filename.check_suffix "x.ml" ".ml") (Filename.check_suffix "x.ml" ".mli");
+  Printf.printf "%S\n" (Filename.chop_suffix "x.ml" ".ml");
+  Printf.printf "%S\n" (Filename.quote "it's");
+  (try ignore (Filename.chop_extension "noext") with Invalid_argument _ -> print_endline "invalid");
+  let d = Filename.temp_file "atac_t" ".d" in
+  Sys.remove d;
+  Sys.mkdir d 0o755;
+  Printf.printf "%b %b %b\n" (Sys.file_exists d) (Sys.is_directory d) (Sys.file_exists (Filename.concat d "nope"));
+  let f = Filename.concat d "f.txt" in
+  let oc = open_out f in
+  output_string oc "hi\n"; close_out oc;
+  Sys.rename f (Filename.concat d "g.txt");
+  Array.iter print_endline (let a = Sys.readdir d in Array.sort compare a; a);
+  (try Sys.rmdir d with Sys_error _ -> print_endline "not empty");
+  Sys.remove (Filename.concat d "g.txt");
+  Sys.rmdir d;
+  Printf.printf "%b\n" (Sys.file_exists d);
+  (try Sys.remove d with Sys_error _ -> print_endline "remove failed")

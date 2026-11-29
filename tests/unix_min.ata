@@ -1,0 +1,10 @@
+(* Unix (en az): time, gettimeofday, sleepf, system, getcwd *)
+let () =
+  let t = Unix.time () in
+  Printf.printf "%b\n" (t > 1.7e9);
+  let g = Unix.gettimeofday () in
+  Printf.printf "%b\n" (g >= t);
+  Unix.sleepf 0.01;
+  (match Unix.system "exit 3" with Unix.WEXITED n -> Printf.printf "exit %d\n" n | _ -> print_endline "other");
+  (match Unix.system "true" with Unix.WEXITED 0 -> print_endline "ok" | _ -> print_endline "fail");
+  Printf.printf "%b\n" (Unix.getcwd () = Sys.getcwd () && String.length (Sys.getcwd ()) > 0)
