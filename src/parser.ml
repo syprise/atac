@@ -102,6 +102,38 @@ let wrap_param p b ps =
     mk (Fun (PVar v, mk (LetModVal (m, mk (Var v) mp, Some sg, b)) ps)) ps
   | None -> mk (Fun (p, b)) ps
 
+let is_pv c = String.length c > 3 && String.sub c 0 3 = "PV_"
+
+let rec pat_has_pv p =
+  match p with
+  | PCon (c, a, _) -> is_pv (Syntax.name c) || (match a with Some q -> pat_has_pv q | None -> false)
+  | PTuple ps -> List.exists pat_has_pv ps
+  | POr (a, b) -> pat_has_pv a || pat_has_pv b
+  | PAs (q, _) -> pat_has_pv q
+  | PAnnot (q, _) -> pat_has_pv q
+  | _ -> false
+
+let rec irrefutable p =
+  match p with
+  | PWild | PVar _ -> true
+  | PAs (q, _) -> irrefutable q
+  | PAnnot (q, _) -> irrefutable q
+  | _ -> false
+
+(* polimorfik varyant desenleri: tüm program etiketleri tek tipte olduğundan, kapsayıcı olmayan eşlemeye çalışma
+   zamanı hatası veren bir son kol eklenir (kapsamlılık denetimi bu tipte yanlış uyarı vermesin) *)
+let pv_complete arms ps =
+  if List.exists (fun a -> pat_has_pv a.pat) arms && not (List.exists (fun a -> a.guard = None && irrefutable a.pat) arms) then
+    arms
+    @ [ { pat = PWild; guard = None;
+          body =
+            mk
+              (App
+                 ( mk (Var (sym "raise")) ps,
+                   mk (App (mk (Con (sym "Match_failure")) ps, mk (Str "polimorfik varyant eşlemesi: etiket kapsanmıyor") ps)) ps ))
+              ps } ]
+  else arms
+
 let starts_param st = starts_pat_atom st || peek st = OP "?" || (peek st = OP "~" && peek_at st 1 = LPAREN)
 
 (* parametre listesi (kaynak sırasıyla): `?(x = d)` varsayılanı `match %o_x with Some v -> v | None -> d` ile açılır *)
@@ -204,6 +236,18 @@ and parse_type_atom st =
   match peek st with
   | TYVAR v -> ignore (bump st); TEVar v
   | IDENT n -> ignore (bump st); TECon (n, [])
+  | LBRACKET ->
+    (* polimorfik varyant tipi `[ `A | `B of t ]`, `[> ...]`, `[< ...]` tek bir tipe (polyvar) indirgenir *)
+    ignore (bump st);
+    let depth = ref 1 in
+    while !depth > 0 do
+      (match bump st with
+       | LBRACKET -> incr depth
+       | RBRACKET -> decr depth
+       | EOF -> err st "polimorfik varyant tipi kapanmıyor"
+       | _ -> ())
+    done;
+    TECon ("polyvar", [])
   | LPAREN when peek_at st 1 = MODULE ->
     (* paket tipi: (module S) *)
     ignore (bump st);
@@ -283,6 +327,7 @@ and parse_pat_app st =
       then Some (parse_pat_atom st)
       else None
     in
+    let arg = if arg = None && is_pv c then Some PWild else arg in
     PCon (sym c, arg, ps)
   | _ -> parse_pat_atom st
 
@@ -291,7 +336,7 @@ and parse_pat_atom st =
   match bump st with
   | UNDERSCORE -> PWild
   | IDENT s -> PVar (sym s)
-  | UIDENT c -> PCon (sym c, None, ps)
+  | UIDENT c -> PCon (sym c, (if is_pv c then Some PWild else None), ps)
   | INT n -> PInt n
   | OP "-" -> (
     match bump st with
@@ -431,14 +476,14 @@ and parse_nonseq st =
     wrap_params (List.rev !params) body ps
   | FUNCTION ->
     ignore (bump st);
-    let arms = parse_arms st in
+    let arms = pv_complete (parse_arms st) ps in
     let v = sym "$f" in
     mk (Fun (PVar v, mk (Match (mk (Var v) ps, arms)) ps)) ps
   | MATCH ->
     ignore (bump st);
     let scrut = parse_expr st in
     expect st WITH "`with`";
-    let arms = parse_arms st in
+    let arms = pv_complete (parse_arms st) ps in
     mk (Match (scrut, arms)) ps
   | TRY ->
     ignore (bump st);
@@ -716,6 +761,13 @@ and parse_app st =
     args := parse_arg st :: !args
   done;
   let args = List.rev !args in
+  (* `A e  ==>  PV_A e (etiket başta ise ilk argüman yüküdür) *)
+  let f, args =
+    match (f.e, args) with
+    | App ({ e = Con c; _ } as ce, { e = Unit; _ }), (0, _, a) :: rest when is_pv (Syntax.name c) ->
+      (mk (App (ce, a)) f.pos, rest)
+    | _ -> (f, args)
+  in
   let sg =
     match f.e with
     | Var v ->
@@ -833,7 +885,7 @@ and parse_atom0 st =
   | TRUE -> mk (Bool true) ps
   | FALSE -> mk (Bool false) ps
   | IDENT s -> mk (Var (sym s)) ps
-  | UIDENT s -> mk (Con (sym s)) ps
+  | UIDENT s -> if is_pv s then mk (App (mk (Con (sym s)) ps, mk Unit ps)) ps else mk (Con (sym s)) ps
   | BEGIN ->
     let e = parse_expr st in
     expect st END "`end`";
@@ -1346,6 +1398,10 @@ and parse_sigexpr st =
 
 let parse_program (src : string) : item list =
   let st = { toks = Lexer.lex src; i = 0 } in
+  (* kullanılan polimorfik varyant etiketleri (ilk görünme sırasıyla) tek bir tipte toplanır *)
+  let tags = ref [] in
+  Array.iter (fun (t, _) -> match t with UIDENT s when is_pv s && not (List.mem s !tags) -> tags := s :: !tags | _ -> ()) st.toks;
+  let tags = List.rev !tags in
   let items = ref [] in
   let fin = ref false in
   while not !fin do
@@ -1362,4 +1418,11 @@ let parse_program (src : string) : item list =
              (token_text t))
     end
   done;
-  List.rev !items
+  let body = List.rev !items in
+  if tags = [] then body
+  else
+    IType
+      { tname = "polyvar"; params = [];
+        tbody = Variant (List.map (fun t -> (sym t, Some (TECon ("unit", [])))) tags);
+        tpos = { line = 1; col = 1 } }
+    :: body

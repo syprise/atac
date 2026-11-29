@@ -332,6 +332,14 @@ let lex (src : string) : (token * pos) array =
         if peek 0 = Some ';' then (ignore (bump ()); push SEMISEMI pos)
         else push SEMI pos
       end
+      else if c = '`' && (match peek 1 with Some d -> is_lower d || is_upper d | None -> false) then begin
+        (* polimorfik varyant etiketi: `A  ==>  UIDENT "PV_A" *)
+        ignore (bump ());
+        let b = Buffer.create 8 in
+        Buffer.add_string b "PV_";
+        while_peek is_ident_char (fun d -> Buffer.add_char b d);
+        push (UIDENT (Buffer.contents b)) pos
+      end
       else if (c = '~' || c = '?') && (match peek 1 with Some d -> is_lower d || d = '_' | None -> false) then begin
         (* etiketli argüman: `~x`, `~x:`, `?x`, `?x:` tek IDENT jetonu olarak (başındaki ~/? ve sondaki : ile) *)
         ignore (bump ());

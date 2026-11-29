@@ -436,6 +436,8 @@ let record_inst st fs pos : ty * (field_info -> ty) =
     let vars = Array.init i0.f_arity (fun _ -> fresh st) in
     (subst vars i0.f_res, fun i -> subst vars i.f_ty)
 
+let is_pv_name c = String.length c > 3 && String.sub c 0 3 = "PV_"
+
 let rec infer_pat st p expected binds ctx : (sym * ty) list =
   match p with
   | PWild -> binds
@@ -524,6 +526,7 @@ let rec infer_pat st p expected binds ctx : (sym * ty) list =
     if info.gadt then unify_pat_at pos expected res else unify_at pos expected res;
     match (info.arg, arg) with
     | None, None -> binds
+    | Some _, Some p when is_pv_name (name c) -> infer_pat st p (fresh st) binds pos
     | Some a, Some p -> infer_pat st p (subst vars a) binds pos
     | Some _, None ->
       terr pos (Printf.sprintf "`%s` yapıcısı bir argüman almalı" (name c))
@@ -676,6 +679,7 @@ let rec infer st env (e : expr) : ty =
     let vars = Array.init info.cn (fun _ -> fresh st) in
     let res = subst vars info.res in
     match info.arg with
+    | Some _ when is_pv_name (name c) -> arrow (fresh st) res
     | Some a -> arrow (subst vars a) res
     | None -> res)
   | Tuple es -> TyTuple (List.map (infer st env) es)

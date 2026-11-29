@@ -110,6 +110,38 @@ let take_op_paren ts =
 let mk e p = let (l, c) = p in { e = e; l = l; c = c }
 let pos_e x = (x.l, x.c)
 
+let is_pv c = String.length c > 3 && String.sub c 0 3 = "PV_"
+
+let rec pat_has_pv p =
+  match p with
+  | PCon (c, a, _) -> is_pv c || (match a with Some q -> pat_has_pv q | None -> false)
+  | PTuple ps -> List.exists pat_has_pv ps
+  | POr (a, b) -> pat_has_pv a || pat_has_pv b
+  | PAs (q, _) -> pat_has_pv q
+  | PAnnot (q, _) -> pat_has_pv q
+  | _ -> false
+
+let rec irrefutable p =
+  match p with
+  | PWild -> true
+  | PVar _ -> true
+  | PAs (q, _) -> irrefutable q
+  | PAnnot (q, _) -> irrefutable q
+  | _ -> false
+
+let pv_complete arms ps =
+  if List.exists (fun a -> pat_has_pv a.pat) arms && not (List.exists (fun a -> a.guard = None && irrefutable a.pat) arms) then
+    arms
+    @ [ { pat = PWild; guard = None;
+          body =
+            mk
+              (App
+                 (mk (Var "raise") ps,
+                  mk (App (mk (Con "Match_failure") ps, mk (Str "polimorfik varyant eşlemesi: etiket kapsanmıyor") ps)) ps))
+              ps } ]
+  else arms
+
+
 let app2 op a b =
   let p = pos_e a in
   mk (App (mk (App (mk (Var op) p, a)) p, b)) p
@@ -241,6 +273,17 @@ and parse_pksig ts =
 
 and parse_type_atom ts =
   match tk ts with
+  | LBRACKET ->
+    let rec skip ts depth =
+      if depth = 0 then ts
+      else
+        (match tk ts with
+         | LBRACKET -> skip (adv ts) (depth + 1)
+         | RBRACKET -> skip (adv ts) (depth - 1)
+         | EOF -> err ts "polimorfik varyant tipi kapanmıyor"
+         | _ -> skip (adv ts) depth)
+    in
+    (TECon ("polyvar", []), skip (adv ts) 1)
   | TYVAR v -> (TEVar v, adv ts)
   | IDENT n -> (TECon (n, []), adv ts)
   | LPAREN when peek_at ts 1 = MODULE ->
@@ -312,7 +355,7 @@ and parse_pat_app ts =
     in
     if has_arg then
       (let (a, ts2) = parse_pat_atom ts1 in (PCon (c, Some a, pos_of ts), ts2))
-    else (PCon (c, None, pos_of ts), ts1)
+    else (PCon (c, (if is_pv c then Some PWild else None), pos_of ts), ts1)
   | _ -> parse_pat_atom ts
 
 and parse_pat_atom ts =
@@ -320,7 +363,7 @@ and parse_pat_atom ts =
   match tk ts with
   | UNDERSCORE -> (PWild, ts1)
   | IDENT s -> (PVar s, ts1)
-  | UIDENT c -> (PCon (c, None, pos_of ts), ts1)
+  | UIDENT c -> (PCon (c, (if is_pv c then Some PWild else None), pos_of ts), ts1)
   | INT n -> (PInt n, ts1)
   | OP "-" -> (
     match tk ts1 with
@@ -454,12 +497,14 @@ and parse_nonseq ts =
        let (body, ts4) = parse_expr ts3 in
        (wrap_params (List.rev ps_rev) body ps, ts4))
   | FUNCTION ->
-    let (arms, ts1) = parse_arms (adv ts) in
+    let (arms0, ts1) = parse_arms (adv ts) in
+    let arms = pv_complete arms0 ps in
     (mk (Fun (PVar "$f", mk (Match (mk (Var "$f") ps, arms)) ps)) ps, ts1)
   | MATCH ->
     let (scrut, ts1) = parse_expr (adv ts) in
     let ts2 = expect ts1 WITH "`with`" in
-    let (arms, ts3) = parse_arms ts2 in
+    let (arms0, ts3) = parse_arms ts2 in
+    let arms = pv_complete arms0 ps in
     (mk (Match (scrut, arms)) ps, ts3)
   | TRY ->
     let (body, ts1) = parse_expr (adv ts) in
@@ -729,7 +774,15 @@ and parse_app ts =
   let rec collect ts acc =
     if starts_atom ts then (let (a, ts2) = parse_arg ts in collect ts2 (a :: acc)) else (List.rev acc, ts)
   in
-  let (args, tsn) = collect ts0 [] in
+  let (args0, tsn) = collect ts0 [] in
+  let (f0, args) =
+    (match (f0.e, args0) with
+     | (App (ce, ue), (0, _, a) :: rest) ->
+       (match (ce.e, ue.e) with
+        | (Con c, Unit) -> if is_pv c then (mk (App (ce, a)) (pos_e f0), rest) else (f0, args0)
+        | _ -> (f0, args0))
+     | _ -> (f0, args0))
+  in
   let sg =
     (match f0.e with
      | Var nm ->
@@ -846,7 +899,7 @@ and parse_atom0 ts =
   | TRUE -> (mk (Bool true) ps, ts1)
   | FALSE -> (mk (Bool false) ps, ts1)
   | IDENT s -> (mk (Var s) ps, ts1)
-  | UIDENT s -> (mk (Con s) ps, ts1)
+  | UIDENT s -> if is_pv s then (mk (App (mk (Con s) ps, mk Unit ps)) ps, ts1) else (mk (Con s) ps, ts1)
   | BEGIN ->
     let (e, ts2) = parse_expr ts1 in
     let ts3 = expect ts2 END "`end`" in
@@ -1356,4 +1409,14 @@ let parse_program src =
          err ts2
            ("beklenmeyen " ++ token_text t ++ "; bir önceki tanımın sonunda `;;` eksik olabilir"))
   in
-  loop toks []
+  let tags =
+    List.rev
+      (List.fold_left
+         (fun acc (t, _, _) -> (match t with UIDENT s -> if is_pv s && not (List.mem s acc) then s :: acc else acc | _ -> acc))
+         [] toks)
+  in
+  let body = loop toks [] in
+  if tags = [] then body
+  else
+    IType { tname = "polyvar"; params = []; tbody = Variant (List.map (fun t -> (t, Some (TECon ("unit", [])))) tags); tl = 1; tc = 1 }
+    :: body

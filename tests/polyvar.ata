@@ -1,0 +1,35 @@
+(* Polimorfik varyantlar (hafif sürüm: tüm etiketler tek tipte); beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+let area = function
+  | `Circle r -> 3 * r * r
+  | `Rect (w, h) -> w * h
+  | `Unit -> 1
+
+let describe x =
+  match x with
+  | `Int n -> "int " ++ string_of_int n
+  | `Str s -> "str " ++ s
+  | `None -> "none"
+
+let classify (n : int) : [ `Neg | `Zero | `Pos ] =
+  if n < 0 then `Neg else if n = 0 then `Zero else `Pos
+
+let is_big = function `Big -> true | _ -> false
+
+let () =
+  Printf.printf "%d %d %d\n" (area (`Circle 2)) (area (`Rect (3, 4))) (area `Unit);
+  print_endline (describe (`Int 5));
+  print_endline (describe (`Str "x"));
+  print_endline (describe `None);
+  List.iter (fun n ->
+    match classify n with
+    | `Neg -> print_endline "neg"
+    | `Zero -> print_endline "zero"
+    | `Pos -> print_endline "pos") [ -1; 0; 1 ];
+  Printf.printf "%b %b\n" (is_big `Big) (is_big `Small);
+  let xs = [ `A 1; `B "two"; `A 3 ] in
+  let n = List.fold_left (fun acc v -> match v with `A k -> acc + k | `B _ -> acc) 0 xs in
+  Printf.printf "%d\n" n;
+  let p = (`Left, `Right 4) in
+  (match p with
+   | (`Left, `Right k) -> Printf.printf "lr %d\n" k
+   | _ -> print_endline "other")

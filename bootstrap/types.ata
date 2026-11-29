@@ -549,6 +549,7 @@ let rec infer_pat st p expected binds ctx =
     if info.ci_gadt then unify_pat_at pos expected res else unify_at pos expected res;
     (match (info.ci_arg, arg) with
      | (None, None) -> binds
+     | (Some _, Some p) when String.length c > 3 && String.sub c 0 3 = "PV_" -> infer_pat st p (fresh st) binds pos
      | (Some a, Some p) -> infer_pat st p (subst vars a) binds pos
      | (Some _, None) -> terr pos ("`" ++ c ++ "` yapıcısı bir argüman almalı")
      | (None, Some _) -> terr pos ("`" ++ c ++ "` yapıcısı argüman almaz"))
@@ -689,6 +690,7 @@ let rec infer st env (e : expr) : ty =
     let vars = fresh_list st info.ci_cn in
     let res = subst vars info.ci_res in
     (match info.ci_arg with
+     | Some _ when String.length c > 3 && String.sub c 0 3 = "PV_" -> arrow (fresh st) res
      | Some a -> arrow (subst vars a) res
      | None -> res)
   | Tuple es -> TyTuple (List.map (infer st env) es)
