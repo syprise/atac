@@ -1,0 +1,51 @@
+(* Domain stres: 4 alan paralel hesap + ayırma ağırlıklı iş + kilitsiz yığın (Atomic CAS) + ortak okunan ağaç/dizi.
+   GC stres derlemesinde (-DATAC_GC_MIN=1 -DATAC_CHUNK_WORDS=64 -DATAC_GC_STRESS) tüm alanlar durdurulup nesneler taşınır. *)
+type tree = Leaf | Node of tree * int * tree
+
+let rec insert t x = match t with
+  | Leaf -> Node (Leaf, x, Leaf)
+  | Node (l, v, r) -> if x < v then Node (insert l x, v, r) else Node (l, v, insert r x)
+
+let rec tree_sum t = match t with Leaf -> 0 | Node (l, v, r) -> tree_sum l + v + tree_sum r
+let rec tree_depth t = match t with Leaf -> 0 | Node (l, _, r) -> 1 + max (tree_depth l) (tree_depth r)
+
+(* kilitsiz yığın: Atomic üzerinde CAS ile push *)
+let rec push st x =
+  let old = Atomic.get st in
+  if not (Atomic.compare_and_set st old (x :: old)) then push st x
+
+let rec work k n acc =
+  if n = 0 then acc
+  else
+    let l = List.init 20 (fun i -> (i * k + n, string_of_int (i + n))) in
+    let s = List.fold_left (fun a (x, str) -> a + x + String.length str) 0 l in
+    work k (n - 1) ((acc + s) mod 1000003)
+
+let () =
+  let shared = ref Leaf in
+  List.iter (fun x -> shared := insert !shared ((x * 7919) mod 1009)) (List.init 300 (fun i -> i));
+  let tr = !shared in
+  let arr = Array.init 500 (fun i -> i * i) in
+  let stack = Atomic.make [] in
+  let counter = Atomic.make 0 in
+  let m = Mutex.create () in
+  let table = Hashtbl.create 16 in
+  let ds = List.init 4 (fun k -> Domain.spawn (fun () ->
+      let r = work (k + 1) 300 0 in
+      for i = 1 to 150 do
+        push stack (k * 1000 + i);
+        Atomic.incr counter
+      done;
+      let local = ref [] in
+      for i = 1 to 200 do local := (string_of_int (i * (k + 1))) :: !local done;
+      Mutex.lock m;
+      Hashtbl.replace table k (List.length !local);
+      Mutex.unlock m;
+      let a = ref 0 in
+      Array.iter (fun x -> a := !a + x) arr;
+      (r, tree_sum tr + k, tree_depth tr, !a, String.concat "," (List.filteri (fun i _ -> i < 3) !local)))) in
+  let rs = List.map Domain.join ds in
+  List.iteri (fun k (r, ts, td, a, s) -> Printf.printf "dom %d: work=%d tree=%d depth=%d arr=%d s=%s\n" k r ts td a s) rs;
+  let st = Atomic.get stack in
+  Printf.printf "stack len=%d sum=%d counter=%d\n" (List.length st) (List.fold_left (+) 0 st) (Atomic.get counter);
+  Printf.printf "table=%s\n" (String.concat "," (List.map (fun k -> string_of_int (Hashtbl.find table k)) [0; 1; 2; 3]))

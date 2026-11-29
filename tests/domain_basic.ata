@@ -1,0 +1,71 @@
+(* Domain: spawn/join, istisna, Atomic, Mutex, Condition, iç içe alan. Yerel kodda alanlar gerçekten paralel çalışır,
+   VM'lerde yeşil iş parçacığıdır; çıktı gerçek OCaml 5.5 ile aynıdır. *)
+let rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
+
+exception Boom of int
+
+let () =
+  (* 1) sonuçlar join ile sırayla alınır *)
+  let ds = List.init 4 (fun i -> Domain.spawn (fun () -> fib (15 + i))) in
+  let rs = List.map Domain.join ds in
+  Printf.printf "fib=%s\n" (String.concat "," (List.map string_of_int rs));
+  (* 2) istisna join'de yeniden fırlatılır *)
+  let d = Domain.spawn (fun () -> if fib 10 > 0 then raise (Boom 7) else 0) in
+  (try Printf.printf "yok %d\n" (Domain.join d) with Boom n -> Printf.printf "boom=%d\n" n);
+  (* 3) Atomic sayaç: 4 alan x 5000 artış *)
+  let c = Atomic.make 0 in
+  let ds = List.init 4 (fun _ -> Domain.spawn (fun () -> for _i = 1 to 5000 do Atomic.incr c done)) in
+  List.iter Domain.join ds;
+  Printf.printf "atomic=%d\n" (Atomic.get c);
+  (* 4) Mutex ile korunan sıradan ref: 4 alan x 2000 artış *)
+  let m = Mutex.create () in
+  let total = ref 0 in
+  let ds = List.init 4 (fun k -> Domain.spawn (fun () ->
+      for i = 1 to 2000 do
+        Mutex.lock m;
+        total := !total + i + k;
+        Mutex.unlock m
+      done)) in
+  List.iter Domain.join ds;
+  Printf.printf "mutex total=%d\n" !total;
+  (* 5) Condition: üretici alan, tüketici ana alan *)
+  let q = Queue.create () in
+  let mu = Mutex.create () and nonempty = Condition.create () in
+  let prod = Domain.spawn (fun () ->
+      for i = 1 to 20 do
+        Mutex.lock mu;
+        Queue.add (i * i) q;
+        Condition.signal nonempty;
+        Mutex.unlock mu
+      done) in
+  let sum = ref 0 in
+  for _i = 1 to 20 do
+    Mutex.lock mu;
+    while Queue.is_empty q do Condition.wait nonempty mu done;
+    sum := !sum + Queue.take q;
+    Mutex.unlock mu
+  done;
+  Domain.join prod;
+  Printf.printf "consumed sum=%d\n" !sum;
+  (* 6) ortak salt okunur veri: her alan listenin farklı bir parçasını toplar *)
+  let data = List.init 1000 (fun i -> i * 3) in
+  let ds = List.init 4 (fun k -> Domain.spawn (fun () ->
+      List.fold_left (fun a x -> if x mod 4 = k then a + x else a) 0 data)) in
+  let parts = List.map Domain.join ds in
+  Printf.printf "parts=%s total=%d\n" (String.concat "," (List.map string_of_int parts)) (List.fold_left (+) 0 parts);
+  (* 7) iç içe alan ve ayrılmış değerlerin (dizgi/liste) döndürülmesi *)
+  let outer = Domain.spawn (fun () ->
+      let inner = Domain.spawn (fun () -> String.concat "-" (List.init 5 (fun i -> string_of_int (i * i)))) in
+      let s = Domain.join inner in
+      (s, List.init 4 (fun i -> i + 1))) in
+  let (s, l) = Domain.join outer in
+  Printf.printf "nested=%s %s\n" s (String.concat "," (List.map string_of_int l));
+  (* 8) Atomic işlemleri *)
+  let a = Atomic.make 10 in
+  let old = Atomic.fetch_and_add a 5 in
+  let ex = Atomic.exchange a 100 in
+  let ok = Atomic.compare_and_set a 100 1 in
+  let bad = Atomic.compare_and_set a 100 2 in
+  Atomic.decr a;
+  Printf.printf "atomic ops: %d %d %b %b %d\n" old ex ok bad (Atomic.get a);
+  Printf.printf "count>=1: %b\n" (Domain.recommended_domain_count () >= 1)

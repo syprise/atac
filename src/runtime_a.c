@@ -28,8 +28,10 @@
 #include <pthread.h>
 #include <sched.h>
 #define TLS __thread
+#define GCFLAG_T _Atomic int
 #else
 #define TLS
+#define GCFLAG_T volatile int
 #endif
 
 typedef uint64_t Val;
@@ -103,7 +105,7 @@ typedef struct Dom {
   Val *stk, *stk_end; Frame *fr, *fr_end; Handler *hs; size_t nhs, caphs;
   /* ayırıcı bölgesi */
   Val *hp, *hlim; Chunk *chunks; size_t nchunks, capchunks; size_t alloc_since;
-  volatile int gcflag;           /* GC isteği (güvenli noktada işlenir) */
+  GCFLAG_T gcflag;               /* GC isteği (güvenli noktada işlenir); çok alanlıda atomik: başka alan da kurar */
   /* hata durumu */
   char *pmsg;                    /* != NULL: Runtime_error mesajı */
   Val pexn;                      /* pmsg == NULL ise Atac_raise değeri */
@@ -127,7 +129,11 @@ typedef struct Dom {
 enum { DS_FREE = 0, DS_NEW, DS_RUN, DS_DONE };
 #define G_NOUNW 0x7fffffff
 static Dom dom_main = { .unw = G_NOUNW, .state = DS_RUN };
-static TLS Dom *D = &dom_main;
+#ifdef ATAC_MT
+static TLS Dom *D; /* rt_init ana iş parçacığında D = &dom_main kurar; TLS ilklendiricisinde yeniden konumlandırma gerekmesin */
+#else
+static Dom *D = &dom_main;
+#endif
 #define MAX_DOMS 64
 static Dom *doms[MAX_DOMS] = { &dom_main };
 static int ndoms = 1;

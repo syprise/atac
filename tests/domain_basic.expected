@@ -1,0 +1,9 @@
+fib=610,987,1597,2584
+boom=7
+atomic=20000
+mutex total=8016000
+consumed sum=2870
+parts=373500,375750,375000,374250 total=1498500
+nested=0-1-4-9-16 1,2,3,4
+atomic ops: 10 15 true false 0
+count>=1: true

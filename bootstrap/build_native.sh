@@ -14,7 +14,7 @@ if [ -n "$SEED" ] || [ ! -x "$M" ]; then
 else
   $M --emit-c "$OUT/atac_tam.ata" > "$OUT/atac_stage0.c"
 fi
-gcc -O2 -w "$OUT/atac_stage0.c" -o "$OUT/atac" -lm
+gcc -O2 -w "$OUT/atac_stage0.c" -o "$OUT/atac" -pthread -lm
 echo "aşama 1: $OUT/atac"
 if [ -z "$NO_STAGE2" ]; then
   "$OUT/atac" --build "$OUT/atac2" "$OUT/atac_tam.ata"

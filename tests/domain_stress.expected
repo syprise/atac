@@ -1,0 +1,6 @@
+dom 0: work=976165 tree=151509 depth=18 arr=41541750 s=200,199,198
+dom 1: work=33162 tree=151510 depth=18 arr=41541750 s=400,398,396
+dom 2: work=90162 tree=151511 depth=18 arr=41541750 s=600,597,594
+dom 3: work=147162 tree=151512 depth=18 arr=41541750 s=800,796,792
+stack len=600 sum=945300 counter=600
+table=200,200,200,200

@@ -24,7 +24,7 @@ for f in ${FILES:-tests/*.ata examples/*.ata}; do
   if ! $EMITC "$f" > $T/p.c 2> $T/emit.err; then
     echo "FARK (emit-c başarısız) $f"; head -3 $T/emit.err; bad=1; continue
   fi
-  if ! $CC $CFLAGS $T/p.c -o $T/prog -lm 2> $T/cc.err; then
+  if ! $CC $CFLAGS $T/p.c -o $T/prog -pthread -lm 2> $T/cc.err; then
     echo "FARK (gcc derleyemedi) $f"; head -5 $T/cc.err; bad=1; continue
   fi
   timeout $TMO $T/prog > $T/nat.raw 2>&1; nrc=$?

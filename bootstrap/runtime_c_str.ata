@@ -30,8 +30,10 @@ let ec_rt_a = String.concat "" [
   "#include <pthread.h>\n";
   "#include <sched.h>\n";
   "#define TLS __thread\n";
+  "#define GCFLAG_T _Atomic int\n";
   "#else\n";
   "#define TLS\n";
+  "#define GCFLAG_T volatile int\n";
   "#endif\n";
   "\n";
   "typedef uint64_t Val;\n";
@@ -105,7 +107,7 @@ let ec_rt_a = String.concat "" [
   "  Val *stk, *stk_end; Frame *fr, *fr_end; Handler *hs; size_t nhs, caphs;\n";
   "  /* ayırıcı bölgesi */\n";
   "  Val *hp, *hlim; Chunk *chunks; size_t nchunks, capchunks; size_t alloc_since;\n";
-  "  volatile int gcflag;           /* GC isteği (güvenli noktada işlenir) */\n";
+  "  GCFLAG_T gcflag;               /* GC isteği (güvenli noktada işlenir); çok alanlıda atomik: başka alan da kurar */\n";
   "  /* hata durumu */\n";
   "  char *pmsg;                    /* != NULL: Runtime_error mesajı */\n";
   "  Val pexn;                      /* pmsg == NULL ise Atac_raise değeri */\n";
@@ -129,7 +131,11 @@ let ec_rt_a = String.concat "" [
   "enum { DS_FREE = 0, DS_NEW, DS_RUN, DS_DONE };\n";
   "#define G_NOUNW 0x7fffffff\n";
   "static Dom dom_main = { .unw = G_NOUNW, .state = DS_RUN };\n";
-  "static TLS Dom *D = &dom_main;\n";
+  "#ifdef ATAC_MT\n";
+  "static TLS Dom *D; /* rt_init ana iş parçacığında D = &dom_main kurar; TLS ilklendiricisinde yeniden konumlandırma gerekmesin */\n";
+  "#else\n";
+  "static Dom *D = &dom_main;\n";
+  "#endif\n";
   "#define MAX_DOMS 64\n";
   "static Dom *doms[MAX_DOMS] = { &dom_main };\n";
   "static int ndoms = 1;\n";

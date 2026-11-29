@@ -1,0 +1,14 @@
+(* Paralel hızlanma ölçümü: sabit iş (32 x fib 34 + ayırma) D alana bölünür; D = ilk komut satırı argümanı (varsayılan 4).
+   Çıktı D'den bağımsızdır. Kullanım: main.exe --emit-c bench/domains.ata > d.c; gcc -O2 -pthread d.c -o d -lm; ./d 1; ./d 4 *)
+let rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
+let rec build n acc = if n = 0 then acc else build (n - 1) (n :: acc)
+let task i = fib 34 + List.length (build 200000 []) + i
+let () =
+  let nd = if Array.length Sys.argv > 1 then int_of_string Sys.argv.(1) else 4 in
+  let ntask = 32 in
+  let ds = List.init nd (fun d -> Domain.spawn (fun () ->
+      let s = ref 0 in
+      for i = 0 to ntask - 1 do if i mod nd = d then s := !s + task i done;
+      !s)) in
+  let total = List.fold_left (fun a d -> a + Domain.join d) 0 ds in
+  Printf.printf "total=%d\n" total

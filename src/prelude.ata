@@ -2872,30 +2872,60 @@ let try_with (body : unit -> 'a) (clauses : 'a clause list) : 'a =
   match_with body (fun v -> v) (fun e -> raise e) clauses
 end
 
+(* Atomic: ref hücresi üzerinde sıralı tutarlı (seq_cst) işlemler. Yerel kodda gerçekten atomiktir (C __atomic); VM lerde
+   tek CPUda sıralı çalıştığından sıradan okuma/yazmadır. compare_and_set fiziksel eşitlik kullanır (yerel kodda sözcük
+   eşitliği; VM lerde yapısal eşitlik: tamsayı/bool/char için aynı). *)
+module Atomic = struct
+type 'a t = 'a ref
+let make v = ref v
+let make_contended v = ref v
+let get a = Atomic.load_raw a
+let set a v = Atomic.store_raw a v
+let compare_and_set a seen v = Atomic.cas_raw a seen v <> 0
+let rec exchange a v = let old = Atomic.load_raw a in if Atomic.cas_raw a old v <> 0 then old else exchange a v
+let rec fetch_and_add a n = let old = Atomic.load_raw a in if Atomic.cas_raw a old (old + n) <> 0 then old else fetch_and_add a n
+let incr a = ignore (fetch_and_add a 1)
+let decr a = ignore (fetch_and_add a (-1))
+end
+
 (* Yeşil iş parçacıkları (Effect üzerinde, işbirlikçi). Ana evre özeldir: engellendiğinde hazır kuyruğunu çalıştırır;
-   diğer evreler birer lif olarak çalışır ve engellenince sürekliliklerini hazır kuyruğuna bırakır. Gerçek paralellik yoktur. *)
+   diğer evreler birer lif olarak çalışır ve engellenince sürekliliklerini hazır kuyruğuna bırakır. Çizelge durumu (cur, ready,
+   next_id) alan başınadır: VM lerde tek alan olduğundan tek küresel kayıt (ts0), yerel kodda Domain.spawn kullanan programlarda
+   (native > 0) her alan kendi kaydını alan-yerel depoda (Domain.dls_get/set) tutar; evreler alan değiştirmez. *)
 module Thread = struct
 exception Exit_thread
 type t = { tid : int; mutable finished : bool; mutable joiners : (unit -> unit) list }
+type ts = { mutable cur : t option; ready : (unit -> unit) Queue.t; mutable next_id : int }
 let main_thread = { tid = 0; finished = false; joiners = [] }
-let cur : t option ref = ref None
-let ready : (unit -> unit) Queue.t = Queue.create ()
-let next_id = ref 1
+let ncpu = Domain.native ()
+let native = ncpu > 0
+let ts0 = { cur = None; ready = Queue.create (); next_id = 1 }
+let ts () : ts =
+  if native then
+    (match (Domain.dls_get () : ts list) with
+     | [s] -> s
+     | _ -> let s = { cur = None; ready = Queue.create (); next_id = 1 } in Domain.dls_set [s]; s)
+  else ts0
+let cur_of () = (ts ()).cur
+let ready_of () = (ts ()).ready
 let block_eff : ((unit -> unit) -> unit, unit) Effect.eff = Effect.create ()
-let self () = match !cur with Some t -> t | None -> main_thread
+let self () = match (ts ()).cur with Some t -> t | None -> main_thread
 let id t = t.tid
 let finish t =
+  let st = ts () in
   t.finished <- true;
-  List.iter (fun w -> Queue.add w ready) (List.rev t.joiners);
+  List.iter (fun w -> Queue.add w st.ready) (List.rev t.joiners);
   t.joiners <- []
 let resume t k =
-  let saved = !cur in
-  cur := Some t;
+  let st = ts () in
+  let saved = st.cur in
+  st.cur <- Some t;
   Effect.continue k ();
-  cur := saved
+  st.cur <- saved
 let start t f =
-  let saved = !cur in
-  cur := Some t;
+  let st = ts () in
+  let saved = st.cur in
+  st.cur <- Some t;
   Effect.match_with f
     (fun () -> finish t)
     (fun e ->
@@ -2904,47 +2934,61 @@ let start t f =
        | _ -> prerr_endline ("Thread " ++ string_of_int t.tid ++ " killed on uncaught exception"));
       finish t)
     [ Effect.on block_eff (fun register k -> register (fun () -> resume t k)) ];
-  cur := saved
+  st.cur <- saved
 let block register = Effect.perform block_eff register
 let wait_until cond =
+  let st = ts () in
   while not (cond ()) do
-    if Queue.is_empty ready then failwith "Thread: kilitlenme (hiçbir evre çalıştırılamıyor)"
-    else (Queue.take ready) ()
+    if Queue.is_empty st.ready then failwith "Thread: kilitlenme (hiçbir evre çalıştırılamıyor)"
+    else (Queue.take st.ready) ()
   done
 let create f x =
-  let t = { tid = !next_id; finished = false; joiners = [] } in
-  next_id := !next_id + 1;
-  Queue.add (fun () -> start t (fun () -> ignore (f x))) ready;
+  let st = ts () in
+  let t = { tid = st.next_id; finished = false; joiners = [] } in
+  st.next_id <- st.next_id + 1;
+  Queue.add (fun () -> start t (fun () -> ignore (f x))) st.ready;
   t
 let yield () =
-  match !cur with
+  let st = ts () in
+  match st.cur with
   | None ->
-    let n = Queue.length ready in
-    for _i = 1 to n do (Queue.take ready) () done
-  | Some _ -> block (fun resume -> Queue.add resume ready)
+    let n = Queue.length st.ready in
+    for _i = 1 to n do (Queue.take st.ready) () done
+  | Some _ -> block (fun resume -> Queue.add resume st.ready)
 let join t =
   if not t.finished then
-    (match !cur with
+    (match (ts ()).cur with
      | None -> wait_until (fun () -> t.finished)
      | Some _ -> block (fun resume -> t.joiners <- resume :: t.joiners))
 let exit () = raise Exit_thread
 let delay (_ : float) = yield ()
+(* yerel çok alanlı modda bekleme adımı: önce bu alanın yeşil evrelerini çalıştır, sonra CPUyu bırak/kısa uyu *)
+let pause n = yield (); Domain.relax_raw n
 end
 
 module Mutex = struct
-type t = { mutable locked : bool; waiters : (unit -> unit) Queue.t }
-let create () = { locked = false; waiters = Queue.create () }
+(* VM lerde: işbirlikçi kilit (bekleyen evreler kuyrukta). Yerel çok alanlı modda (Thread.native): st üzerinde atomik
+   karşılaştır-ve-yaz ile dönen (poll) kilit; bekleyen alan güvenli noktalara ulaşmaya devam eder (GC durdur-dünya). *)
+type t = { mutable locked : bool; waiters : (unit -> unit) Queue.t; st : int Atomic.t }
+let create () = { locked = false; waiters = Queue.create (); st = Atomic.make 0 }
+let rec lock_poll m n =
+  if Atomic.compare_and_set m.st 0 1 then () else (Thread.pause n; lock_poll m (n + 1))
 let lock m =
-  if not m.locked then m.locked <- true
+  if Thread.native then lock_poll m 0
+  else if not m.locked then m.locked <- true
   else
-    (match !Thread.cur with
+    (match (Thread.cur_of ()) with
      | None -> Thread.wait_until (fun () -> not m.locked); m.locked <- true
      | Some _ -> Thread.block (fun resume -> Queue.add resume m.waiters))
-let try_lock m = if m.locked then false else (m.locked <- true; true)
+let try_lock m =
+  if Thread.native then Atomic.compare_and_set m.st 0 1
+  else if m.locked then false else (m.locked <- true; true)
 let unlock m =
-  if not m.locked then raise (Sys_error "Mutex.unlock: Mutex is not locked")
+  if Thread.native then
+    (if not (Atomic.compare_and_set m.st 1 0) then raise (Sys_error "Mutex.unlock: Mutex is not locked"))
+  else if not m.locked then raise (Sys_error "Mutex.unlock: Mutex is not locked")
   else if Queue.is_empty m.waiters then m.locked <- false
-  else Queue.add (Queue.take m.waiters) Thread.ready
+  else Queue.add (Queue.take m.waiters) (Thread.ready_of ())
 let protect m f =
   lock m;
   let r = (try Ok (f ()) with e -> Error e) in
@@ -2953,20 +2997,35 @@ let protect m f =
 end
 
 module Condition = struct
-type t = { waiters : (unit -> unit) Queue.t }
-let create () = { waiters = Queue.create () }
+(* Yerel çok alanlı modda: seq sayacı; wait kilidi bırakıp sayaç değişene kadar yoklar, signal/broadcast sayacı artırır
+   (signal tüm bekleyenleri uyandırabilir: sahte uyanmaya izin verilir, bekleyenler koşulu döngüde yeniden denetler). *)
+type t = { waiters : (unit -> unit) Queue.t; seq : int Atomic.t }
+let create () = { waiters = Queue.create (); seq = Atomic.make 0 }
+let rec wait_poll c s n =
+  if Atomic.get c.seq = s then (Thread.pause n; wait_poll c s (n + 1))
 let wait c m =
-  Mutex.unlock m;
-  (match !Thread.cur with
-   | None ->
-     let signaled = ref false in
-     Queue.add (fun () -> signaled := true) c.waiters;
-     Thread.wait_until (fun () -> !signaled)
-   | Some _ -> Thread.block (fun resume -> Queue.add resume c.waiters));
-  Mutex.lock m
-let signal c = if not (Queue.is_empty c.waiters) then Queue.add (Queue.take c.waiters) Thread.ready
+  if Thread.native then begin
+    let s = Atomic.get c.seq in
+    Mutex.unlock m;
+    wait_poll c s 0;
+    Mutex.lock m
+  end else begin
+    Mutex.unlock m;
+    (match (Thread.cur_of ()) with
+     | None ->
+       let signaled = ref false in
+       Queue.add (fun () -> signaled := true) c.waiters;
+       Thread.wait_until (fun () -> !signaled)
+     | Some _ -> Thread.block (fun resume -> Queue.add resume c.waiters));
+    Mutex.lock m
+  end
+let signal c =
+  if Thread.native then ignore (Atomic.fetch_and_add c.seq 1)
+  else if not (Queue.is_empty c.waiters) then Queue.add (Queue.take c.waiters) (Thread.ready_of ())
 let broadcast c =
-  while not (Queue.is_empty c.waiters) do Queue.add (Queue.take c.waiters) Thread.ready done
+  if Thread.native then ignore (Atomic.fetch_and_add c.seq 1)
+  else
+    while not (Queue.is_empty c.waiters) do Queue.add (Queue.take c.waiters) (Thread.ready_of ()) done
 end
 
 module Semaphore = struct
@@ -2979,7 +3038,14 @@ let acquire s =
   while s.v = 0 do Condition.wait s.c s.m done;
   s.v <- s.v - 1;
   Mutex.unlock s.m
-let try_acquire s = if s.v > 0 then (s.v <- s.v - 1; true) else false
+let try_acquire s =
+  if Thread.native then begin
+    Mutex.lock s.m;
+    let ok = s.v > 0 in
+    if ok then s.v <- s.v - 1;
+    Mutex.unlock s.m;
+    ok
+  end else if s.v > 0 then (s.v <- s.v - 1; true) else false
 let get_value s = s.v
 end
 module Binary = struct
@@ -2991,32 +3057,38 @@ let try_acquire = Counting.try_acquire
 end
 end
 
-module Atomic = struct
-type 'a t = { mutable contents : 'a }
-let make v = { contents = v }
-let get a = a.contents
-let set a v = a.contents <- v
-let exchange a v = let old = a.contents in a.contents <- v; old
-let compare_and_set a seen v = if a.contents = seen then (a.contents <- v; true) else false
-let fetch_and_add a n = let old = a.contents in a.contents <- old + n; old
-let incr a = a.contents <- a.contents + 1
-let decr a = a.contents <- a.contents - 1
-end
-
+(* Domain: yerel kodda (program Domain.spawn kullanıyorsa; ATAC_MT) her alan ayrı bir OS iş parçacığıdır ve gerçekten paralel
+   çalışır (spawn_raw/poll_raw/take_raw); join bitmesini Atac kodunda yoklar (güvenli noktalar için). VM lerde alan yoktur:
+   Domain.spawn yeşil iş parçacığıdır (ana evre engellenince/yield edince çalışır). *)
 module Domain = struct
-type 'a t = { th : Thread.t; cell : ('a, exn) result option ref }
+type 'a t = { th : Thread.t; cell : ('a, exn) result option ref; h : int }
+let rec spawn_native f tries =
+  let h = Domain.spawn_raw (fun () -> (try Ok (f ()) with e -> Error e)) in
+  if h >= 0 then h
+  else if tries > 200 then failwith "Domain.spawn: çok fazla alan"
+  else (Domain.relax_raw tries; spawn_native f (tries + 1))
 let spawn f =
-  let cell = ref None in
-  let th = Thread.create (fun () -> cell := Some (try Ok (f ()) with e -> Error e)) () in
-  { th = th; cell = cell }
+  if Thread.native then { th = Thread.main_thread; cell = ref None; h = spawn_native f 0 }
+  else begin
+    let cell = ref None in
+    let th = Thread.create (fun () -> cell := Some (try Ok (f ()) with e -> Error e)) () in
+    { th = th; cell = cell; h = -1 }
+  end
+let rec join_poll h n =
+  if not (Domain.poll_raw h) then (Thread.pause n; join_poll h (n + 1))
 let join d =
-  Thread.join d.th;
-  match !(d.cell) with
-  | Some (Ok v) -> v
-  | Some (Error e) -> raise e
-  | None -> failwith "Domain.join: sonuç yok"
-let cpu_relax () = Thread.yield ()
-let recommended_domain_count () = 1
+  if d.h >= 0 then begin
+    join_poll d.h 0;
+    (match (Domain.take_raw d.h : ('a, exn) result) with Ok v -> v | Error e -> raise e)
+  end else begin
+    Thread.join d.th;
+    match !(d.cell) with
+    | Some (Ok v) -> v
+    | Some (Error e) -> raise e
+    | None -> failwith "Domain.join: sonuç yok"
+  end
+let cpu_relax () = if Thread.native then Thread.pause 0 else Thread.yield ()
+let recommended_domain_count () = if Thread.native then Thread.ncpu else 1
 end
 
 module Object = struct

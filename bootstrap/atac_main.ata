@@ -114,7 +114,7 @@ let atac_main () =
   | "--build" :: out :: path :: _ ->
     (* kaynak -> C -> gcc -> çalıştırılabilir: `atac atac_tam.ata --build prog dosya.ata` *)
     write_file (out ++ ".c") (ec_run (read_program path) false);
-    let rc = Sys.command ("gcc -O2 -w " ++ out ++ ".c -o " ++ out ++ " -lm") in
+    let rc = Sys.command ("gcc -O2 -w -pthread " ++ out ++ ".c -o " ++ out ++ " -lm") in
     if rc <> 0 then (print_endline ("gcc hata kodu " ++ string_of_int rc); exit rc)
   | path :: more ->
     vm_hs.g_args <- more;

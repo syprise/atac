@@ -28,7 +28,7 @@ for f in $NATIVE; do
   [ -f "$f" ] || continue; g=$((g+1))
   timeout $TMO $M --vm "$f" > $T/ec_vm.raw 2>&1; vrc=$?; filt < $T/ec_vm.raw > $T/ec_vm.txt
   timeout $TMO $M $T/atac_tam.ata --emit-c "$f" > $T/ec_p.c 2>/dev/null
-  if ! $CC $CFLAGS $T/ec_p.c -o $T/ec_prog -lm 2> $T/ec_cc.err; then echo "FARK (gcc derleyemedi) $f"; head -3 $T/ec_cc.err; bad=1; continue; fi
+  if ! $CC $CFLAGS $T/ec_p.c -o $T/ec_prog -pthread -lm 2> $T/ec_cc.err; then echo "FARK (gcc derleyemedi) $f"; head -3 $T/ec_cc.err; bad=1; continue; fi
   timeout $TMO $T/ec_prog > $T/ec_nat.raw 2>&1; nrc=$?; filt < $T/ec_nat.raw > $T/ec_nat.txt
   if ! cmp -s $T/ec_vm.txt $T/ec_nat.txt || [ "$vrc" != "$nrc" ]; then
     echo "FARK (yerel) $f (çıkış kodu vm=$vrc yerel=$nrc)"; diff $T/ec_vm.txt $T/ec_nat.txt | cut -c1-200 | head -4; bad=1
@@ -41,7 +41,7 @@ timeout $TMO $M --emit-c $T/atac_tam.ata > $T/ec_self_o.c 2>&1
 timeout $TMO $M $T/atac_tam.ata --emit-c $T/atac_tam.ata > $T/ec_self_a.c 2>&1
 if cmp -s $T/ec_self_o.c $T/ec_self_a.c; then echo "bootstrap emit-c: atac_tam kendi C'sini üretti (VM üzerinde), OCaml ile özdeş"; else echo "FARK (kendi kendini derleme, VM)"; bad=1; fi
 if [ "${SELF:-0}" = 1 ]; then
-  if $CC $CFLAGS $T/ec_self_a.c -o $T/ec_atac_native -lm 2> $T/ec_cc.err; then
+  if $CC $CFLAGS $T/ec_self_a.c -o $T/ec_atac_native -pthread -lm 2> $T/ec_cc.err; then
     $T/ec_atac_native --emit-c $T/atac_tam.ata > $T/ec_self_n.c 2>&1
     if cmp -s $T/ec_self_o.c $T/ec_self_n.c; then echo "bootstrap emit-c: yerel (gcc) atac_tam de aynı C'yi üretti (sabit nokta)"; else echo "FARK (kendi kendini derleme, yerel)"; bad=1; fi
   else echo "FARK (gcc atac_tam'ı derleyemedi)"; head -3 $T/ec_cc.err; bad=1; fi
