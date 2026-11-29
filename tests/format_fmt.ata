@@ -1,0 +1,27 @@
+(* Format.printf/sprintf/fprintf ve @ yönergeleri; beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+type t = Leaf of int | Node of t * t
+let rec pp ppf = function
+  | Leaf n -> Format.fprintf ppf "%d" n
+  | Node (l, r) -> Format.fprintf ppf "@[<hv 2>(%a@ %a)@]" pp l pp r
+let rec build n = if n = 0 then Leaf 0 else Node (build (n - 1), Leaf n)
+let () =
+  Format.printf "hello %s %d@." "w" 3;
+  Format.printf "@[<v 2>box:@ line1@ line2@]@.";
+  Format.printf "%a@." pp (build 12);
+  Format.printf "@[<hov 1>[%a]@]@." (Format.pp_print_list_sep (fun ppf () -> Format.fprintf ppf ";@ ") Format.pp_print_int) (List.init 40 (fun i -> i * 100));
+  let s = Format.sprintf "x=%d@ y=%s" 1 "two" in
+  print_endline s;
+  let s2 = Format.asprintf "@[<b 4>%s@,%s@]" "ab" "cd" in
+  print_endline s2;
+  Format.printf "a@;<3 2>b@\nc@.";
+  Format.printf "100%% @@ done %5.2f|%-4d|@." 3.14159 7;
+  Format.printf "%t@." (fun ppf -> Format.pp_print_string ppf "tee");
+  Format.printf "@[%s@ %s@]@\n" "p" "q";
+  Format.printf "no newline at end";
+  Format.printf "@.";
+  Format.ksprintf (fun s -> print_endline ("k:" ++ s)) "%d-%d" 1 2;
+  let b = Buffer.create 10 in
+  let ppf = Format.formatter_of_buffer b in
+  Format.fprintf ppf "@[<h>%d %d@]@?" 1 2;
+  print_endline (Buffer.contents b);
+  Format.printf "done@."

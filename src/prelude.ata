@@ -2477,6 +2477,365 @@ let rename = Sys.rename
 let mkdir = Sys.mkdir
 end
 
+module Format = struct
+(* OCaml 5.5 Format modülünün çekirdeğinin (kuyruk + tarama/biçim yığınları) sadık bir uyarlaması.
+   Yok: etiketler (stag), tablolama kutuları, set_max_boxes. Çıktı genişliği karakter sayısıdır. *)
+type box_type = Pp_hbox | Pp_vbox | Pp_hvbox | Pp_hovbox | Pp_box | Pp_fits
+type pp_token =
+  | Pp_text of string
+  | Pp_break of string * int * string * string * int * string
+  | Pp_begin of int * box_type
+  | Pp_end
+  | Pp_newline
+  | Pp_if_newline
+type qelem = { mutable qsize : int; qtoken : pp_token; qlen : int }
+type scan_elem = { sc_left : int; sc_elem : qelem }
+type fmt_elem = { fe_type : box_type; fe_width : int }
+type formatter = {
+  pp_scan_stack : scan_elem Stack.t;
+  pp_format_stack : fmt_elem Stack.t;
+  mutable pp_margin : int;
+  mutable pp_min_space_left : int;
+  mutable pp_max_indent : int;
+  mutable pp_space_left : int;
+  mutable pp_current_indent : int;
+  mutable pp_is_new_line : bool;
+  mutable pp_left_total : int;
+  mutable pp_right_total : int;
+  mutable pp_curr_depth : int;
+  mutable pp_out_string : string -> unit;
+  mutable pp_out_flush : unit -> unit;
+  pp_queue : qelem Queue.t;
+  pp_aux : Buffer.t;
+  mutable pp_auto : bool
+}
+
+let pp_infinity = 1000000010
+let unknown = 0 - 1
+let is_known n = n >= 0
+let pp_enqueue st tok =
+  st.pp_right_total <- st.pp_right_total + tok.qlen;
+  Queue.add tok st.pp_queue
+let pp_clear_queue st =
+  st.pp_left_total <- 1; st.pp_right_total <- 1;
+  Queue.clear st.pp_queue
+let pp_out_newline st = st.pp_out_string "\n"
+let pp_out_spaces st n = if n > 0 then st.pp_out_string (String.make n ' ')
+let pp_swidth s = String.length s
+
+let format_pp_text st size text =
+  st.pp_space_left <- st.pp_space_left - size;
+  st.pp_out_string text;
+  st.pp_is_new_line <- false
+let format_string st s =
+  if s <> "" then format_pp_text st (pp_swidth s) s
+let break_new_line st before offset after width =
+  format_string st before;
+  pp_out_newline st;
+  st.pp_is_new_line <- true;
+  let indent = st.pp_margin - width + offset in
+  let real_indent = min st.pp_max_indent indent in
+  st.pp_current_indent <- real_indent;
+  st.pp_space_left <- st.pp_margin - st.pp_current_indent;
+  pp_out_spaces st st.pp_current_indent;
+  format_string st after
+let break_line st width = break_new_line st "" 0 "" width
+let break_same_line st before width after =
+  format_string st before;
+  st.pp_space_left <- st.pp_space_left - width;
+  pp_out_spaces st width;
+  format_string st after
+let pp_force_break_line st =
+  match Stack.top_opt st.pp_format_stack with
+  | None -> pp_out_newline st
+  | Some e ->
+    if e.fe_width > st.pp_space_left then
+      (match e.fe_type with
+       | Pp_fits -> ()
+       | Pp_hbox -> ()
+       | _ -> break_line st e.fe_width)
+let pp_skip_token st =
+  match Queue.take_opt st.pp_queue with
+  | None -> ()
+  | Some q ->
+    st.pp_left_total <- st.pp_left_total - q.qlen;
+    st.pp_space_left <- st.pp_space_left + q.qsize
+
+let format_pp_token st size tok =
+  match tok with
+  | Pp_text s -> format_pp_text st size s
+  | Pp_begin (off, ty) ->
+    let insertion_point = st.pp_margin - st.pp_space_left in
+    if insertion_point > st.pp_max_indent then pp_force_break_line st;
+    let width = st.pp_space_left - off in
+    let box_type =
+      (match ty with
+       | Pp_vbox -> Pp_vbox
+       | _ -> if size > st.pp_space_left then ty else Pp_fits)
+    in
+    Stack.push { fe_type = box_type; fe_width = width } st.pp_format_stack
+  | Pp_end -> ignore (Stack.pop_opt st.pp_format_stack)
+  | Pp_newline ->
+    (match Stack.top_opt st.pp_format_stack with
+     | None -> pp_out_newline st
+     | Some e -> break_line st e.fe_width)
+  | Pp_if_newline ->
+    if st.pp_current_indent <> st.pp_margin - st.pp_space_left then pp_skip_token st
+  | Pp_break (fb, fw, fa, bb, bo, ba) ->
+    (match Stack.top_opt st.pp_format_stack with
+     | None -> ()
+     | Some e ->
+       let width = e.fe_width in
+       (match e.fe_type with
+        | Pp_hovbox ->
+          if size + pp_swidth bb > st.pp_space_left then break_new_line st bb bo ba width
+          else break_same_line st fb fw fa
+        | Pp_box ->
+          if st.pp_is_new_line then break_same_line st fb fw fa
+          else if size + pp_swidth bb > st.pp_space_left then break_new_line st bb bo ba width
+          else if st.pp_current_indent > st.pp_margin - width + bo then break_new_line st bb bo ba width
+          else break_same_line st fb fw fa
+        | Pp_hvbox -> break_new_line st bb bo ba width
+        | Pp_fits -> break_same_line st fb fw fa
+        | Pp_vbox -> break_new_line st bb bo ba width
+        | Pp_hbox -> break_same_line st fb fw fa))
+
+let rec advance_left st =
+  match Queue.peek_opt st.pp_queue with
+  | None -> ()
+  | Some q ->
+    let pending_count = st.pp_right_total - st.pp_left_total in
+    if is_known q.qsize || pending_count >= st.pp_space_left then begin
+      ignore (Queue.take_opt st.pp_queue);
+      let size = if is_known q.qsize then q.qsize else pp_infinity in
+      format_pp_token st size q.qtoken;
+      st.pp_left_total <- q.qlen + st.pp_left_total;
+      advance_left st
+    end
+let enqueue_advance st tok = pp_enqueue st tok; advance_left st
+let enqueue_string_as st size s =
+  enqueue_advance st { qsize = size; qtoken = Pp_text s; qlen = size }
+let enqueue_string st s = enqueue_string_as st (pp_swidth s) s
+
+let initialize_scan_stack stack =
+  Stack.clear stack;
+  let q = { qsize = unknown; qtoken = Pp_text ""; qlen = 0 } in
+  Stack.push { sc_left = 0 - 1; sc_elem = q } stack
+
+let set_size st break_hint =
+  match Stack.top_opt st.pp_scan_stack with
+  | None -> ()
+  | Some e ->
+    let q = e.sc_elem in
+    let size = q.qsize in
+    if e.sc_left < st.pp_left_total then initialize_scan_stack st.pp_scan_stack
+    else
+      (match q.qtoken with
+       | Pp_break _ ->
+         if break_hint then begin
+           q.qsize <- st.pp_right_total + size;
+           ignore (Stack.pop_opt st.pp_scan_stack)
+         end
+       | Pp_begin _ ->
+         if not break_hint then begin
+           q.qsize <- st.pp_right_total + size;
+           ignore (Stack.pop_opt st.pp_scan_stack)
+         end
+       | _ -> ())
+let pp_enqueue_break st tok =
+  Queue.add tok st.pp_queue;
+  set_size st true;
+  st.pp_right_total <- st.pp_right_total + tok.qlen
+let scan_push st break_hint tok =
+  if break_hint then pp_enqueue_break st tok else pp_enqueue st tok;
+  Stack.push { sc_left = st.pp_right_total; sc_elem = tok } st.pp_scan_stack
+
+let pp_open_box_gen st indent ty =
+  st.pp_curr_depth <- st.pp_curr_depth + 1;
+  let size = 0 - st.pp_right_total in
+  scan_push st false { qsize = size; qtoken = Pp_begin (indent, ty); qlen = 0 }
+let pp_open_sys_box st = pp_open_box_gen st 0 Pp_hovbox
+let pp_close_box st () =
+  if st.pp_curr_depth > 1 then begin
+    pp_enqueue st { qsize = 0; qtoken = Pp_end; qlen = 0 };
+    set_size st true; set_size st false;
+    st.pp_curr_depth <- st.pp_curr_depth - 1
+  end
+let pp_rinit st =
+  pp_clear_queue st;
+  initialize_scan_stack st.pp_scan_stack;
+  Stack.clear st.pp_format_stack;
+  st.pp_current_indent <- 0;
+  st.pp_curr_depth <- 0;
+  st.pp_space_left <- st.pp_margin;
+  pp_open_sys_box st
+let pp_flush_queue st end_with_newline =
+  while st.pp_curr_depth > 1 do pp_close_box st () done;
+  st.pp_right_total <- pp_infinity;
+  advance_left st;
+  if end_with_newline then pp_out_newline st;
+  pp_rinit st
+
+let pp_print_as st isize s = enqueue_string_as st isize s
+let pp_print_string st s = pp_print_as st (pp_swidth s) s
+let pp_print_int st i = pp_print_string st (string_of_int i)
+let pp_print_float st f = pp_print_string st (string_of_float f)
+let pp_print_bool st b = pp_print_string st (string_of_bool b)
+let pp_print_char st c = pp_print_as st 1 (Char.to_string c)
+let pp_print_nothing (_ : formatter) () = ()
+let pp_open_hbox st () = pp_open_box_gen st 0 Pp_hbox
+let pp_open_vbox st indent = pp_open_box_gen st indent Pp_vbox
+let pp_open_hvbox st indent = pp_open_box_gen st indent Pp_hvbox
+let pp_open_hovbox st indent = pp_open_box_gen st indent Pp_hovbox
+let pp_open_box st indent = pp_open_box_gen st indent Pp_box
+let pp_print_newline st () = pp_flush_queue st true; st.pp_out_flush ()
+let pp_print_flush st () = pp_flush_queue st false; st.pp_out_flush ()
+let pp_force_newline st () = enqueue_advance st { qsize = 0; qtoken = Pp_newline; qlen = 0 }
+let pp_print_if_newline st () = enqueue_advance st { qsize = 0; qtoken = Pp_if_newline; qlen = 0 }
+let pp_print_custom_break st fb fw fa bb bo ba =
+  let size = 0 - st.pp_right_total in
+  let tok = Pp_break (fb, fw, fa, bb, bo, ba) in
+  let len = pp_swidth fb + fw + pp_swidth fa in
+  scan_push st true { qsize = size; qtoken = tok; qlen = len }
+let pp_print_break st width offset = pp_print_custom_break st "" width "" "" offset ""
+let pp_print_space st () = pp_print_break st 1 0
+let pp_print_cut st () = pp_print_break st 0 0
+
+let pp_limit n = if n < pp_infinity then n else pp_infinity - 1
+let pp_set_min_space_left st n =
+  if n >= 1 then begin
+    let n = pp_limit n in
+    st.pp_min_space_left <- n;
+    st.pp_max_indent <- st.pp_margin - st.pp_min_space_left;
+    pp_rinit st
+  end
+let pp_set_max_indent st n = if n > 1 then pp_set_min_space_left st (st.pp_margin - n)
+let pp_get_max_indent st () = st.pp_max_indent
+let pp_set_margin st n =
+  if n >= 1 then begin
+    let n = pp_limit n in
+    st.pp_margin <- n;
+    let new_max_indent =
+      if st.pp_max_indent <= st.pp_margin then st.pp_max_indent
+      else max (max (st.pp_margin - st.pp_min_space_left) (st.pp_margin / 2)) 1
+    in
+    pp_set_max_indent st new_max_indent
+  end
+let pp_get_margin st () = st.pp_margin
+
+let make_formatter out flush_fn =
+  let q = Queue.create () in
+  let sys_tok = { qsize = unknown; qtoken = Pp_begin (0, Pp_hovbox); qlen = 0 } in
+  Queue.add sys_tok q;
+  let scan_stack = Stack.create () in
+  initialize_scan_stack scan_stack;
+  Stack.push { sc_left = 1; sc_elem = sys_tok } scan_stack;
+  { pp_scan_stack = scan_stack; pp_format_stack = Stack.create (); pp_margin = 78; pp_min_space_left = 10;
+    pp_max_indent = 68; pp_space_left = 78; pp_current_indent = 0; pp_is_new_line = true;
+    pp_left_total = 1; pp_right_total = 1; pp_curr_depth = 1;
+    pp_out_string = out; pp_out_flush = flush_fn; pp_queue = q; pp_aux = Buffer.create 64; pp_auto = false }
+let formatter_of_out_channel oc = make_formatter (fun s -> output_string oc s) (fun () -> flush oc)
+let formatter_of_buffer b = make_formatter (fun s -> Buffer.add_string b s) (fun () -> ())
+let make_buf () =
+  let b = Buffer.create 64 in
+  let st = make_formatter (fun s -> Buffer.add_string b s) (fun () -> ()) in
+  { st with pp_aux = b }
+let finish_buf st =
+  pp_flush_queue st false;
+  Buffer.contents st.pp_aux
+let std_formatter = let f = make_formatter print_string (fun () -> ()) in f.pp_auto <- true; f
+let err_formatter = let f = make_formatter prerr_string (fun () -> ()) in f.pp_auto <- true; f
+let stdbuf = Buffer.create 512
+let str_formatter = formatter_of_buffer stdbuf
+let flush_str_formatter () =
+  pp_flush_queue str_formatter false;
+  let s = Buffer.contents stdbuf in
+  Buffer.clear stdbuf; s
+let flush_buffer_formatter b ppf =
+  pp_flush_queue ppf false;
+  let s = Buffer.contents b in
+  Buffer.clear b; s
+(* Çıkışta (at_exit yok) kuyruğun kalanını yazmak için: açık kutu ve çözülmemiş mola yoksa kuyruğu boşaltır *)
+let unresolved st =
+  st.pp_curr_depth > 1
+  || List.exists (fun q -> q.qsize < 0 && (match q.qtoken with Pp_break _ -> true | _ -> false)) (Queue.to_list st.pp_queue)
+let after st =
+  if st.pp_auto && not (unresolved st) then begin
+    st.pp_right_total <- pp_infinity;
+    advance_left st;
+    st.pp_right_total <- st.pp_left_total
+  end
+
+let pp_print_list_sep sep pp ppf l =
+  let rec go l =
+    match l with
+    | [] -> ()
+    | [v] -> pp ppf v
+    | v :: rest -> pp ppf v; sep ppf (); go rest
+  in
+  go l
+let pp_print_list pp ppf l = pp_print_list_sep pp_print_cut pp ppf l
+let pp_print_array_sep sep pp ppf a = pp_print_list_sep sep pp ppf (Array.to_list a)
+let pp_print_array pp ppf a = pp_print_array_sep pp_print_cut pp ppf a
+let pp_print_seq pp ppf s = pp_print_list_sep pp_print_cut pp ppf (List.of_seq s)
+let pp_print_option_none none pp ppf v =
+  match v with
+  | None -> none ppf ()
+  | Some x -> pp ppf x
+let pp_print_option pp ppf v = pp_print_option_none pp_print_nothing pp ppf v
+let pp_print_result ok error ppf r =
+  match r with
+  | Ok v -> ok ppf v
+  | Error e -> error ppf e
+let pp_print_either left right ppf e =
+  match e with
+  | Either.Left l -> left ppf l
+  | Either.Right r -> right ppf r
+let pp_print_text ppf s =
+  String.iter
+    (fun c ->
+      if c = ' ' then pp_print_space ppf ()
+      else if c = '\n' then pp_force_newline ppf ()
+      else pp_print_char ppf c)
+    s
+
+let print_string s = pp_print_string std_formatter s
+let print_as n s = pp_print_as std_formatter n s
+let print_int i = pp_print_int std_formatter i
+let print_float f = pp_print_float std_formatter f
+let print_char c = pp_print_char std_formatter c
+let print_bool b = pp_print_bool std_formatter b
+let print_space () = pp_print_space std_formatter ()
+let print_cut () = pp_print_cut std_formatter ()
+let print_break w o = pp_print_break std_formatter w o
+let print_newline () = pp_print_newline std_formatter ()
+let print_flush () = pp_print_flush std_formatter ()
+let force_newline () = pp_force_newline std_formatter ()
+let print_if_newline () = pp_print_if_newline std_formatter ()
+let open_box n = pp_open_box std_formatter n
+let open_hbox () = pp_open_hbox std_formatter ()
+let open_vbox n = pp_open_vbox std_formatter n
+let open_hvbox n = pp_open_hvbox std_formatter n
+let open_hovbox n = pp_open_hovbox std_formatter n
+let close_box () = pp_close_box std_formatter ()
+let set_margin n = pp_set_margin std_formatter n
+let get_margin () = pp_get_margin std_formatter ()
+let set_max_indent n = pp_set_max_indent std_formatter n
+let get_max_indent () = pp_get_max_indent std_formatter ()
+let pp_print_bytes st b = pp_print_string st (Bytes.to_string b)
+let pp_print_substring st s ofs len = pp_print_string st (String.sub s ofs len)
+let kf_ k ppf = k ppf
+
+let printf (_ : string) : unit = ()
+let eprintf (_ : string) : unit = ()
+let fprintf (_ : formatter) (_ : string) : unit = ()
+let sprintf (_ : string) : string = ""
+let asprintf (_ : string) : string = ""
+let ksprintf (_ : string -> 'a) (_ : string) : 'a = Obj.magic 0
+let kasprintf (_ : string -> 'a) (_ : string) : 'a = Obj.magic 0
+let kfprintf (_ : formatter -> 'a) (_ : formatter) (_ : string) : 'a = Obj.magic 0
+end
+
 module Random = struct
 (* 31 bitlik doğrusal eşlenik üreteç (belirleyici; `init` ile tohumlanır). Üst bitler kullanılır. *)
 let state = ref 305419896

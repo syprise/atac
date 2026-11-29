@@ -1,0 +1,48 @@
+(* Format çekirdeği: kutular, molalar, kuyruk; beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+open Format
+let words = ["alpha";"beta";"gamma";"delta";"epsilon";"zeta";"eta";"theta";"iota";"kappa";"lambda";"mu"]
+let () =
+  let ppf = std_formatter in
+  pp_open_box ppf 2;
+  List.iter (fun w -> pp_print_string ppf w; pp_print_space ppf ()) words;
+  pp_close_box ppf ();
+  pp_print_newline ppf ();
+  pp_open_hvbox ppf 2;
+  pp_print_string ppf "hv:";
+  List.iter (fun w -> pp_print_cut ppf (); pp_print_string ppf w) words;
+  pp_close_box ppf ();
+  pp_print_newline ppf ();
+  pp_open_vbox ppf 3;
+  pp_print_string ppf "v:";
+  pp_print_space ppf (); pp_print_string ppf "one";
+  pp_print_space ppf (); pp_print_string ppf "two";
+  pp_close_box ppf ();
+  pp_print_newline ppf ();
+  pp_open_hovbox ppf 1;
+  for i = 1 to 40 do pp_print_int ppf i; pp_print_space ppf () done;
+  pp_close_box ppf ();
+  pp_print_newline ppf ();
+  pp_set_margin ppf 30;
+  pp_open_box ppf 0;
+  pp_print_string ppf "(";
+  pp_open_box ppf 1;
+  List.iter (fun w -> pp_print_string ppf w; pp_print_break ppf 1 2) words;
+  pp_close_box ppf ();
+  pp_print_string ppf ")";
+  pp_close_box ppf ();
+  pp_print_newline ppf ();
+  pp_print_list_sep (fun ppf () -> pp_print_string ppf ";"; pp_print_space ppf ()) pp_print_string ppf ["a";"b"];
+  pp_print_newline ppf ();
+  pp_open_hbox ppf ();
+  pp_print_string ppf "h"; pp_print_space ppf (); pp_print_string ppf "box";
+  pp_close_box ppf ();
+  pp_force_newline ppf ();
+  pp_print_string ppf "after";
+  pp_print_if_newline ppf ();
+  pp_print_newline ppf ();
+  pp_print_string ppf "a"; pp_print_space ppf (); pp_print_string ppf "b"; pp_print_newline ppf ();
+  let s = flush_str_formatter () in
+  print_string s;
+  pp_print_string str_formatter "to str"; pp_print_space str_formatter (); pp_print_int str_formatter 5;
+  print_endline (flush_str_formatter ());
+  pp_print_text ppf "some text with  spaces\nand nl"; pp_print_newline ppf ()

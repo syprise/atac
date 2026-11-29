@@ -382,21 +382,25 @@ type fpiece =
   | FTee                        (* %t *)
   | FLong of bool * string * int * int * char   (* %ld/%Ld...: int64 mü, bayraklar, genişlik, duyarlık (-1 yok), dönüşüm *)
   | FStar of char * string * bool * int * bool * int * string
+  | FAt of string * int * int   (* Format: @ yönergeleri (tür, n, o) *)
     (* yıldızlı: tür (i/f/s), bayraklar, genişlik yıldız mı, sabit genişlik (-1 yok), duyarlık yıldız mı, sabit duyarlık (-1 yok), dönüşüm *)
 
 let printf_names =
   [ "Printf.sprintf"; "Printf.printf"; "Printf.eprintf"; "Printf.fprintf"; "Printf.bprintf";
     "Printf.ifprintf"; "Printf.ksprintf"; "Printf.kprintf"; "Printf.kfprintf"; "Printf.kbprintf";
-    "Scanf.sscanf"; "Scanf.scanf"; "Scanf.bscanf" ]
+    "Scanf.sscanf"; "Scanf.scanf"; "Scanf.bscanf";
+    "Format.printf"; "Format.eprintf"; "Format.fprintf"; "Format.sprintf"; "Format.asprintf";
+    "Format.ksprintf"; "Format.kasprintf"; "Format.kfprintf" ]
 
 (* biçim dizgisinden önce gelen argüman sayısı *)
 let printf_leads = function
   | "Printf.fprintf" | "Printf.bprintf" | "Printf.ifprintf" | "Printf.ksprintf" | "Printf.kprintf" -> 1
-  | "Scanf.sscanf" | "Scanf.bscanf" -> 1
+  | "Scanf.sscanf" | "Scanf.bscanf" | "Format.fprintf" | "Format.ksprintf" | "Format.kasprintf" -> 1
+  | "Format.kfprintf" -> 2
   | "Printf.kfprintf" | "Printf.kbprintf" -> 2
   | _ -> 0
 
-let parse_format fmt pos : fpiece list =
+let parse_format ?(fmtmode = false) fmt pos : fpiece list =
   let n = String.length fmt in
   let pieces = ref [] in
   let lit = Buffer.create 16 in
@@ -414,7 +418,57 @@ let parse_format fmt pos : fpiece list =
   let i = ref 0 in
   while !i < n do
     let c = fmt.[!i] in
-    if c <> '%' then begin
+    if c = '@' && fmtmode then begin
+      incr i;
+      let at k a b = flush (); pieces := FAt (k, a, b) :: !pieces in
+      (* isteğe bağlı <...> içeriği *)
+      let angle () =
+        if !i < n && fmt.[!i] = '<' then begin
+          match String.index_from_opt fmt !i '>' with
+          | Some j -> let body = String.sub fmt (!i + 1) (j - !i - 1) in i := j + 1; Some body
+          | None -> merr "Format: `@<` kapanmıyor" pos
+        end else None
+      in
+      if !i >= n then Buffer.add_char lit '@'
+      else begin
+        let d = fmt.[!i] in
+        incr i;
+        match d with
+        | '@' -> Buffer.add_char lit '@'
+        | '%' -> Buffer.add_char lit '%'
+        | ' ' -> at "brk" 1 0
+        | ',' -> at "brk" 0 0
+        | '.' -> at "nl" 0 0
+        | '\n' -> at "fnl" 0 0
+        | '?' -> at "flush" 0 0
+        | ']' -> at "close" 0 0
+        | '}' -> ()
+        | '{' -> ignore (angle ())
+        | ';' ->
+          (match angle () with
+           | None -> at "brk" 1 0
+           | Some body ->
+             (match List.filter (fun x -> x <> "") (String.split_on_char ' ' (String.trim body)) with
+              | [ a; b ] -> at "brk" (int_of_string a) (int_of_string b)
+              | [ a ] -> at "brk" (int_of_string a) 0
+              | _ -> merr "Format: `@;<n o>` biçimi hatalı" pos))
+        | '[' ->
+          let body = match angle () with Some b -> String.trim b | None -> "" in
+          let k = ref 0 in
+          while !k < String.length body && body.[!k] >= 'a' && body.[!k] <= 'z' do incr k done;
+          let ty = String.sub body 0 !k in
+          let rest = String.trim (String.sub body !k (String.length body - !k)) in
+          let ind = if rest = "" then 0 else int_of_string rest in
+          let kind =
+            match ty with
+            | "" | "b" -> "bb" | "h" -> "bh" | "v" -> "bv" | "hv" -> "bhv" | "hov" -> "bhov"
+            | _ -> merr ("Format: bilinmeyen kutu türü `" ^ ty ^ "`") pos
+          in
+          at kind ind 0
+        | d -> Buffer.add_char lit '@'; Buffer.add_char lit d
+      end
+    end
+    else if c <> '%' then begin
       Buffer.add_char lit c;
       incr i
     end
@@ -602,9 +656,12 @@ let scanf_expand ~target ~leads fmt pos : expr =
 
 let printf_expand ~target ~leads fmt pos : expr =
   if String.length target > 6 && String.sub target 0 6 = "Scanf." then scanf_expand ~target ~leads fmt pos else
-  let pieces = parse_format fmt pos in
+  let fmtmode = String.length target > 7 && String.sub target 0 7 = "Format." in
+  let pieces = parse_format ~fmtmode fmt pos in
   let k = ref 0 in
   let params = ref [] in
+  let ppf = mk (Var (sym (if target = "Format.printf" then "Format.std_formatter" else if target = "Format.eprintf" then "Format.err_formatter" else "%ppf"))) pos in
+  let is_act = ref false in
   let v nm = mk (Var (sym nm)) pos in
   let str s = mk (Str s) pos in
   let int n = mk (Int n) pos in
@@ -624,8 +681,30 @@ let printf_expand ~target ~leads fmt pos : expr =
   let parts = ref [] in
   List.iter
     (fun p ->
+      is_act := false;
       let part =
         match p with
+        | FAt (kind, a, b) ->
+          is_act := true;
+          let call f args = List.fold_left (fun acc x -> app acc x) (app (v ("Format." ^ f)) ppf) args in
+          let unit_ = mk Unit pos in
+          (match kind with
+           | "brk" -> call "pp_print_break" [ int a; int b ]
+           | "nl" -> call "pp_print_newline" [ unit_ ]
+           | "fnl" -> call "pp_force_newline" [ unit_ ]
+           | "flush" -> call "pp_print_flush" [ unit_ ]
+           | "close" -> call "pp_close_box" [ unit_ ]
+           | "bh" -> call "pp_open_hbox" [ unit_ ]
+           | "bv" -> call "pp_open_vbox" [ int a ]
+           | "bhv" -> call "pp_open_hvbox" [ int a ]
+           | "bhov" -> call "pp_open_hovbox" [ int a ]
+           | _ -> call "pp_open_box" [ int a ])
+        | FArr when fmtmode ->
+          is_act := true;
+          let f = fresh () in
+          let x = fresh () in
+          app (app f ppf) x
+        | FTee when fmtmode -> is_act := true; let f = fresh () in app f ppf
         | FLit s -> str s
         | FInt spec -> let a = fresh () in app (app (v "Printf.format_int") (str spec)) a
         | FFloat spec -> let a = fresh () in app (app (v "Printf.format_float") (str spec)) a
@@ -666,15 +745,42 @@ let printf_expand ~target ~leads fmt pos : expr =
                  (str conv))
               a
       in
-      parts := part :: !parts)
+      parts := (!is_act, part) :: !parts)
     pieces;
   let rec cat = function
     | [] -> str ""
     | [ x ] -> x
     | x :: rest -> app (app (v "++") x) (cat rest)
   in
-  let s = cat (List.rev !parts) in
+  let parts = List.rev !parts in
+  let fmt_body () =
+    (* ardışık dizgi parçaları tek pp_print_string olur; eylemler sırayla çalışır *)
+    let acts = ref [] in
+    let cur = ref [] in
+    let flushc () =
+      if !cur <> [] then begin
+        acts := app (app (v "Format.pp_print_string") ppf) (cat (List.rev !cur)) :: !acts;
+        cur := []
+      end
+    in
+    List.iter (fun (a, e) -> if a then (flushc (); acts := e :: !acts) else cur := e :: !cur) parts;
+    flushc ();
+    let acts = List.rev !acts in
+    let seq final = List.fold_right (fun a acc -> mk (Let (PWild, a, acc)) pos) acts final in
+    let bind_ppf e body = mk (Let (PVar (sym "%ppf"), e, body)) pos in
+    match (target, leads) with
+    | ("Format.printf" | "Format.eprintf"), _ -> seq (app (v "Format.after") ppf)
+    | "Format.fprintf", [ p ] -> bind_ppf p (seq (app (v "Format.after") ppf))
+    | "Format.sprintf", _ | "Format.asprintf", _ ->
+      bind_ppf (app (v "Format.make_buf") (mk Unit pos)) (seq (app (v "Format.finish_buf") ppf))
+    | ("Format.ksprintf" | "Format.kasprintf"), [ kk ] ->
+      bind_ppf (app (v "Format.make_buf") (mk Unit pos)) (seq (app kk (app (v "Format.finish_buf") ppf)))
+    | "Format.kfprintf", [ kk; p ] -> bind_ppf p (seq (app kk ppf))
+    | _ -> merr "Format: iç hata (argüman sayısı)" pos
+  in
+  let s = cat (List.map snd (List.filter (fun (a, _) -> not a) parts)) in
   let body =
+    if fmtmode then fmt_body () else
     match (target, leads) with
     | "Printf.sprintf", _ -> s
     | "Printf.printf", _ -> app (v "print_string") s
