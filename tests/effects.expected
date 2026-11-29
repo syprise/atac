@@ -1,0 +1,9 @@
+ask: 42
+log: a,b,c
+inner handler: inner
+nested: 10
+discontinue: 4
+exn bad
+deep: 100010002
+total: 15
+Effect.Unhandled

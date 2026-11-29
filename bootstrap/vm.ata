@@ -25,6 +25,7 @@ type vv =
   | VRefV of vv ref
   | VArr of vv array
   | VRec of string list * vv ref list
+  | VFiberV of vfiber
 
 and vclos = { vc_code : rcode; mutable vc_env : vv list }
 
@@ -87,12 +88,23 @@ and rinstr =
   | RPopTry
   | RReraise
   | RApplyArgs of vv list
+  | REffEnd of vfiber
+  | RPerform
 
 and vframe = FNil | FCons of vfrec
 
+and vhandler = { h_pc : rinstr list; h_fr : vframe; h_stk : vv list; h_d : int; h_env : vv list }
+
+and vresume = { rs_pc : rinstr list; rs_stk : vv list; rs_d : int; rs_env : vv list; rs_fr : vframe }
+
+and vfiber = {
+  fb_retc : vv; fb_h : vv;
+  mutable fb_ret : vresume; mutable fb_susp : vresume option;
+  mutable fb_seg : vhandler list; mutable fb_base : int
+}
+
 and vfrec = { fr_pc : rinstr list; fr_stk : vv list; fr_d : int; fr_env : vv list; fr_prev : vframe; fr_cnt : int }
 
-type vhandler = { h_pc : rinstr list; h_fr : vframe; h_stk : vv list; h_d : int; h_env : vv list }
 
 type vmglobals = {
   mutable hs : vhandler list;
@@ -275,6 +287,7 @@ let rec vm_show_v atomic v =
   | VClos _ -> "<fun>"
   | VConFn _ -> "<fun>"
   | VPrimV _ -> "<fun>"
+  | VFiberV _ -> "<cont>"
   | VRefV r -> "{contents = " ++ vm_show_v false (!r) ++ "}"
   | VArr vs -> "[|" ++ String.concat "; " (vm_map (vm_show_v false) (Array.to_list vs)) ++ "|]"
   | VRec (names, vs) -> "{" ++ String.concat "; " (vm_show_fields names vs) ++ "}"
@@ -618,6 +631,18 @@ let rec vm_loop pc stk d env fr =
        (match stk with
         | x :: m :: _ -> vm_reraise m x
         | _ -> vm_bad "yığın boş")
+     | RPerform ->
+       (match stk with
+        | a :: s -> vm_perform a s (d - 1) rest env fr
+        | [] -> vm_bad "yığın boş")
+     | REffEnd fb ->
+       (match stk with
+        | v :: _ ->
+          let extra = vm_length vm_hs.hs - fb.fb_base in
+          if extra > 0 then vm_hs.hs <- vm_drop extra vm_hs.hs;
+          let r = fb.fb_ret in
+          vm_call fb.fb_retc v r.rs_stk r.rs_d r.rs_pc r.rs_env r.rs_fr
+        | [] -> vm_bad "yığın boş")
      | RApplyArgs args ->
        (match args with
         | [] -> vm_loop rest stk d env fr
@@ -644,7 +669,7 @@ and vm_call f a s d rest env fr =
     let cd = c.vc_code in
     if cd.rc_nparams > 1 then vm_loop rest (vm_pap c a :: s) (d + 1) env fr
     else vm_loop cd.rc_instrs [a] 1 c.vc_env (vm_push_frame rest s d env fr)
-  | VPrimV (p, args) -> vm_loop rest (vm_apply_prim p (a :: args) :: s) (d + 1) env fr
+  | VPrimV (p, args) -> vm_prim_call p (a :: args) s d rest env fr
   | VConFn (cn, t) -> vm_loop rest (VCon (cn, t, Some a) :: s) (d + 1) env fr
   | _ -> raise (VmRuntime "iç hata: fonksiyon olmayan değer uygulandı")
 
@@ -654,9 +679,68 @@ and vm_tcall f a s d rest env fr =
     let cd = c.vc_code in
     if cd.rc_nparams > 1 then vm_loop rest (vm_pap c a :: s) (d + 1) env fr
     else vm_loop cd.rc_instrs [a] 1 c.vc_env fr
-  | VPrimV (p, args) -> vm_loop rest (vm_apply_prim p (a :: args) :: s) (d + 1) env fr
+  | VPrimV (p, args) -> vm_prim_call p (a :: args) s d rest env fr
   | VConFn (cn, t) -> vm_loop rest (VCon (cn, t, Some a) :: s) (d + 1) env fr
   | _ -> raise (VmRuntime "iç hata: fonksiyon olmayan değer uygulandı")
+
+(* Etkiler: lif = ayrı bir çerçeve zinciri; işaretçi çerçevenin dönüş kodu [REffEnd lif]. Süreklilik = askıdaki
+   (pc, yığın, ortam, çerçeve) durumu; çerçeveler değişmez olduğundan kopyalamadan yeniden kullanılır. *)
+and vm_prim_call p args_rev s d rest env fr =
+  if vm_length args_rev <> p.vp_arity then vm_loop rest (VPrimV (p, args_rev) :: s) (d + 1) env fr
+  else
+    (match args_rev with
+     | [c; b; a] ->
+       if p.vp_name = "Effect.run_raw" then vm_run_raw a b c s d rest env fr
+       else if p.vp_name = "Effect.continue_raw" then vm_continue a b c s d rest env fr
+       else vm_loop rest (p.vp_f3 a b c :: s) (d + 1) env fr
+     | [a] ->
+       if p.vp_name = "Effect.perform_raw" then vm_perform a s d rest env fr
+       else vm_loop rest (p.vp_f1 a :: s) (d + 1) env fr
+     | [b; a] -> vm_loop rest (p.vp_f2 a b :: s) (d + 1) env fr
+     | _ -> vm_bad "yerleşik arite")
+
+and vm_run_raw body retc h s d rest env fr =
+  let fb = { fb_retc = retc; fb_h = h;
+             fb_ret = { rs_pc = rest; rs_stk = s; rs_d = d; rs_env = env; rs_fr = fr };
+             fb_susp = None; fb_seg = []; fb_base = vm_length vm_hs.hs } in
+  vm_call body VUnit [] 0 [REffEnd fb] [] FNil
+
+and vm_find_fiber fr =
+  match fr with
+  | FNil -> None
+  | FCons f ->
+    (match f.fr_pc with
+     | REffEnd fb :: _ -> Some fb
+     | _ -> vm_find_fiber f.fr_prev)
+
+and vm_take_n n l = if n <= 0 then [] else (match l with x :: r -> x :: vm_take_n (n - 1) r | [] -> [])
+
+and vm_perform payload s d rest env fr =
+  match vm_find_fiber fr with
+  | None -> raise (VmRuntime "Failure: Effect.Unhandled")
+  | Some fb ->
+    let n = vm_length vm_hs.hs - fb.fb_base in
+    fb.fb_seg <- vm_take_n n vm_hs.hs;
+    vm_hs.hs <- vm_drop n vm_hs.hs;
+    fb.fb_susp <- Some { rs_pc = rest; rs_stk = s; rs_d = d; rs_env = env; rs_fr = fr };
+    let r = fb.fb_ret in
+    vm_call fb.fb_h (VTup [payload; VFiberV fb]) r.rs_stk r.rs_d r.rs_pc r.rs_env r.rs_fr
+
+and vm_continue k mode v s d rest env fr =
+  match k with
+  | VFiberV fb ->
+    (match fb.fb_susp with
+     | None -> raise (VmRuntime "Failure: Effect.Continuation_already_resumed")
+     | Some su ->
+       fb.fb_susp <- None;
+       fb.fb_ret <- { rs_pc = rest; rs_stk = s; rs_d = d; rs_env = env; rs_fr = fr };
+       fb.fb_base <- vm_length vm_hs.hs;
+       vm_hs.hs <- vm_rev_append (vm_rev fb.fb_seg) vm_hs.hs;
+       fb.fb_seg <- [];
+       (match mode with
+        | VInt 0 -> vm_loop su.rs_pc (v :: su.rs_stk) (su.rs_d + 1) su.rs_env su.rs_fr
+        | _ -> raise (VmRaise v)))
+  | _ -> raise (VmRuntime "iç hata: süreklilik bekleniyordu")
 
 and vm_apply_seq f args s d rest env fr =
   vm_loop (RApplyArgs args :: [RRet]) [f] 1 [] (vm_push_frame rest s d env fr)

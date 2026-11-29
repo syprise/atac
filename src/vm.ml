@@ -611,3 +611,31 @@ let run_item (item : kitem) : Eval.item_value =
       binds;
     Eval.Vals (List.map (fun (x, g, _) -> (x, (!globals).(g))) binds)
   | KIType _ | KIException _ -> Eval.VType
+
+
+(* ---------------------------------------------------------------- etkiler (Effect.run_raw/perform_raw/continue_raw)
+   Her lif/işleyici kendi değer+çerçeve yığınında çalışır; bağlam geçişi küresel yığın dizilerini değiştirir. *)
+type ctx = { c_stack : value array; c_self : value array; c_pc : int array; c_fp : int array; c_sp : int; c_fsp : int }
+
+let install_effect_hooks () =
+  Eval.apply_ref := apply1;
+  Eval.ctx_save :=
+    (fun () ->
+      Obj.repr { c_stack = !stack; c_self = !f_self; c_pc = !f_pc; c_fp = !f_fp; c_sp = !sp_top; c_fsp = !fsp_top });
+  Eval.ctx_fresh :=
+    (fun () ->
+      stack := Array.make 4096 VUnit;
+      f_self := Array.make 1024 VUnit;
+      f_pc := Array.make 1024 0;
+      f_fp := Array.make 1024 0;
+      sp_top := 0;
+      fsp_top := 0);
+  Eval.ctx_load :=
+    (fun o ->
+      let c : ctx = Obj.obj o in
+      stack := c.c_stack;
+      f_self := c.c_self;
+      f_pc := c.c_pc;
+      f_fp := c.c_fp;
+      sp_top := c.c_sp;
+      fsp_top := c.c_fsp)

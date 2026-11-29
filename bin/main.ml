@@ -273,6 +273,7 @@ let () =
         else if a = "--elab" || a = "--types" || a = "--exhaust" || a = "--desugar" || a = "--bcdump" || a = "--emit-c" then dump_mode := Some a
         else file := Some a)
     Sys.argv;
+  if !use_vm then Vm.install_effect_hooks ();
   if !tokens_only then begin
     match !file with
     | Some path ->

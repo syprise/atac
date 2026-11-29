@@ -29,6 +29,7 @@ type value =
   | VRef of value ref
   | VRecord of sym array * value array (* alan adları (paylaşılan), değerler (değiştirilebilir) *)
   | VBClosure of code * value array (* bayt kodu kapanışı: kod + yakalanan değerler *)
+  | VExt of Obj.t (* opak ana makine nesnesi (süreklilikler) *)
 
 and closure = { body : kexpr; mutable cenv : value list }
 and prim = { pname : string; arity : int; fn : value array -> value }

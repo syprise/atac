@@ -123,7 +123,10 @@ let vm_prim_table = [
   vm_mk1 "Tty.read_byte" (fun _ -> VInt (Tty.read_byte ()));
   vm_mk1 "Tty.byte_ready" (fun a -> VBool (Tty.byte_ready (vm_int a)));
   vm_mk1 "Tty.width" (fun _ -> VInt (Tty.width ()));
-  vm_mk1 "Sys.time_of_day" (fun _ -> VInt (Sys.time_of_day ()))
+  vm_mk1 "Sys.time_of_day" (fun _ -> VInt (Sys.time_of_day ()));
+  vm_mk3 "Effect.run_raw" (fun _ _ _ -> raise (VmRuntime "iç hata: Effect.run_raw doğrudan çağrıldı"));
+  vm_mk1 "Effect.perform_raw" (fun _ -> raise (VmRuntime "iç hata: Effect.perform_raw doğrudan çağrıldı"));
+  vm_mk3 "Effect.continue_raw" (fun _ _ _ -> raise (VmRuntime "iç hata: Effect.continue_raw doğrudan çağrıldı"))
 ]
 
 let rec vm_prim_find name l =

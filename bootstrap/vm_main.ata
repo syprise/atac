@@ -310,7 +310,7 @@ and vm_resolve_instr st i sufs b =
   | BICall -> RCall
   | BITailCall -> RTailCall
   | BIRet -> RRet
-  | BIPrim1 p -> RPrim1 (vm_prim_of_name p)
+  | BIPrim1 p -> if p = "Effect.perform_raw" then RPerform else RPrim1 (vm_prim_of_name p)
   | BIPrim2 p -> RPrim2 (vm_prim_of_name p)
   | BIArith (k, p, a, c) -> RArith (k, vm_prim_of_name p, vm_ropd a, vm_ropd c)
   | BIJmpCmp (k, p, a, c, t) -> RJmpCmp (k, vm_prim_of_name p, vm_ropd a, vm_ropd c, tgt t)

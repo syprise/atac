@@ -1,0 +1,52 @@
+(* native-skip: etkiler yalnızca yorumlayıcı VM'lerde (yerel kod derlemesinde yok) *)
+(* Etkiler: perform, match_with, continue/discontinue, iç içe işleyiciler, yönlendirme *)
+let ask : (unit, int) Effect.eff = Effect.create ()
+let emit : (string, unit) Effect.eff = Effect.create ()
+let rec sum_to n = if n = 0 then 0 else n + sum_to (n - 1)
+let () =
+  (* 1) ask: sürekliliğe 42 ver *)
+  let r = Effect.match_with
+      (fun () -> let a = Effect.perform ask () in let b = Effect.perform ask () in a + b)
+      (fun v -> v) (fun e -> raise e)
+      [ Effect.on ask (fun () k -> Effect.continue k 21) ] in
+  Printf.printf "ask: %d\n" r;
+  (* 2) emit: günlük topla (durumlu işleyici) *)
+  let log = ref [] in
+  let () = Effect.try_with
+      (fun () -> Effect.perform emit "a"; Effect.perform emit "b"; Effect.perform emit "c")
+      [ Effect.on emit (fun s k -> log := s :: !log; Effect.continue k ()) ] in
+  Printf.printf "log: %s\n" (String.concat "," (List.rev !log));
+  (* 3) iç içe: iç işleyici ask'ı bilmez, dış işleyiciye yönlendirir *)
+  let r = Effect.try_with
+      (fun () ->
+        Effect.try_with
+          (fun () -> let x = Effect.perform ask () in Effect.perform emit "inner"; x * 2)
+          [ Effect.on emit (fun s k -> print_endline ("inner handler: " ++ s); Effect.continue k ()) ])
+      [ Effect.on ask (fun () k -> Effect.continue k 5) ] in
+  Printf.printf "nested: %d\n" r;
+  (* 4) discontinue: süreklilik içinde istisna *)
+  let r = Effect.match_with
+      (fun () -> try Effect.perform ask () with Failure m -> String.length m)
+      (fun v -> v) (fun e -> raise e)
+      [ Effect.on ask (fun () k -> Effect.discontinue k (Failure "boom")) ] in
+  Printf.printf "discontinue: %d\n" r;
+  (* 5) gövdeden kaçan istisna exnc'ye gider *)
+  let r = Effect.match_with
+      (fun () -> failwith "bad")
+      (fun _ -> "ret") (fun e -> match e with Failure m -> "exn " ++ m | _ -> "other") [] in
+  print_endline r;
+  (* 6) işleyici sonucu: retc dönüşümü ve derin özyineleme *)
+  let r = Effect.match_with
+      (fun () -> sum_to 10000 + Effect.perform ask ())
+      (fun v -> v * 2) (fun e -> raise e)
+      [ Effect.on ask (fun () k -> Effect.continue k 1) ] in
+  Printf.printf "deep: %d\n" r;
+  (* 7) yineleyici (generator): çoklu perform, sürekliliği sakla *)
+  let yield : (int, unit) Effect.eff = Effect.create () in
+  let total = ref 0 in
+  Effect.try_with
+    (fun () -> for i = 1 to 5 do Effect.perform yield i done)
+    [ Effect.on yield (fun i k -> total := !total + i; Effect.continue k ()) ];
+  Printf.printf "total: %d\n" !total;
+  (* 8) işlenmemiş etki *)
+  (try ignore (Effect.perform ask ()) with Failure m -> print_endline m)

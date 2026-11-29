@@ -91,4 +91,7 @@ let prims = [
   ; ("Tty.byte_ready", "int -> bool", 1)
   ; ("Tty.width", "unit -> int", 1)
   ; ("Sys.time_of_day", "unit -> int", 1)
+  ; ("Effect.run_raw", "(unit -> 'a) -> ('a -> 'r) -> ('p * 'k -> 'r) -> 'r", 3)
+  ; ("Effect.perform_raw", "'p -> 'a", 1)
+  ; ("Effect.continue_raw", "'k -> int -> 'a -> 'r", 3)
 ]

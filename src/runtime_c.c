@@ -597,6 +597,9 @@ static Val p_sys_time_of_day(Val *a) {
   (void)a; time_t t = time(NULL); struct tm lt; localtime_r(&t, &lt);
   return INT((int64_t)(lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec));
 }
+static Val p_effect_run_raw(Val *a) { (void)a; return rt_fail("Failure: Effect.run_raw (yerel kodda doğrudan çağrılamaz)"); }
+static Val p_effect_perform_raw(Val *a) { (void)a; return rt_fail("Failure: Effect.perform_raw (yerel kodda doğrudan çağrılamaz)"); }
+static Val p_effect_continue_raw(Val *a) { (void)a; return rt_fail("Failure: Effect.continue_raw (yerel kodda doğrudan çağrılamaz)"); }
 static Val p_sys_getenv_list(Val *a) {
   char *k = malloc(STR_LEN(a[0]) + 1);
   memcpy(k, STR_PTR(a[0]), STR_LEN(a[0])); k[STR_LEN(a[0])] = 0;

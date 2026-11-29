@@ -1,0 +1,6 @@
+total=20200
+consumed=1,4,9,16,25
+atomic=150 domains=0,10,20
+cas=true false
+max concurrent=2
+self=0

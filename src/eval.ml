@@ -217,6 +217,7 @@ let rec show_v atomic v =
         let s = nm ^ " " ^ show_v true a in
         if atomic then "(" ^ s ^ ")" else s)
   | VClosure _ | VBClosure _ | VPrim _ | VConFn _ -> "<fun>"
+  | VExt _ -> "<cont>"
   | VRef r -> "{contents = " ^ show_v false !r ^ "}"
   | VRecord (names, vs) ->
     "{"
@@ -227,6 +228,12 @@ let rec show_v atomic v =
 let show_value v = show_v false v
 
 (* ---------------------------------------------------------------- yerleşikler *)
+
+type _ Stdlib.Effect.t += Perform_eff : (value * Obj.t) -> value Stdlib.Effect.t
+let ctx_save : (unit -> Obj.t) ref = ref (fun () -> Obj.repr 0)
+let ctx_fresh : (unit -> unit) ref = ref (fun () -> ())
+let ctx_load : (Obj.t -> unit) ref = ref (fun _ -> ())
+let apply_ref : (value -> value -> value) ref = ref (fun _ _ -> VUnit)
 
 let prim_defs : (string * string * int * (value array -> value)) list =
   let int2 f = fun a -> VInt (f (vint a.(0)) (vint a.(1))) in
@@ -487,6 +494,59 @@ let prim_defs : (string * string * int * (value array -> value)) list =
       fun _ ->
         let t = Unix.localtime (Unix.time ()) in
         VInt ((t.Unix.tm_hour * 3600) + (t.Unix.tm_min * 60) + t.Unix.tm_sec) );
+    ( "Effect.run_raw", "(unit -> 'a) -> ('a -> 'r) -> ('p * 'k -> 'r) -> 'r", 3,
+      fun a ->
+        let body = a.(0) and retc = a.(1) and h = a.(2) in
+        (* cell: `run_raw`/`continue_raw` çağıranın bağlamı (işleyici bitince buraya dönülür) *)
+        let outer = !ctx_save () in
+        let guard f =
+          try f () with e -> !ctx_load outer; raise e
+        in
+        let r =
+          guard (fun () ->
+            Stdlib.Effect.Deep.match_with
+              (fun () -> !ctx_fresh (); !apply_ref body VUnit)
+              ()
+              { Stdlib.Effect.Deep.retc = (fun v -> !ctx_fresh (); !apply_ref retc v);
+                exnc = (fun e -> raise e);
+                effc =
+                  (fun (type b) (e : b Stdlib.Effect.t) ->
+                    match e with
+                    | Perform_eff (payload, fctx) ->
+                      Some
+                        (fun (k : (b, value) Stdlib.Effect.Deep.continuation) ->
+                          !ctx_fresh ();
+                          !apply_ref h (VTuple [| payload; VExt (Obj.repr (k, fctx)) |]))
+                    | _ -> None) })
+        in
+        !ctx_load outer;
+        r );
+    ( "Effect.perform_raw", "'p -> 'a", 1,
+      fun a ->
+        let fctx = !ctx_save () in
+        try Stdlib.Effect.perform (Perform_eff (a.(0), fctx))
+        with Stdlib.Effect.Unhandled _ -> rt "Failure: Effect.Unhandled" );
+    ( "Effect.continue_raw", "'k -> int -> 'a -> 'r", 3,
+      fun a ->
+        match a.(0) with
+        | VExt o -> (
+          let (k, fctx) : (value, value) Stdlib.Effect.Deep.continuation * Obj.t = Obj.obj o in
+          let mine = !ctx_save () in
+          !ctx_load fctx;
+          let r =
+            try
+              match a.(1) with
+              | VInt 0 -> Stdlib.Effect.Deep.continue k a.(2)
+              | _ -> Stdlib.Effect.Deep.discontinue k (Atac_raise a.(2))
+            with
+            | Stdlib.Effect.Continuation_already_resumed ->
+              !ctx_load mine;
+              rt "Failure: Effect.Continuation_already_resumed"
+            | e -> !ctx_load mine; raise e
+          in
+          !ctx_load mine;
+          r)
+        | _ -> rt "iç hata: süreklilik bekleniyordu" );
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)
@@ -651,6 +711,8 @@ and make_rec env rhs =
   let env' = List.fold_left (fun e c -> VClosure c :: e) env clos in
   List.iter (fun c -> c.cenv <- env') clos;
   env'
+
+let () = apply_ref := apply
 
 (* ---------------------------------------------------------------- üst düzey *)
 

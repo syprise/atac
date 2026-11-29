@@ -1,0 +1,57 @@
+(* native-skip: yeşil evreler etkilere dayanır (yerel kod derlemesinde yok) *)
+(* Yeşil iş parçacıkları: Thread/Mutex/Condition/Atomic/Domain *)
+let () =
+  (* 1) toplama: kilit altında *)
+  let m = Mutex.create () in
+  let total = ref 0 in
+  let ts = List.init 4 (fun i -> Thread.create (fun () ->
+      for j = 1 to 100 do
+        Mutex.lock m;
+        total := !total + j;
+        Mutex.unlock m;
+        if j mod 10 = 0 then Thread.yield ()
+      done) ()) in
+  List.iter Thread.join ts;
+  Printf.printf "total=%d\n" !total;
+  (* 2) üretici/tüketici: Condition *)
+  let q = Queue.create () in
+  let mu = Mutex.create () and nonempty = Condition.create () in
+  let consumed = ref [] in
+  let consumer = Thread.create (fun () ->
+      for _i = 1 to 5 do
+        Mutex.lock mu;
+        while Queue.is_empty q do Condition.wait nonempty mu done;
+        let v = Queue.take q in
+        Mutex.unlock mu;
+        consumed := v :: !consumed
+      done) () in
+  let producer = Thread.create (fun () ->
+      for i = 1 to 5 do
+        Mutex.lock mu;
+        Queue.add (i * i) q;
+        Condition.signal nonempty;
+        Mutex.unlock mu;
+        Thread.yield ()
+      done) () in
+  Thread.join producer; Thread.join consumer;
+  Printf.printf "consumed=%s\n" (String.concat "," (List.rev_map string_of_int !consumed |> List.rev |> List.rev));
+  (* 3) Atomic + Domain *)
+  let c = Atomic.make 0 in
+  let ds = List.init 3 (fun i -> Domain.spawn (fun () -> for _j = 1 to 50 do Atomic.incr c done; i * 10)) in
+  let rs = List.map Domain.join ds in
+  Printf.printf "atomic=%d domains=%s\n" (Atomic.get c) (String.concat "," (List.map string_of_int rs));
+  let c1 = Atomic.compare_and_set c 150 7 in
+  let c2 = Atomic.compare_and_set c 150 8 in
+  Printf.printf "cas=%b %b\n" c1 c2;
+  (* 4) Semaphore *)
+  let s = Semaphore.Counting.make 2 in
+  let active = ref 0 and maxa = ref 0 in
+  let ws = List.init 5 (fun _ -> Thread.create (fun () ->
+      Semaphore.Counting.acquire s;
+      active := !active + 1; maxa := max !maxa !active;
+      Thread.yield ();
+      active := !active - 1;
+      Semaphore.Counting.release s) ()) in
+  List.iter Thread.join ws;
+  Printf.printf "max concurrent=%d\n" !maxa;
+  Printf.printf "self=%d\n" (Thread.id (Thread.self ()))

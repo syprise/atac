@@ -2836,6 +2836,185 @@ let kasprintf (_ : string -> 'a) (_ : string) : 'a = Obj.magic 0
 let kfprintf (_ : formatter -> 'a) (_ : formatter) (_ : string) : 'a = Obj.magic 0
 end
 
+module Effect = struct
+(* Etkiler (deep, tek atımlık süreklilikler). Tip güvenli API: etki bir değerdir, `('a, 'b) eff` = argümanı 'a, sonucu 'b.
+   OCaml'daki `type _ Effect.t += E : a -> b Effect.t` yerine `let e : (a, b) Effect.eff = Effect.create ()` yazılır. *)
+type ('a, 'b) eff = { eid : int }
+type ('b, 'r) continuation = Cont of int
+type 'r clause = { cid : int; crun : unit -> unit -> 'r }
+let counter = ref 0
+let create () = counter := !counter + 1; { eid = !counter }
+let perform (e : ('a, 'b) eff) (x : 'a) : 'b =
+  fst (Effect.perform_raw (e.eid, x), 0)
+let on (e : ('a, 'b) eff) (f : 'a -> ('b, 'r) continuation -> 'r) : 'r clause =
+  { cid = e.eid; crun = (fun payload k -> f (Obj.magic payload) (Obj.magic k)) }
+let continue (k : ('b, 'r) continuation) (v : 'b) : 'r = Effect.continue_raw (Obj.magic k) 0 v
+let discontinue (k : ('b, 'r) continuation) (e : exn) : 'r = Effect.continue_raw (Obj.magic k) 1 e
+let rec find_clause id cs =
+  match cs with
+  | [] -> None
+  | c :: rest -> if c.cid = id then Some c else find_clause id rest
+let match_with (body : unit -> 'a) (retc : 'a -> 'r) (exnc : exn -> 'r) (clauses : 'r clause list) : 'r =
+  let wrapped () = (try Ok (body ()) with e -> Error e) in
+  let h (payload, k) =
+    match find_clause (fst (Obj.magic payload)) clauses with
+    | Some c -> c.crun (snd (Obj.magic payload)) k
+    | None ->
+      let v = fst (Effect.perform_raw payload, 0) in
+      Effect.continue_raw k 0 v
+  in
+  Effect.run_raw wrapped (fun r -> match r with Ok v -> retc v | Error e -> exnc e) h
+let try_with (body : unit -> 'a) (clauses : 'a clause list) : 'a =
+  match_with body (fun v -> v) (fun e -> raise e) clauses
+end
+
+(* Yeşil iş parçacıkları (Effect üzerinde, işbirlikçi). Ana evre özeldir: engellendiğinde hazır kuyruğunu çalıştırır;
+   diğer evreler birer lif olarak çalışır ve engellenince sürekliliklerini hazır kuyruğuna bırakır. Gerçek paralellik yoktur. *)
+module Thread = struct
+exception Exit_thread
+type t = { tid : int; mutable finished : bool; mutable joiners : (unit -> unit) list }
+let main_thread = { tid = 0; finished = false; joiners = [] }
+let cur : t option ref = ref None
+let ready : (unit -> unit) Queue.t = Queue.create ()
+let next_id = ref 1
+let block_eff : ((unit -> unit) -> unit, unit) Effect.eff = Effect.create ()
+let self () = match !cur with Some t -> t | None -> main_thread
+let id t = t.tid
+let finish t =
+  t.finished <- true;
+  List.iter (fun w -> Queue.add w ready) (List.rev t.joiners);
+  t.joiners <- []
+let resume t k =
+  let saved = !cur in
+  cur := Some t;
+  Effect.continue k ();
+  cur := saved
+let start t f =
+  let saved = !cur in
+  cur := Some t;
+  Effect.match_with f
+    (fun () -> finish t)
+    (fun e ->
+      (match e with
+       | Exit_thread -> ()
+       | _ -> prerr_endline ("Thread " ++ string_of_int t.tid ++ " killed on uncaught exception"));
+      finish t)
+    [ Effect.on block_eff (fun register k -> register (fun () -> resume t k)) ];
+  cur := saved
+let block register = Effect.perform block_eff register
+let wait_until cond =
+  while not (cond ()) do
+    if Queue.is_empty ready then failwith "Thread: kilitlenme (hiçbir evre çalıştırılamıyor)"
+    else (Queue.take ready) ()
+  done
+let create f x =
+  let t = { tid = !next_id; finished = false; joiners = [] } in
+  next_id := !next_id + 1;
+  Queue.add (fun () -> start t (fun () -> ignore (f x))) ready;
+  t
+let yield () =
+  match !cur with
+  | None ->
+    let n = Queue.length ready in
+    for _i = 1 to n do (Queue.take ready) () done
+  | Some _ -> block (fun resume -> Queue.add resume ready)
+let join t =
+  if not t.finished then
+    (match !cur with
+     | None -> wait_until (fun () -> t.finished)
+     | Some _ -> block (fun resume -> t.joiners <- resume :: t.joiners))
+let exit () = raise Exit_thread
+let delay (_ : float) = yield ()
+end
+
+module Mutex = struct
+type t = { mutable locked : bool; waiters : (unit -> unit) Queue.t }
+let create () = { locked = false; waiters = Queue.create () }
+let lock m =
+  if not m.locked then m.locked <- true
+  else
+    (match !Thread.cur with
+     | None -> Thread.wait_until (fun () -> not m.locked); m.locked <- true
+     | Some _ -> Thread.block (fun resume -> Queue.add resume m.waiters))
+let try_lock m = if m.locked then false else (m.locked <- true; true)
+let unlock m =
+  if not m.locked then raise (Sys_error "Mutex.unlock: Mutex is not locked")
+  else if Queue.is_empty m.waiters then m.locked <- false
+  else Queue.add (Queue.take m.waiters) Thread.ready
+let protect m f =
+  lock m;
+  let r = (try Ok (f ()) with e -> Error e) in
+  unlock m;
+  (match r with Ok v -> v | Error e -> raise e)
+end
+
+module Condition = struct
+type t = { waiters : (unit -> unit) Queue.t }
+let create () = { waiters = Queue.create () }
+let wait c m =
+  Mutex.unlock m;
+  (match !Thread.cur with
+   | None ->
+     let signaled = ref false in
+     Queue.add (fun () -> signaled := true) c.waiters;
+     Thread.wait_until (fun () -> !signaled)
+   | Some _ -> Thread.block (fun resume -> Queue.add resume c.waiters));
+  Mutex.lock m
+let signal c = if not (Queue.is_empty c.waiters) then Queue.add (Queue.take c.waiters) Thread.ready
+let broadcast c =
+  while not (Queue.is_empty c.waiters) do Queue.add (Queue.take c.waiters) Thread.ready done
+end
+
+module Semaphore = struct
+module Counting = struct
+type t = { mutable v : int; m : Mutex.t; c : Condition.t }
+let make n = if n < 0 then invalid_arg "Semaphore.Counting.make" else { v = n; m = Mutex.create (); c = Condition.create () }
+let release s = Mutex.lock s.m; s.v <- s.v + 1; Condition.signal s.c; Mutex.unlock s.m
+let acquire s =
+  Mutex.lock s.m;
+  while s.v = 0 do Condition.wait s.c s.m done;
+  s.v <- s.v - 1;
+  Mutex.unlock s.m
+let try_acquire s = if s.v > 0 then (s.v <- s.v - 1; true) else false
+let get_value s = s.v
+end
+module Binary = struct
+type t = Counting.t
+let make b = Counting.make (if b then 1 else 0)
+let release s = if Counting.get_value s = 0 then Counting.release s
+let acquire = Counting.acquire
+let try_acquire = Counting.try_acquire
+end
+end
+
+module Atomic = struct
+type 'a t = { mutable contents : 'a }
+let make v = { contents = v }
+let get a = a.contents
+let set a v = a.contents <- v
+let exchange a v = let old = a.contents in a.contents <- v; old
+let compare_and_set a seen v = if a.contents = seen then (a.contents <- v; true) else false
+let fetch_and_add a n = let old = a.contents in a.contents <- old + n; old
+let incr a = a.contents <- a.contents + 1
+let decr a = a.contents <- a.contents - 1
+end
+
+module Domain = struct
+type 'a t = { th : Thread.t; cell : ('a, exn) result option ref }
+let spawn f =
+  let cell = ref None in
+  let th = Thread.create (fun () -> cell := Some (try Ok (f ()) with e -> Error e)) () in
+  { th = th; cell = cell }
+let join d =
+  Thread.join d.th;
+  match !(d.cell) with
+  | Some (Ok v) -> v
+  | Some (Error e) -> raise e
+  | None -> failwith "Domain.join: sonuç yok"
+let cpu_relax () = Thread.yield ()
+let recommended_domain_count () = 1
+end
+
 module Random = struct
 (* 31 bitlik doğrusal eşlenik üreteç (belirleyici; `init` ile tohumlanır). Üst bitler kullanılır. *)
 let state = ref 305419896

@@ -18,6 +18,7 @@ filt() { awk 'skip>0{skip--;next} /^Uyarı \(satır/{skip=2;next} {print}'; }
 bad=0; n=0
 for f in ${FILES:-tests/*.ata examples/*.ata}; do
   [ -f "$f" ] || continue
+  grep -q 'native-skip' "$f" && continue
   n=$((n+1))
   timeout $TMO $RUNVM "$f" > $T/vm.raw 2>&1; vrc=$?
   filt < $T/vm.raw > $T/vm.txt
