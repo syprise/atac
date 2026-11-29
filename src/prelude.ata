@@ -61,6 +61,10 @@ let (@@) f x = f x
 
 module Fun = struct
 let id x = x
+let protect ~finally f =
+  let r = (try Ok (f ()) with e -> Error e) in
+  finally ();
+  (match r with Ok v -> v | Error e -> raise e)
 let const c _ = c
 let flip f x y = f y x
 let negate p x = not (p x)
@@ -78,7 +82,7 @@ let find_right = function Left _ -> None | Right v -> Some v
 let map_left f = function Left v -> Left (f v) | Right v -> Right v
 let map_right f = function Left v -> Left v | Right v -> Right (f v)
 let map l r = function Left v -> Left (l v) | Right v -> Right (r v)
-let fold l r = function Left v -> l v | Right v -> r v
+let fold ~left ~right = function Left v -> left v | Right v -> right v
 let iter l r = function Left v -> l v | Right v -> r v
 let equal le re a b =
   match a, b with
@@ -560,9 +564,9 @@ let map f = function
   | None -> None
   | Some x -> Some (f x)
 
-let value o d =
+let value o ~default =
   match o with
-  | None -> d
+  | None -> default
   | Some x -> x
 
 let is_some = function
@@ -586,7 +590,7 @@ let iter f = function
   | None -> ()
   | Some x -> f x
 
-let fold none some = function
+let fold ~none ~some = function
   | None -> none
   | Some x -> some x
 
@@ -637,10 +641,10 @@ let get_ok = function
   | Ok x -> x
   | Error _ -> invalid_arg "result is Error _"
 
-let value r d =
+let value r ~default =
   match r with
   | Ok x -> x
-  | Error _ -> d
+  | Error _ -> default
 
 let ok v = Ok v
 let error e = Error e
@@ -649,7 +653,7 @@ let map_error f = function Ok x -> Ok x | Error e -> Error (f e)
 let join = function Ok r -> r | Error e -> Error e
 let iter f = function Ok x -> f x | Error _ -> ()
 let iter_error f = function Ok _ -> () | Error e -> f e
-let fold ok_f err_f = function Ok x -> ok_f x | Error e -> err_f e
+let fold ~ok ~error = function Ok x -> ok x | Error e -> error e
 let to_option = function Ok x -> Some x | Error _ -> None
 let to_list = function Ok x -> [x] | Error _ -> []
 let to_seq = function Ok x -> Seq.return x | Error _ -> Seq.empty
@@ -2774,15 +2778,15 @@ let pp_print_list_sep sep pp ppf l =
     | v :: rest -> pp ppf v; sep ppf (); go rest
   in
   go l
-let pp_print_list pp ppf l = pp_print_list_sep pp_print_cut pp ppf l
+let pp_print_list ?(pp_sep = pp_print_cut) pp ppf l = pp_print_list_sep pp_sep pp ppf l
 let pp_print_array_sep sep pp ppf a = pp_print_list_sep sep pp ppf (Array.to_list a)
-let pp_print_array pp ppf a = pp_print_array_sep pp_print_cut pp ppf a
-let pp_print_seq pp ppf s = pp_print_list_sep pp_print_cut pp ppf (List.of_seq s)
+let pp_print_array ?(pp_sep = pp_print_cut) pp ppf a = pp_print_array_sep pp_sep pp ppf a
+let pp_print_seq ?(pp_sep = pp_print_cut) pp ppf s = pp_print_list_sep pp_sep pp ppf (List.of_seq s)
 let pp_print_option_none none pp ppf v =
   match v with
   | None -> none ppf ()
   | Some x -> pp ppf x
-let pp_print_option pp ppf v = pp_print_option_none pp_print_nothing pp ppf v
+let pp_print_option ?(none = pp_print_nothing) pp ppf v = pp_print_option_none none pp ppf v
 let pp_print_result ok error ppf r =
   match r with
   | Ok v -> ok ppf v

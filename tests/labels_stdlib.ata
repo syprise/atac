@@ -1,0 +1,14 @@
+(* Etiketli stdlib: Fun.protect ~finally, Option.value ~default, Option/Result/Either.fold, Format.pp_print_list ?pp_sep *)
+let () =
+  let log = ref [] in
+  let r = Fun.protect ~finally:(fun () -> log := "finally" :: !log) (fun () -> log := "body" :: !log; 42) in
+  Printf.printf "%d %s\n" r (String.concat "," (List.rev !log));
+  (try ignore (Fun.protect ~finally:(fun () -> print_endline "cleanup") (fun () -> failwith "boom")) with Failure m -> print_endline m);
+  Printf.printf "%d %d\n" (Option.value (Some 1) ~default:9) (Option.value None ~default:9);
+  Printf.printf "%s %s\n" (Option.fold ~none:"n" ~some:string_of_int (Some 3)) (Option.fold ~none:"n" ~some:string_of_int None);
+  Printf.printf "%s\n" (Result.fold ~ok:string_of_int ~error:(fun e -> "E" ++ e) (Error "x"));
+  Printf.printf "%s\n" (Either.fold ~left:string_of_int ~right:(fun s -> s) (Either.Right "r"));
+  Printf.printf "%d\n" (Result.value (Error "e") ~default:5);
+  Format.printf "%a@." (Format.pp_print_list ~pp_sep:(fun ppf () -> Format.fprintf ppf ";@ ") Format.pp_print_int) [1; 2; 3];
+  Format.printf "%a@." (Format.pp_print_list Format.pp_print_int) [4; 5];
+  Format.printf "%a|%a@." (Format.pp_print_option ~none:(fun ppf () -> Format.pp_print_string ppf "-") Format.pp_print_int) None (Format.pp_print_option Format.pp_print_int) (Some 7)

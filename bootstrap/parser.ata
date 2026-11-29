@@ -7,6 +7,9 @@ exception Parse_error of string * int * int
 let eof_prev = ref (1, 1)
 
 (* etiketli işlev imzaları (src/parser.ml label_sigs ile aynı): ad -> (tür, etiket) listesi *)
+let module_path : string list ref = ref []
+let qual_name n = (match !module_path with [] -> n | p -> String.concat "." (List.rev p) ++ "." ++ n)
+
 let label_sigs : (string * (int * string) list) list ref = ref []
 let label_sigs_set name sg =
   label_sigs := (name, sg) :: List.filter (fun (n, _) -> n <> name) (!label_sigs)
@@ -953,7 +956,16 @@ and parse_app ts =
   let sg =
     (match f0.e with
      | Var nm ->
-       (match List.assoc_opt nm (!label_sigs) with
+       let rec try_prefix path =
+         (match path with
+          | [] -> None
+          | _ :: rest ->
+            (match List.assoc_opt (String.concat "." (List.rev path) ++ "." ++ nm) (!label_sigs) with
+             | Some sg -> Some sg
+             | None -> try_prefix rest))
+       in
+       let prefixed = if List.mem '.' (String.to_list nm) then None else try_prefix (!module_path) in
+       (match (match prefixed with Some sg -> Some sg | None -> List.assoc_opt nm (!label_sigs)) with
         | Some sg -> Some sg
         | None ->
           let cs = String.to_list nm in
@@ -1180,9 +1192,10 @@ and parse_binding ts rec_ =
          else (acc, ts)
        in
        let (prms, ts2) = params ts1 [] in
-       (if List.exists (fun (k, _, _, _) -> k <> 0) prms
-        then label_sigs_set name (List.rev_map (fun (k, l, _, _) -> (k, l)) prms)
-        else label_sigs_remove name);
+       (let key = qual_name name in
+        if List.exists (fun (k, _, _, _) -> k <> 0) prms
+        then label_sigs_set key (List.rev_map (fun (k, l, _, _) -> (k, l)) prms)
+        else label_sigs_remove key);
        let (locabs, ts3) =
          if tk ts2 = COLON && peek_at ts2 1 = TYPE then
            (let rec names ts acc =
@@ -1474,7 +1487,9 @@ and parse_module ts =
        else (None, ts3)
      in
      let ts5 = expect ts4 EQ "`=`" in
+     module_path := name :: (!module_path);
      let (body, ts6) = parse_modexpr ts5 in
+     module_path := List.tl (!module_path);
      (IModule { mname = name; mparams = prms; msig = msig; mbody = body; mpl = fst mpos; mpc = snd mpos }, ts6))
 
 and parse_modexpr ts =
@@ -1597,6 +1612,7 @@ let rec nth_opt l k =
   match l with [] -> None | x :: r -> if k = 0 then Some x else nth_opt r (k - 1)
 
 let parse_program src =
+  module_path := [];
   let toks = lex src in
   let n = List.length toks in
   (* EOF'tan önceki tokenın konumu *)

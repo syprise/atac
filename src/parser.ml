@@ -18,6 +18,10 @@ let obj_inst_vars : string list ref = ref []
 let class_tbl : (string, (int * string * pat * expr option) list * obj_item list * string list) Hashtbl.t = Hashtbl.create 8
 let method_arity : (string, int) Hashtbl.t = Hashtbl.create 16
 
+(* içinde bulunulan modül yolu (en içteki başta); etiketli imzalar `Mod.f` olarak da kaydedilir *)
+let module_path : string list ref = ref []
+let qual_name n = match !module_path with [] -> n | p -> String.concat "." (List.rev p) ^ "." ^ n
+
 let label_sigs : (string, (int * string) list) Hashtbl.t = Hashtbl.create 16
 
 let peek st = fst st.toks.(st.i)
@@ -912,7 +916,17 @@ and parse_app st =
     match f.e with
     | Var v ->
       let nm = Syntax.name v in
-      (match Hashtbl.find_opt label_sigs nm with
+      (* önce kendi modül önekleriyle (A.B.f, A.f), sonra yazıldığı gibi *)
+      let rec try_prefix path =
+        match path with
+        | [] -> None
+        | _ -> (
+          match Hashtbl.find_opt label_sigs (String.concat "." (List.rev path) ^ "." ^ nm) with
+          | Some sg -> Some sg
+          | None -> try_prefix (List.tl path))
+      in
+      let prefixed = if String.contains nm '.' then None else try_prefix !module_path in
+      (match (match prefixed with Some sg -> Some sg | None -> Hashtbl.find_opt label_sigs nm) with
        | Some sg -> Some sg
        | None -> (
          match String.rindex_opt nm '.' with
@@ -1141,9 +1155,10 @@ and parse_binding st rec_ =
       while starts_param st do
         params := parse_param st :: !params
       done;
+      let key = qual_name (Syntax.name name) in
       if List.exists (fun (k, _, _, _) -> k <> 0) !params then
-        Hashtbl.replace label_sigs (Syntax.name name) (List.rev_map (fun (k, l, _, _) -> (k, l)) !params)
-      else Hashtbl.remove label_sigs (Syntax.name name);
+        Hashtbl.replace label_sigs key (List.rev_map (fun (k, l, _, _) -> (k, l)) !params)
+      else Hashtbl.remove label_sigs key;
       let locabs =
         if peek st = COLON && peek_at st 1 = TYPE then begin
           ignore (bump st);
@@ -1449,7 +1464,9 @@ and parse_module st =
     done;
     let msig = if eat st COLON then Some (parse_sigexpr st) else None in
     expect st EQ "`=`";
-    let body = parse_modexpr st in
+    module_path := name :: !module_path;
+    let body = (try parse_modexpr st with e -> module_path := List.tl !module_path; raise e) in
+    module_path := List.tl !module_path;
     IModule { mname = name; mparams = List.rev !params; msig; mbody = body; mpos = ps }
   end
 
@@ -1571,6 +1588,7 @@ and parse_sigexpr st =
 
 let parse_program (src : string) : item list =
   let st = { toks = Lexer.lex src; i = 0 } in
+  module_path := [];
   (* kullanılan polimorfik varyant etiketleri (ilk görünme sırasıyla) tek bir tipte toplanır *)
   let tags = ref [] in
   Array.iter (fun (t, _) -> match t with UIDENT s when is_pv s && not (List.mem s !tags) -> tags := s :: !tags | _ -> ()) st.toks;
