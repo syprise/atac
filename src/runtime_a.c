@@ -176,6 +176,8 @@ static size_t NG;
 #define ENV(k) (OBJ(self)->w[1 + (k)])
 static Val *g_fp;
 static Frame *g_fsp;
+#define V_EFF ((Val)2)
+static void *g_cur_fiber;
 /* Doğrudan C çağrısı: bilinen (üst düzey) işlevlere yapılan tam uygulamalar C çağrısı olur; her kod işlevi kendi düzeyini
    (dd = iç içe doğrudan çağrı sayısı) parametre olarak alır, dd ATAC_DD_MAX'a ulaşınca çağrı dağıtıcıya geri düşer (C yığını
    taşmaz). Dönüş belirteci DIRECT_CID çerçevesidir (kod işlevi onu C dönüş değeri olarak verir, çağıran sürdürür).

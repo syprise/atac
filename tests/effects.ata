@@ -1,4 +1,3 @@
-(* native-skip: etkiler yalnızca yorumlayıcı VM'lerde (yerel kod derlemesinde yok) *)
 (* Etkiler: perform, match_with, continue/discontinue, iç içe işleyiciler, yönlendirme *)
 let ask : (unit, int) Effect.eff = Effect.create ()
 let emit : (string, unit) Effect.eff = Effect.create ()

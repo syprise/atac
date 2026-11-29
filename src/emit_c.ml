@@ -319,7 +319,7 @@ let emit_code (ci : cinfo) =
         pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
         pr "      if (LIKELY(CODEINFO[cid].np == 1)) { PUSH_FRAME(%d, %d); fp += %d; fp[0] = a; self = f; GOTO_CODE(cid, %d); }\n" ci.cid ent (d - 2) ci.cid;
         pr "      S(%d) = pap_of(f, a); }\n" (d - 2);
-        pr "    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S(%d) = r; } }\n" (d - 2);
+        pr "    else { Val r = apply_other(f, a); if (UNLIKELY(!(r & ~V_EFF))) { if (!r) goto L_raise; PUSH_FRAME(%d, %d); fp += %d; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); } S(%d) = r; } }\n" ci.cid ent (d - 2) (d - 2);
         pr "%s:;\n" r;
         fall (d - 1)
       | ITailCall ->
@@ -327,12 +327,19 @@ let emit_code (ci : cinfo) =
         pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
         pr "      if (LIKELY(CODEINFO[cid].np == 1)) { S(0) = a; self = f; GOTO_CODE(cid, %d); }\n" ci.cid;
         pr "      S(%d) = pap_of(f, a); }\n" (d - 2);
-        pr "    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S(%d) = r; } }\n" (d - 2);
+        pr "    else { Val r = apply_other(f, a); if (UNLIKELY(!(r & ~V_EFF))) { if (!r) goto L_raise; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); } S(%d) = r; } }\n" (d - 2);
         fall (d - 1)
       | IRet ->
         pr "  { Val v = S(%d); uint64_t r; fp[0] = v; fsp--; r = fsp->ret;\n" (d - 1);
         pr "    if (r != RT(DIRECT_CID, 0)) { g_fp = fsp->fp; g_self = fsp->self; g_fsp = fsp; }\n";
         pr "    return r; }\n"
+      | IPrim1 p when p.pname = "Effect.perform_raw" ->
+        let ent = new_ent "" in
+        let r = sprintf "R%d" ent in
+        ents := (ent, r) :: List.tl !ents;
+        pr "  { g_eff_kind = 2; g_eff_a[0] = S(%d); PUSH_FRAME(%d, %d); fp += %d; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); }\n" (d - 1) ci.cid ent (d - 1);
+        pr "%s:;\n" r;
+        fall d
       | IPrim1 p ->
         pr "  { Val r = p_%s(&S(%d)); if (UNLIKELY(!r)) goto L_raise; S(%d) = r; }\n" (prim_id p) (d - 1) (d - 1);
         fall d
@@ -462,7 +469,7 @@ let emit_code (ci : cinfo) =
         pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
         pr "      if (LIKELY(CODEINFO[cid].np == 1)) { PUSH_FRAME(%d, %d); fp += %d; self = f; GOTO_CODE(cid, %d); }\n" ci.cid ent (d - 1) ci.cid;
         pr "      S(%d) = pap_of(f, a); }\n" (d - 1);
-        pr "    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S(%d) = r; } }\n" (d - 1);
+        pr "    else { Val r = apply_other(f, a); if (UNLIKELY(!(r & ~V_EFF))) { if (!r) goto L_raise; PUSH_FRAME(%d, %d); fp += %d; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); } S(%d) = r; } }\n" ci.cid ent (d - 1) (d - 1);
         pr "%s:;\n" r;
         fall d
       | ITailCallO o ->
@@ -473,7 +480,7 @@ let emit_code (ci : cinfo) =
         pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
         pr "      if (LIKELY(CODEINFO[cid].np == 1)) { S(0) = a; self = f; GOTO_CODE(cid, %d); }\n" ci.cid;
         pr "      S(%d) = pap_of(f, a); }\n" (d - 1);
-        pr "    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S(%d) = r; } }\n" (d - 1);
+        pr "    else { Val r = apply_other(f, a); if (UNLIKELY(!(r & ~V_EFF))) { if (!r) goto L_raise; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); } S(%d) = r; } }\n" (d - 1);
         fall d
       | IJmp t -> target pc t d; pr "  goto %s;\n" (lbl t)
       | IJmpNot t ->
@@ -781,6 +788,7 @@ let run (src : string) : string =
       po "  { %d, %d },\n" ci.code.nparams w)
     codes;
   po "};\n";
+  po "#define EFFEND_CID %d\n" (!ncodes + 2);
   po "\n/* ---- sabitler ---- */\n";
   Buffer.add_buffer out consts;
   Buffer.add_string out Cruntime.b;
@@ -794,8 +802,8 @@ let run (src : string) : string =
   po "static uint64_t (*const FN[])(uint32_t, Val *, Frame *, Val, int) = {\n";
   List.iter (fun ci -> po "  c%d,\n" ci.cid) codes;
   po "  0 };\n";
-  po "static uint64_t drive(uint64_t t, int L) {\n  for (;;) {\n    if (t == RT(DIRECT_CID, 0)) return t;\n    if (UNLIKELY(g_unw != G_NOUNW)) { if (g_unw < L) return t; g_unw = G_NOUNW; }\n    t = FN[(uint32_t)(t >> 32)]((uint32_t)t, g_fp, g_fsp, g_self, L);\n  }\n}\n";
-  po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, 0);\n  }\n}\n\n";
+  po "static uint64_t drive(uint64_t t, int L) {\n  for (;;) {\n    if (t == RT(DIRECT_CID, 0)) return t;\n    if (UNLIKELY(g_unw != G_NOUNW)) { if (g_unw < L) return t; g_unw = G_NOUNW; }\n    if ((uint32_t)(t >> 32) == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[(uint32_t)(t >> 32)]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : L);\n  }\n}\n";
+  po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    if (c == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : 0);\n  }\n}\n\n";
   po "static int vm_main(void) {\n";
   Buffer.add_buffer out drv;
   po "}\n";

@@ -1,4 +1,3 @@
-(* native-skip: yeşil evreler etkilere dayanır (yerel kod derlemesinde yok) *)
 (* Yeşil iş parçacıkları: Thread/Mutex/Condition/Atomic/Domain *)
 let () =
   (* 1) toplama: kilit altında *)

@@ -597,9 +597,12 @@ static Val p_sys_time_of_day(Val *a) {
   (void)a; time_t t = time(NULL); struct tm lt; localtime_r(&t, &lt);
   return INT((int64_t)(lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec));
 }
-static Val p_effect_run_raw(Val *a) { (void)a; return rt_fail("Failure: Effect.run_raw (yerel kodda doğrudan çağrılamaz)"); }
-static Val p_effect_perform_raw(Val *a) { (void)a; return rt_fail("Failure: Effect.perform_raw (yerel kodda doğrudan çağrılamaz)"); }
-static Val p_effect_continue_raw(Val *a) { (void)a; return rt_fail("Failure: Effect.continue_raw (yerel kodda doğrudan çağrılamaz)"); }
+/* Efekt ilkelleri: argümanları saklayıp V_EFF döner; çağrı yeri (üretilen kod) çerçeve kurup eff_go() ile bağlam değiştirir */
+static int g_eff_kind;
+static Val g_eff_a[3];
+static Val p_effect_run_raw(Val *a) { g_eff_kind = 1; g_eff_a[0] = a[0]; g_eff_a[1] = a[1]; g_eff_a[2] = a[2]; return V_EFF; }
+static Val p_effect_perform_raw(Val *a) { g_eff_kind = 2; g_eff_a[0] = a[0]; return V_EFF; }
+static Val p_effect_continue_raw(Val *a) { g_eff_kind = 3; g_eff_a[0] = a[0]; g_eff_a[1] = a[1]; g_eff_a[2] = a[2]; return V_EFF; }
 static Val p_sys_getenv_list(Val *a) {
   char *k = malloc(STR_LEN(a[0]) + 1);
   memcpy(k, STR_PTR(a[0]), STR_LEN(a[0])); k[STR_LEN(a[0])] = 0;
@@ -670,6 +673,7 @@ static void add_chunk(size_t nw) {
 }
 static void heap_more(size_t nw) { add_chunk(nw); }
 
+static void eff_gc_roots(void);
 static Val fwd(Val v) {
   if (!IS_PTR(v)) return v;
   Obj *o = OBJ(v);
@@ -697,6 +701,7 @@ static void gc_collect(Val *sp, Frame *fsp) {
   for (size_t i = 0; i < hs_n; i++) HS[i].self = fwd(HS[i].self);
   g_self = fwd(g_self);
   pending_exn = fwd(pending_exn);
+  eff_gc_roots();
   size_t sc = 0, so = 0;
   for (;;) {
     Chunk *c = &chunks[sc];
@@ -796,10 +801,11 @@ static void stack_overflow(void) {
   fputs("Çalışma zamanı hatası: Stack_overflow: özyineleme çok derin\n", stderr);
   exit(1);
 }
+static void eff_abort(void);
 /* istisna dağıtımı: işleyici varsa durumu geri kurar ve işleyicinin hedefini döner */
 static uint64_t do_raise(void) {
   for (;;) {
-    if (hs_n == 0) uncaught();
+    if (hs_n == 0) { if (g_cur_fiber) { eff_abort(); continue; } uncaught(); }
     Handler *h = &HS[--hs_n];
     Val x, marker;
     if (pending_msg) {
@@ -810,5 +816,124 @@ static uint64_t do_raise(void) {
     g_fsp = h->fsp; g_fp = h->fp; g_self = h->self; g_unw = h->dd;
     h->sp[0] = marker; h->sp[1] = x;
     return h->lbl;
+  }
+}
+
+/* ---------------------------------------------------------------- efektler (lifler)
+   Her lif kendi değer/çerçeve/işleyici yığınına sahiptir; bağlam geçişi küresel yığın göstergelerini değiştirir.
+   Lifin içinde doğrudan C çağrıları kapalıdır (dd = ATAC_DD_MAX), bu yüzden süreklilik yalnızca açık yığınlardadır. */
+static void *map_region(size_t bytes);
+static Val fwd(Val v);
+typedef struct { Val *stk, *stk_end; Frame *fr, *fr_end; Handler *hs; size_t hs_n, hs_cap; Val *top; Frame *ftop; } Ctx;
+typedef struct FiberS {
+  int id, state; /* 0 etkin (zincirde), 1 askıda, 2 bitti */
+  Ctx ctx;       /* askıdayken kendi bağlamı */
+  Ctx pctx;      /* etkinken çağıranın bağlamı */
+  Val *s_fp; Frame *s_fsp;  /* askı noktası (perform çağrısının çerçevesi) */
+  Val *p_fp; Frame *p_fsp;  /* sonucun döneceği yer (run_raw/continue_raw çağrısı) */
+  void *pfiber;
+  Val retc, h;
+} Fiber;
+static Fiber **fibers; static size_t nfibers, capfibers;
+static void ctx_save(Ctx *c, Val *top, Frame *ftop) {
+  c->stk = STK; c->stk_end = STK_END; c->fr = FR; c->fr_end = FR_END; c->hs = HS; c->hs_n = hs_n; c->hs_cap = hs_cap;
+  c->top = top; c->ftop = ftop;
+}
+static void ctx_load(const Ctx *c) {
+  STK = c->stk; STK_END = c->stk_end; FR = c->fr; FR_END = c->fr_end; HS = c->hs; hs_n = c->hs_n; hs_cap = c->hs_cap;
+}
+static uint64_t eff_enter(Val f, Val a, Val *cfp, Frame *cfsp) {
+  if (!IS_CLOS(f) || CODEINFO[CLOS_CID(f)].np != 1) { rt_fail("iç hata: etki işleyicisi tek parametreli işlev olmalı"); g_fp = cfp; g_fsp = cfsp; return do_raise(); }
+  cfp[0] = a; g_fp = cfp; g_fsp = cfsp; g_self = f;
+  return ((uint64_t)CLOS_CID(f)) << 32;
+}
+static uint64_t eff_ret_to(Val *cfp, Frame *cfsp, Val v) {
+  Frame *f; cfp[0] = v; f = cfsp - 1;
+  g_fp = f->fp; g_self = f->self; g_fsp = f;
+  return f->ret;
+}
+static void fiber_free(Fiber *F) {
+  munmap(F->ctx.stk, (size_t)(F->ctx.stk_end + 64 - F->ctx.stk) * sizeof(Val));
+  munmap(F->ctx.fr, (size_t)(F->ctx.fr_end + 4 - F->ctx.fr) * sizeof(Frame));
+  free(F->ctx.hs);
+  fibers[F->id] = NULL;
+  free(F);
+}
+#define FIB_STK ((size_t)1 << 20)
+#define FIB_FR ((size_t)1 << 18)
+static uint64_t eff_run(Val body, Val retc, Val h) {
+  Fiber *F = calloc(1, sizeof(Fiber));
+  if (nfibers == capfibers) { capfibers = capfibers ? capfibers * 2 : 64; fibers = realloc(fibers, capfibers * sizeof(Fiber *)); }
+  F->id = (int)nfibers; fibers[nfibers++] = F;
+  F->retc = retc; F->h = h; F->p_fp = g_fp; F->p_fsp = g_fsp; F->pfiber = (void *)g_cur_fiber; F->state = 0;
+  ctx_save(&F->pctx, g_fp + 1, g_fsp);
+  STK = map_region(FIB_STK * sizeof(Val)); STK_END = STK + FIB_STK - 64;
+  FR = map_region(FIB_FR * sizeof(Frame)); FR_END = FR + FIB_FR - 4;
+  HS = NULL; hs_n = hs_cap = 0;
+  ctx_save(&F->ctx, STK, FR);
+  g_cur_fiber = F;
+  FR[0].fp = STK; FR[0].self = V_UNIT; FR[0].ret = ((uint64_t)EFFEND_CID) << 32;
+  return eff_enter(body, V_UNIT, STK, FR + 1);
+}
+static uint64_t eff_perform(Val payload) {
+  Fiber *F = g_cur_fiber;
+  if (!F) { rt_fail("Failure: Effect.Unhandled"); return do_raise(); }
+  F->s_fp = g_fp; F->s_fsp = g_fsp; F->state = 1;
+  ctx_save(&F->ctx, g_fp + 1, g_fsp);
+  ctx_load(&F->pctx);
+  g_cur_fiber = (Fiber *)F->pfiber;
+  Val pair[2] = { payload, INT((int64_t)F->id) };
+  Val tup = mk_tuple(2, pair);
+  return eff_enter(F->h, tup, F->p_fp, F->p_fsp);
+}
+static uint64_t eff_continue(Val k, Val mode, Val v) {
+  int64_t id = IS_INT(k) ? TO_INT(k) : -1;
+  Fiber *F = (id >= 0 && (size_t)id < nfibers) ? fibers[id] : NULL;
+  if (!F || F->state != 1) { rt_fail("Failure: Effect.Continuation_already_resumed"); return do_raise(); }
+  F->p_fp = g_fp; F->p_fsp = g_fsp; F->pfiber = (void *)g_cur_fiber; F->state = 0;
+  ctx_save(&F->pctx, g_fp + 1, g_fsp);
+  ctx_load(&F->ctx);
+  g_cur_fiber = F;
+  if (TO_INT(mode) == 0) return eff_ret_to(F->s_fp, F->s_fsp, v);
+  free(pending_msg); pending_msg = NULL; pending_exn = v;
+  g_fp = F->s_fp; g_fsp = F->s_fsp;
+  return do_raise();
+}
+/* lif bitti: gövde değeri STK[0]'da; retc(değer) çağıranın bağlamında çalışır */
+static uint64_t eff_end(void) {
+  Fiber *F = g_cur_fiber; Val v = STK[0];
+  Val retc = F->retc; Val *pfp = F->p_fp; Frame *pfsp = F->p_fsp;
+  ctx_save(&F->ctx, STK, FR);
+  ctx_load(&F->pctx);
+  g_cur_fiber = (Fiber *)F->pfiber;
+  fiber_free(F);
+  return eff_enter(retc, v, pfp, pfsp);
+}
+/* yakalanmamış istisna lifin dışına taşar: lifi bırak, çağıranın bağlamına geç */
+static void eff_abort(void) {
+  Fiber *F = g_cur_fiber;
+  /* lifin kendi bağlamı şu an küresel; yığınları serbest bırakmak için ctx'e kaydet */
+  ctx_save(&F->ctx, STK, FR);
+  ctx_load(&F->pctx);
+  g_cur_fiber = (Fiber *)F->pfiber;
+  g_fp = F->p_fp; g_fsp = F->p_fsp;
+  fiber_free(F);
+}
+static uint64_t eff_go(void) {
+  switch (g_eff_kind) {
+  case 1: return eff_run(g_eff_a[0], g_eff_a[1], g_eff_a[2]);
+  case 2: return eff_perform(g_eff_a[0]);
+  default: return eff_continue(g_eff_a[0], g_eff_a[1], g_eff_a[2]);
+  }
+}
+static void eff_gc_roots(void) {
+  for (size_t i = 0; i < nfibers; i++) {
+    Fiber *F = fibers[i];
+    if (!F) continue;
+    F->retc = fwd(F->retc); F->h = fwd(F->h);
+    const Ctx *c = F->state == 1 ? &F->ctx : &F->pctx;
+    for (Val *p = c->stk; p < c->top; p++) *p = fwd(*p);
+    for (Frame *f = c->fr; f < c->ftop; f++) f->self = fwd(f->self);
+    for (size_t j = 0; j < c->hs_n; j++) c->hs[j].self = fwd(c->hs[j].self);
   }
 }

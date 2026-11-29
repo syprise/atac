@@ -535,7 +535,7 @@ let ec_instr ci lean quiet tgts pc d ins =
      pr (ec_cat ["      if (LIKELY(CODEINFO[cid].np == 1)) { PUSH_FRAME("; x; ", "; e; "); fp += "; ec_i (d - 2);
                  "; fp[0] = a; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
      pr (ec_cat ["      S("; ec_i (d - 2); ") = pap_of(f, a); }\n"]);
-     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 2); ") = r; } }\n"]);
+     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!(r & ~V_EFF))) { if (!r) goto L_raise; PUSH_FRAME("; x; ", "; e; "); fp += "; ec_i (d - 2); "; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); } S("; ec_i (d - 2); ") = r; } }\n"]);
      pr (ec_cat ["R"; e; ":;\n"]);
      d - 1)
   | BITailCall ->
@@ -543,7 +543,7 @@ let ec_instr ci lean quiet tgts pc d ins =
      pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
      pr (ec_cat ["      if (LIKELY(CODEINFO[cid].np == 1)) { S(0) = a; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
      pr (ec_cat ["      S("; ec_i (d - 2); ") = pap_of(f, a); }\n"]);
-     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 2); ") = r; } }\n"]);
+     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!(r & ~V_EFF))) { if (!r) goto L_raise; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); } S("; ec_i (d - 2); ") = r; } }\n"]);
      d - 1)
   | BIRet ->
     (pr (ec_cat ["  { Val v = S("; ec_i (d - 1); "); uint64_t r; fp[0] = v; fsp--; r = fsp->ret;\n"]);
@@ -551,6 +551,13 @@ let ec_instr ci lean quiet tgts pc d ins =
      pr "    return r; }\n";
      (0 - 1))
   | BIPrim1 p ->
+    if p = "Effect.perform_raw" then
+      (let ent = ec_new_ent_r () in
+       let e = ec_i ent in
+       pr (ec_cat ["  { g_eff_kind = 2; g_eff_a[0] = S("; ec_i (d - 1); "); PUSH_FRAME("; x; ", "; e; "); fp += "; ec_i (d - 1); "; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); }\n"]);
+       pr (ec_cat ["R"; e; ":;\n"]);
+       d)
+    else
     (pr (ec_cat ["  { Val r = p_"; ec_prim_id p; "(&S("; ec_i (d - 1); ")); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 1); ") = r; }\n"]);
      d)
   | BIPrim2 p ->
@@ -649,7 +656,7 @@ let ec_instr ci lean quiet tgts pc d ins =
      pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
      pr (ec_cat ["      if (LIKELY(CODEINFO[cid].np == 1)) { PUSH_FRAME("; x; ", "; e; "); fp += "; ec_i (d - 1); "; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
      pr (ec_cat ["      S("; ec_i (d - 1); ") = pap_of(f, a); }\n"]);
-     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 1); ") = r; } }\n"]);
+     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!(r & ~V_EFF))) { if (!r) goto L_raise; PUSH_FRAME("; x; ", "; e; "); fp += "; ec_i (d - 1); "; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); } S("; ec_i (d - 1); ") = r; } }\n"]);
      pr (ec_cat ["R"; e; ":;\n"]);
      d)
   | BITailCallO o ->
@@ -658,7 +665,7 @@ let ec_instr ci lean quiet tgts pc d ins =
      pr "    if (LIKELY(IS_CLOS(f))) { int cid = CLOS_CID(f);\n";
      pr (ec_cat ["      if (LIKELY(CODEINFO[cid].np == 1)) { S(0) = a; self = f; GOTO_CODE(cid, "; x; "); }\n"]);
      pr (ec_cat ["      S("; ec_i (d - 1); ") = pap_of(f, a); }\n"]);
-     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!r)) goto L_raise; S("; ec_i (d - 1); ") = r; } }\n"]);
+     pr (ec_cat ["    else { Val r = apply_other(f, a); if (UNLIKELY(!(r & ~V_EFF))) { if (!r) goto L_raise; g_fp = fp; g_fsp = fsp; g_self = self; return eff_go(); } S("; ec_i (d - 1); ") = r; } }\n"]);
      d)
   | BIJmp t -> (target t d; pr (ec_cat ["  goto "; lbl t; ";\n"]); (0 - 1))
   | BIJmpNot t ->
@@ -1035,6 +1042,7 @@ let ec_gen items err =
     po "static const struct { int np; int wrap; } CODEINFO[] = {\n";
     List.iter (fun ci -> po (ec_cat ["  { "; ec_i ci.ei_code.bc_nparams; ", "; ec_i ci.ei_wrap; " },\n"])) codes;
     po "};\n";
+    po (ec_cat ["#define EFFEND_CID "; ec_i (!ec_ncodes + 2); "\n"]);
     po "\n/* ---- sabitler ---- */\n";
     po (String.concat "" (List.rev (!ec_consts)));
     po ec_rt_b;
@@ -1048,8 +1056,8 @@ let ec_gen items err =
     po "static uint64_t (*const FN[])(uint32_t, Val *, Frame *, Val, int) = {\n";
     List.iter (fun ci -> po (ec_cat ["  c"; ec_i ci.ei_id; ",\n"])) codes;
     po "  0 };\n";
-    po "static uint64_t drive(uint64_t t, int L) {\n  for (;;) {\n    if (t == RT(DIRECT_CID, 0)) return t;\n    if (UNLIKELY(g_unw != G_NOUNW)) { if (g_unw < L) return t; g_unw = G_NOUNW; }\n    t = FN[(uint32_t)(t >> 32)]((uint32_t)t, g_fp, g_fsp, g_self, L);\n  }\n}\n";
-    po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, 0);\n  }\n}\n\n";
+    po "static uint64_t drive(uint64_t t, int L) {\n  for (;;) {\n    if (t == RT(DIRECT_CID, 0)) return t;\n    if (UNLIKELY(g_unw != G_NOUNW)) { if (g_unw < L) return t; g_unw = G_NOUNW; }\n    if ((uint32_t)(t >> 32) == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[(uint32_t)(t >> 32)]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : L);\n  }\n}\n";
+    po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    if (c == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : 0);\n  }\n}\n\n";
     po "static int vm_main(void) {\n";
     po (String.concat "" (List.rev (!drv)));
     po "}\n";
