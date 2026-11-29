@@ -7,6 +7,17 @@ type st = { toks : (token * pos) array; mutable i : int }
 
 (* etiketli işlevlerin imzaları (ad -> (tür, etiket) listesi; tür: 0 konumsal, 1 ~etiket, 2 ?isteğe bağlı); tanımdan sonraki
    çağrılarda argümanları imza sırasına dizmek için kullanılır *)
+(* nesneler (hafif sürüm): sınıf = parametrelerle bir `new_ad` işlevi; nesne = Object.t (ad -> kapanış tablosu) *)
+type obj_item =
+  | OVal of string * expr
+  | OMeth of string * (int * string * pat * expr option) list * expr
+  | OInit of expr
+  | OBind of pat * expr
+
+let obj_inst_vars : string list ref = ref []
+let class_tbl : (string, (int * string * pat * expr option) list * obj_item list * string list) Hashtbl.t = Hashtbl.create 8
+let method_arity : (string, int) Hashtbl.t = Hashtbl.create 16
+
 let label_sigs : (string, (int * string) list) Hashtbl.t = Hashtbl.create 16
 
 let peek st = fst st.toks.(st.i)
@@ -34,8 +45,12 @@ let expect st t what =
       (Printf.sprintf "%s bekleniyordu ama %s bulundu" what
          (token_text (peek st)))
 
+let obj_stop_word s =
+  s = "method" || s = "inherit" || s = "initializer" || s = "constraint" || s = "virtual" || s = "private"
+
 let starts_atom st =
   match peek st with
+  | IDENT s when obj_stop_word s -> false
   | INT _ | FLOAT _ | STR _ | CHAR _ | IDENT _ | UIDENT _ | TRUE | FALSE | LPAREN
   | LBRACKET | BEGIN | LBRACE | OP "!" -> true
   | _ -> false
@@ -540,6 +555,129 @@ and parse_nonseq st =
     else mk (If (c, t, mk Unit ps)) ps
   | _ -> parse_assign st
 
+(* sınıf gövdesi ön taraması: yöntem adı -> parametre sayısı (ileri başvurular için) *)
+and scan_method_arities st =
+  let i = ref st.i in
+  let depth = ref 1 in
+  let n = Array.length st.toks in
+  while !depth > 0 && !i < n do
+    (match fst st.toks.(!i) with
+     | IDENT "object" | BEGIN | STRUCT | SIG -> incr depth
+     | END -> decr depth
+     | IDENT "method" when !depth = 1 ->
+       let j = ref (!i + 1) in
+       while !j < n && (match fst st.toks.(!j) with IDENT ("private" | "virtual") | OP "!" -> true | _ -> false) do incr j done;
+       (match fst st.toks.(!j) with
+        | IDENT m ->
+          incr j;
+          let cnt = ref 0 in
+          let fin = ref false in
+          while not !fin && !j < n do
+            (match fst st.toks.(!j) with
+             | EQ | COLON | EOF | END -> fin := true
+             | LPAREN ->
+               incr cnt;
+               let d = ref 1 in
+               incr j;
+               while !d > 0 && !j < n do
+                 (match fst st.toks.(!j) with LPAREN -> incr d | RPAREN -> decr d | _ -> ());
+                 if !d > 0 then incr j
+               done;
+               incr j
+             | IDENT _ | UNDERSCORE -> incr cnt; incr j
+             | _ -> incr j)
+          done;
+          Hashtbl.replace method_arity m !cnt
+        | _ -> ())
+     | _ -> ());
+    incr i
+  done
+
+(* `object` sözcüğünden sonra: (öz adı, öğeler, örnek değişkenleri); `end` çağıranda tüketilir *)
+and parse_object st =
+  scan_method_arities st;
+  let self =
+    if peek st = LPAREN then begin
+      ignore (bump st);
+      let s = match bump st with IDENT s -> s | _ -> err st "öz (self) adı bekleniyordu" in
+      if eat st COLON then ignore (parse_type st);
+      expect st RPAREN "`)`";
+      s
+    end
+    else "%self"
+  in
+  let saved = !obj_inst_vars in
+  let items = ref [] in
+  let vals = ref [] in
+  let fin = ref false in
+  while not !fin do
+    match peek st with
+    | END -> fin := true
+    | VAL ->
+      ignore (bump st);
+      if peek st = IDENT "mutable" then ignore (bump st);
+      let x = match bump st with IDENT x -> x | _ -> err st "örnek değişkeni adı bekleniyordu" in
+      if eat st COLON then ignore (parse_type st);
+      expect st EQ "`=`";
+      let e = parse_expr st in
+      items := OVal (x, e) :: !items;
+      vals := x :: !vals;
+      obj_inst_vars := x :: !obj_inst_vars
+    | IDENT "method" ->
+      ignore (bump st);
+      while (match peek st with IDENT ("private" | "virtual") | OP "!" -> true | _ -> false) do ignore (bump st) done;
+      let m = match bump st with IDENT m -> m | _ -> err st "yöntem adı bekleniyordu" in
+      let params = ref [] in
+      while starts_param st do params := parse_param st :: !params done;
+      if eat st COLON then ignore (parse_type st);
+      if eat st EQ then begin
+        let body = parse_expr st in
+        items := OMeth (m, List.rev !params, body) :: !items
+      end
+    | IDENT "initializer" ->
+      ignore (bump st);
+      items := OInit (parse_expr st) :: !items
+    | IDENT "inherit" ->
+      let ips = pos st in
+      ignore (bump st);
+      let c = match bump st with IDENT c -> c | _ -> err st "sınıf adı bekleniyordu" in
+      let args = ref [] in
+      while starts_atom st do args := parse_atom st :: !args done;
+      if eat st AS then ignore (bump st);
+      (match Hashtbl.find_opt class_tbl c with
+       | None -> err st (Printf.sprintf "`%s` sınıfı tanımlı değil" c)
+       | Some (cparams, citems, cvals) ->
+         let args = List.rev !args in
+         let binds =
+           List.mapi
+             (fun i (_, _, p, _) ->
+               match List.nth_opt args i with
+               | Some a -> OBind (p, a)
+               | None -> OBind (p, mk Unit ips))
+             cparams
+         in
+         items := List.rev_append (binds @ citems) !items;
+         vals := List.rev_append cvals !vals;
+         obj_inst_vars := cvals @ !obj_inst_vars)
+    | t -> err st (Printf.sprintf "nesne gövdesinde beklenmeyen %s" (token_text t))
+  done;
+  obj_inst_vars := saved;
+  (self, List.rev !items, List.rev !vals)
+
+and build_object self items ps =
+  let v n = mk (Var (sym n)) ps in
+  let rec go = function
+    | [] -> v self
+    | OBind (p, e) :: r -> mk (Let (p, e, go r)) ps
+    | OVal (x, e) :: r -> mk (Let (PVar (sym x), mk (App (v "ref", e)) ps, go r)) ps
+    | OMeth (m, params, body) :: r ->
+      let f = if params = [] then mk (Fun (PWild, body)) ps else wrap_params params body ps in
+      let add = mk (App (mk (App (mk (App (v "Object.add", v self)) ps, mk (Str m) ps)) ps, f)) ps in
+      mk (Seq (add, go r)) ps
+    | OInit e :: r -> mk (Seq (e, go r)) ps
+  in
+  mk (Let (PVar (sym self), mk (App (v "Object.make", mk Unit ps)) ps, go items)) ps
+
 and parse_arms st =
   ignore (eat st BAR);
   let arms = ref [] in
@@ -565,6 +703,8 @@ and parse_assign st =
     ignore (bump st);
     let rhs = parse_nonseq st in
     match lhs.e with
+    | App ({ e = Var b; _ }, { e = Var x; _ }) when name b = "!" && List.mem (name x) !obj_inst_vars ->
+      app2 ":=" (mk (Var x) lhs.pos) rhs
     | EField (r, f) -> mk (ESetField (r, f, rhs)) lhs.pos
     | App ({ e = App ({ e = Var g; _ }, a); _ }, i) when name g = "Array.get" ->
       (* a.(i) <- v  ==>  Array.set a i v *)
@@ -832,7 +972,17 @@ and parse_bang st =
 
 and parse_atom st =
   let e = ref (parse_bang st) in
-  while peek st = DOT do
+  while peek st = DOT || peek st = OP "#" do
+    if peek st = OP "#" then begin
+      ignore (bump st);
+      match bump st with
+      | IDENT m ->
+        let p = !e.pos in
+        let send = mk (App (mk (App (mk (Var (sym "Object.send")) p, !e)) p, mk (Str m) p)) p in
+        let zero = match Hashtbl.find_opt method_arity m with Some k -> k = 0 | None -> true in
+        e := if zero then mk (App (send, mk Unit p)) p else send
+      | _ -> err st "`#` sonrasında yöntem adı bekleniyordu"
+    end else begin
     ignore (bump st);
     if peek st = LPAREN then begin
       (* dizi erişimi: e.(i)  ==>  Array.get e i *)
@@ -846,6 +996,7 @@ and parse_atom st =
     match bump st with
     | IDENT f -> e := mk (EField (!e, sym f)) !e.pos
     | _ -> err st "`.` sonrasında alan adı bekleniyordu"
+    end
   done;
   !e
 
@@ -884,6 +1035,13 @@ and parse_atom0 st =
   | CHAR c -> mk (Char c) ps
   | TRUE -> mk (Bool true) ps
   | FALSE -> mk (Bool false) ps
+  | IDENT "new" when (match peek st with IDENT _ -> true | _ -> false) -> (
+    match bump st with IDENT c -> mk (Var (sym ("new_" ^ c))) ps | _ -> assert false)
+  | IDENT "object" ->
+    let self, items, _ = parse_object st in
+    expect st END "`end`";
+    build_object self items ps
+  | IDENT s when List.mem s !obj_inst_vars -> mk (App (mk (Var (sym "!")) ps, mk (Var (sym s)) ps)) ps
   | IDENT s -> mk (Var (sym s)) ps
   | UIDENT s -> if is_pv s then mk (App (mk (Con (sym s)) ps, mk Unit ps)) ps else mk (Con (sym s)) ps
   | BEGIN ->
@@ -1208,6 +1366,21 @@ and parse_let_item st =
 
 and parse_item1 st =
   match peek st with
+  | IDENT "class" ->
+    let ps = pos st in
+    ignore (bump st);
+    if peek st = IDENT "virtual" then ignore (bump st);
+    let cname = match bump st with IDENT c -> c | _ -> err st "sınıf adı bekleniyordu" in
+    let params = ref [] in
+    while starts_param st do params := parse_param st :: !params done;
+    let params = List.rev !params in
+    if eat st COLON then ignore (parse_type st);
+    expect st EQ "`=`";
+    (match bump st with IDENT "object" -> () | _ -> err st "yalnızca `class ad = object ... end` biçimi desteklenir");
+    let self, items, vals = parse_object st in
+    expect st END "`end`";
+    Hashtbl.replace class_tbl cname (params, items, vals);
+    ILet (PVar (sym ("new_" ^ cname)), wrap_params params (build_object self items ps) ps)
   | EXCEPTION ->
     let ps = pos st in
     ignore (bump st);
@@ -1410,7 +1583,7 @@ let parse_program (src : string) : item list =
     else begin
       items := List.rev_append (parse_item st) !items;
       match peek st with
-      | SEMISEMI | EOF | LET | TYPE | EXCEPTION | MODULE | OPEN | INCLUDE -> ()
+      | SEMISEMI | EOF | LET | TYPE | EXCEPTION | MODULE | OPEN | INCLUDE | IDENT "class" -> ()
       | t ->
         err st
           (Printf.sprintf

@@ -303,6 +303,7 @@ let rec lex_loop cs line col acc =
   | ',' :: r -> lex_loop r line (col + 1) ((COMMA, line, col) :: acc)
   | ';' :: ';' :: r -> lex_loop r line (col + 2) ((SEMISEMI, line, col) :: acc)
   | ';' :: r -> lex_loop r line (col + 1) ((SEMI, line, col) :: acc)
+  | '#' :: r -> lex_loop r line (col + 1) ((OP "#", line, col) :: acc)
   | '`' :: d :: _ when is_lower d || is_upper d ->
     let (rs, r2, c2) = take_ident (List.tl cs) (col + 1) [] in
     lex_loop r2 line c2 ((UIDENT ("PV_" ++ text_of_rev rs), line, col) :: acc)

@@ -332,6 +332,7 @@ let lex (src : string) : (token * pos) array =
         if peek 0 = Some ';' then (ignore (bump ()); push SEMISEMI pos)
         else push SEMI pos
       end
+      else if c = '#' then (ignore (bump ()); push (OP "#") pos)
       else if c = '`' && (match peek 1 with Some d -> is_lower d || is_upper d | None -> false) then begin
         (* polimorfik varyant etiketi: `A  ==>  UIDENT "PV_A" *)
         ignore (bump ());

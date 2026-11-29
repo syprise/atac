@@ -3017,6 +3017,14 @@ let prelude_src = String.concat "" [
   "let recommended_domain_count () = 1\n";
   "end\n";
   "\n";
+  "module Object = struct\n";
+  "(* Nesneler (hafif sürüm): yöntem adı -> kapanış tablosu; `o#m` = `Object.send o \"m\"`; tipler denetlenmez (yöntem sonucu 'a) *)\n";
+  "type t = { tbl : (string, unit) Hashtbl.t }\n";
+  "let make () = { tbl = Hashtbl.create 8 }\n";
+  "let add o name f = Hashtbl.replace o.tbl name (Obj.magic f)\n";
+  "let send o name = Obj.magic (Hashtbl.find o.tbl name)\n";
+  "end\n";
+  "\n";
   "module Random = struct\n";
   "(* 31 bitlik doğrusal eşlenik üreteç (belirleyici; `init` ile tohumlanır). Üst bitler kullanılır. *)\n";
   "let state = ref 305419896\n";

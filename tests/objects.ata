@@ -1,0 +1,48 @@
+(* Nesneler (hafif sürüm): class/object/method/val/inherit/initializer/new/#; beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+class counter init = object (self)
+  val mutable n = init
+  method get = n
+  method incr = n <- n + 1
+  method add k = n <- n + k; self#get
+  initializer print_endline "counter hazır"
+end
+
+class named_counter name start = object (self)
+  inherit counter start
+  val label = name
+  method describe = label ++ "=" ++ string_of_int self#get
+  method incr = n <- n + 10
+end
+
+class shape = object
+  method area = 0
+  method name = "shape"
+end
+
+class square s = object
+  inherit shape
+  method area = s * s
+  method name = "square"
+end
+
+let total shapes = List.fold_left (fun acc o -> acc + o#area) 0 shapes
+
+let () =
+  let c = new counter 5 in
+  c#incr;
+  c#incr;
+  let added = c#add 10 in
+  let g = c#get in
+  Printf.printf "%d %d\n" g added;
+  let d = new named_counter "d" 1 in
+  d#incr;
+  print_endline d#describe;
+  let t = total [ new square 3; new square 4 ] in
+  let nm = (new square 2)#name in
+  Printf.printf "%d %s\n" t nm;
+  let o = object
+    val mutable hits = 0
+    method hit = hits <- hits + 1; hits
+  end in
+  ignore o#hit;
+  Printf.printf "%d\n" o#hit

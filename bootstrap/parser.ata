@@ -15,6 +15,18 @@ let rec label_remove_assoc k l =
 let label_sigs_remove name =
   label_sigs := List.filter (fun (n, _) -> n <> name) (!label_sigs)
 
+(* nesneler (hafif sürüm; src/parser.ml ile aynı) *)
+type obj_item =
+  | OVal of string * expr
+  | OMeth of string * (int * string * pat * expr option) list * expr
+  | OInit of expr
+  | OBind of pat * expr
+
+let obj_inst_vars : string list ref = ref []
+let class_tbl : (string * ((int * string * pat * expr option) list * obj_item list * string list)) list ref = ref []
+let method_arity : (string * int) list ref = ref []
+let method_arity_set m k = method_arity := (m, k) :: List.filter (fun (n, _) -> n <> m) (!method_arity)
+
 let tk ts = match ts with (t, _, _) :: _ -> t | [] -> EOF
 let adv ts = match ts with [] -> [] | [(EOF, _, _)] -> ts | _ :: r -> r
 let pos_of ts = match ts with (_, l, c) :: _ -> (l, c) | [] -> (0, 0)
@@ -74,8 +86,12 @@ let expect ts t what =
   if tk ts = t then adv ts
   else err ts (what ++ " bekleniyordu ama " ++ token_text (tk ts) ++ " bulundu")
 
+let obj_stop_word s =
+  s = "method" || s = "inherit" || s = "initializer" || s = "constraint" || s = "virtual" || s = "private"
+
 let starts_atom ts =
   match tk ts with
+  | IDENT s when obj_stop_word s -> false
   | INT _ | FLOAT _ | STR _ | CHAR _ | IDENT _ | UIDENT _ | TRUE | FALSE | LPAREN
   | LBRACKET | BEGIN | LBRACE -> true
   | OP "!" -> true
@@ -109,6 +125,55 @@ let take_op_paren ts =
 
 let mk e p = let (l, c) = p in { e = e; l = l; c = c }
 let pos_e x = (x.l, x.c)
+
+let scan_method_arities ts =
+  let rec skip_mods ts =
+    (match tk ts with
+     | IDENT w when w = "private" || w = "virtual" -> skip_mods (adv ts)
+     | OP "!" -> skip_mods (adv ts)
+     | _ -> ts)
+  in
+  let rec skip_paren ts d =
+    if d = 0 then ts
+    else
+      (match tk ts with
+       | LPAREN -> skip_paren (adv ts) (d + 1)
+       | RPAREN -> skip_paren (adv ts) (d - 1)
+       | EOF -> ts
+       | _ -> skip_paren (adv ts) d)
+  in
+  let rec count ts cnt =
+    (match tk ts with
+     | EQ -> cnt
+     | COLON -> cnt
+     | EOF -> cnt
+     | END -> cnt
+     | LPAREN -> count (skip_paren (adv ts) 1) (cnt + 1)
+     | IDENT _ -> count (adv ts) (cnt + 1)
+     | UNDERSCORE -> count (adv ts) (cnt + 1)
+     | _ -> count (adv ts) cnt)
+  in
+  let rec scan ts depth =
+    if depth = 0 then ()
+    else
+      (match tk ts with
+       | EOF -> ()
+       | IDENT "object" -> scan (adv ts) (depth + 1)
+       | BEGIN -> scan (adv ts) (depth + 1)
+       | STRUCT -> scan (adv ts) (depth + 1)
+       | SIG -> scan (adv ts) (depth + 1)
+       | END -> scan (adv ts) (depth - 1)
+       | IDENT "method" ->
+         if depth = 1 then
+           (let ts1 = skip_mods (adv ts) in
+            (match tk ts1 with
+             | IDENT m -> method_arity_set m (count (adv ts1) 0)
+             | _ -> ());
+            scan (adv ts) depth)
+         else scan (adv ts) depth
+       | _ -> scan (adv ts) depth)
+  in
+  scan ts 1
 
 let is_pv c = String.length c > 3 && String.sub c 0 3 = "PV_"
 
@@ -556,6 +621,104 @@ and parse_nonseq ts =
     else (mk (If (c, t, mk Unit ps)) ps, ts3)
   | _ -> parse_assign ts
 
+and parse_object ts =
+  scan_method_arities ts;
+  let (self, ts1) =
+    if tk ts = LPAREN then
+      (let ts2 = adv ts in
+       let s = (match tk ts2 with IDENT s -> s | _ -> err (adv ts2) "öz (self) adı bekleniyordu") in
+       let ts3 = adv ts2 in
+       let ts4 = if tk ts3 = COLON then (let (_, tsx) = parse_type (adv ts3) in tsx) else ts3 in
+       let ts5 = expect ts4 RPAREN "`)`" in
+       (s, ts5))
+    else ("%self", ts)
+  in
+  let saved = !obj_inst_vars in
+  let rec skip_mods ts =
+    (match tk ts with
+     | IDENT w when w = "private" || w = "virtual" -> skip_mods (adv ts)
+     | OP "!" -> skip_mods (adv ts)
+     | _ -> ts)
+  in
+  let rec loop ts items vals =
+    (match tk ts with
+     | END -> (List.rev items, List.rev vals, ts)
+     | VAL ->
+       let ts1 = adv ts in
+       let ts2 = if tk ts1 = IDENT "mutable" then adv ts1 else ts1 in
+       (match tk ts2 with
+        | IDENT x ->
+          let ts3 = adv ts2 in
+          let ts4 = if tk ts3 = COLON then (let (_, tsx) = parse_type (adv ts3) in tsx) else ts3 in
+          let ts5 = expect ts4 EQ "`=`" in
+          let (e, ts6) = parse_expr ts5 in
+          obj_inst_vars := x :: (!obj_inst_vars);
+          loop ts6 (OVal (x, e) :: items) (x :: vals)
+        | _ -> err (adv ts2) "örnek değişkeni adı bekleniyordu")
+     | IDENT "method" ->
+       let ts1 = skip_mods (adv ts) in
+       (match tk ts1 with
+        | IDENT m ->
+          let rec params ts acc =
+            if starts_param ts then (let (prm, ts2) = parse_param ts in params ts2 (prm :: acc)) else (acc, ts)
+          in
+          let (prms, ts2) = params (adv ts1) [] in
+          let ts3 = if tk ts2 = COLON then (let (_, tsx) = parse_type (adv ts2) in tsx) else ts2 in
+          if tk ts3 = EQ then
+            (let (body, ts4) = parse_expr (adv ts3) in
+             loop ts4 (OMeth (m, List.rev prms, body) :: items) vals)
+          else loop ts3 items vals
+        | _ -> err (adv ts1) "yöntem adı bekleniyordu")
+     | IDENT "initializer" ->
+       let (e, ts1) = parse_expr (adv ts) in
+       loop ts1 (OInit e :: items) vals
+     | IDENT "inherit" ->
+       let ips = pos_of ts in
+       let ts1 = adv ts in
+       (match tk ts1 with
+        | IDENT c ->
+          let rec args ts acc =
+            if starts_atom ts then (let (a, ts2) = parse_atom ts in args ts2 (a :: acc)) else (acc, ts)
+          in
+          let (args_rev, ts2) = args (adv ts1) [] in
+          let ts3 = if tk ts2 = AS then adv (adv ts2) else ts2 in
+          (match List.assoc_opt c (!class_tbl) with
+           | None -> err ts3 ("`" ++ c ++ "` sınıfı tanımlı değil")
+           | Some (cparams, citems, cvals) ->
+             let argl = List.rev args_rev in
+             let rec binds ps i =
+               (match ps with
+                | [] -> []
+                | (_, _, p, _) :: r ->
+                  (match List.nth_opt argl i with
+                   | Some a -> OBind (p, a)
+                   | None -> OBind (p, mk Unit ips)) :: binds r (i + 1))
+             in
+             let bl = binds cparams 0 in
+             obj_inst_vars := cvals @ (!obj_inst_vars);
+             loop ts3 (List.rev_append (bl @ citems) items) (List.rev_append cvals vals))
+        | _ -> err (adv ts1) "sınıf adı bekleniyordu")
+     | t -> err ts ("nesne gövdesinde beklenmeyen " ++ token_text t))
+  in
+  let (items, vals, tsend) = loop ts1 [] [] in
+  obj_inst_vars := saved;
+  (self, items, vals, tsend)
+
+and build_object self items ps =
+  let v n = mk (Var n) ps in
+  let rec go l =
+    (match l with
+     | [] -> v self
+     | OBind (p, e) :: r -> mk (Let (p, e, go r)) ps
+     | OVal (x, e) :: r -> mk (Let (PVar x, mk (App (v "ref", e)) ps, go r)) ps
+     | OMeth (m, params, body) :: r ->
+       let f = if params = [] then mk (Fun (PWild, body)) ps else wrap_params params body ps in
+       let add = mk (App (mk (App (mk (App (v "Object.add", v self)) ps, mk (Str m) ps)) ps, f)) ps in
+       mk (Seq (add, go r)) ps
+     | OInit e :: r -> mk (Seq (e, go r)) ps)
+  in
+  mk (Let (PVar self, mk (App (v "Object.make", mk Unit ps)) ps, go items)) ps
+
 and parse_arms ts =
   let ts0 = if tk ts = BAR then adv ts else ts in
   let rec loop ts acc =
@@ -583,7 +746,11 @@ and parse_assign ts =
     match lhs.e with
     | EField (r, f) -> (mk (ESetField (r, f, rhs)) (pos_e lhs), ts2)
     | App (g1, i) ->
-      (match g1.e with
+      (match (g1.e, i.e) with
+       | (Var b, Var x) when b = "!" && List.mem x (!obj_inst_vars) ->
+         (app2 ":=" (mk (Var x) (pos_e lhs)) rhs, ts2)
+       | _ ->
+      match g1.e with
        | App (g2, a) ->
          (match g2.e with
           | Var "Array.get" ->
@@ -844,7 +1011,16 @@ and parse_bang ts =
 and parse_atom ts =
   let (e0, ts0) = parse_bang ts in
   let rec go e ts =
-    if tk ts = DOT then
+    if tk ts = OP "#" then
+      (let ts1 = adv ts in
+       match tk ts1 with
+       | IDENT m ->
+         let p = pos_e e in
+         let send = mk (App (mk (App (mk (Var "Object.send") p, e)) p, mk (Str m) p)) p in
+         let zero = (match List.assoc_opt m (!method_arity) with Some k -> k = 0 | None -> true) in
+         go (if zero then mk (App (send, mk Unit p)) p else send) (adv ts1)
+       | _ -> err (adv ts1) "`#` sonrasında yöntem adı bekleniyordu")
+    else if tk ts = DOT then
       (let ts1 = adv ts in
        if tk ts1 = LPAREN then
          (let (i, ts2) = parse_expr (adv ts1) in
@@ -898,7 +1074,15 @@ and parse_atom0 ts =
   | CHAR c -> (mk (Char c) ps, ts1)
   | TRUE -> (mk (Bool true) ps, ts1)
   | FALSE -> (mk (Bool false) ps, ts1)
-  | IDENT s -> (mk (Var s) ps, ts1)
+  | IDENT s ->
+    if s = "new" && (match tk ts1 with IDENT _ -> true | _ -> false) then
+      (match tk ts1 with IDENT c -> (mk (Var ("new_" ++ c)) ps, adv ts1) | _ -> err ts1 "sınıf adı bekleniyordu")
+    else if s = "object" then
+      (let (self, items, _, ts2) = parse_object ts1 in
+       let ts3 = expect ts2 END "`end`" in
+       (build_object self items ps, ts3))
+    else if List.mem s (!obj_inst_vars) then (mk (App (mk (Var "!") ps, mk (Var s) ps)) ps, ts1)
+    else (mk (Var s) ps, ts1)
   | UIDENT s -> if is_pv s then (mk (App (mk (Con s) ps, mk Unit ps)) ps, ts1) else (mk (Con s) ps, ts1)
   | BEGIN ->
     let (e, ts2) = parse_expr ts1 in
@@ -1204,6 +1388,27 @@ and parse_let_item ts =
 
 and parse_item1 ts =
   match tk ts with
+  | IDENT "class" ->
+    let ps = pos_of ts in
+    let ts1 = adv ts in
+    let ts1 = if tk ts1 = IDENT "virtual" then adv ts1 else ts1 in
+    (match tk ts1 with
+     | IDENT cname ->
+       let rec params ts acc =
+         if starts_param ts then (let (prm, ts2) = parse_param ts in params ts2 (prm :: acc)) else (acc, ts)
+       in
+       let (prms_rev, ts2) = params (adv ts1) [] in
+       let prms = List.rev prms_rev in
+       let ts3 = if tk ts2 = COLON then (let (_, tsx) = parse_type (adv ts2) in tsx) else ts2 in
+       let ts4 = expect ts3 EQ "`=`" in
+       (match tk ts4 with
+        | IDENT "object" ->
+          let (self, items, vals, ts5) = parse_object (adv ts4) in
+          let ts6 = expect ts5 END "`end`" in
+          class_tbl := (cname, (prms, items, vals)) :: List.filter (fun (n, _) -> n <> cname) (!class_tbl);
+          (ILet (PVar ("new_" ++ cname), wrap_params prms (build_object self items ps) ps), ts6)
+        | _ -> err (adv ts4) "yalnızca `class ad = object ... end` biçimi desteklenir")
+     | _ -> err (adv ts1) "sınıf adı bekleniyordu")
   | EXCEPTION ->
     let ps = pos_of ts in
     let ts1 = adv ts in
@@ -1405,6 +1610,7 @@ let parse_program src =
        let acc2 = rev_append its acc in
        match tk ts2 with
        | SEMISEMI | EOF | LET | TYPE | EXCEPTION | MODULE | OPEN | INCLUDE -> loop ts2 acc2
+       | IDENT "class" -> loop ts2 acc2
        | t ->
          err ts2
            ("beklenmeyen " ++ token_text t ++ "; bir önceki tanımın sonunda `;;` eksik olabilir"))

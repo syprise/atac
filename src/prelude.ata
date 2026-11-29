@@ -3015,6 +3015,14 @@ let cpu_relax () = Thread.yield ()
 let recommended_domain_count () = 1
 end
 
+module Object = struct
+(* Nesneler (hafif sürüm): yöntem adı -> kapanış tablosu; `o#m` = `Object.send o "m"`; tipler denetlenmez (yöntem sonucu 'a) *)
+type t = { tbl : (string, unit) Hashtbl.t }
+let make () = { tbl = Hashtbl.create 8 }
+let add o name f = Hashtbl.replace o.tbl name (Obj.magic f)
+let send o name = Obj.magic (Hashtbl.find o.tbl name)
+end
+
 module Random = struct
 (* 31 bitlik doğrusal eşlenik üreteç (belirleyici; `init` ile tohumlanır). Üst bitler kullanılır. *)
 let state = ref 305419896
