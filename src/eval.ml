@@ -563,10 +563,10 @@ let prim_defs : (string * string * int * (value array -> value)) list =
       fun a -> match a.(0) with VRef r -> !r | _ -> rt "iç hata: ref bekleniyordu" );
     ( "Atomic.store_raw", "'a ref -> 'a -> unit", 2,
       fun a -> match a.(0) with VRef r -> r := a.(1); VUnit | _ -> rt "iç hata: ref bekleniyordu" );
-    ( "Atomic.cas_raw", "'a ref -> 'a -> 'a -> bool", 3,
+    ( "Atomic.cas_raw", "'a ref -> 'a -> 'a -> int", 3,
       fun a ->
         match a.(0) with
-        | VRef r -> if compare_values !r a.(1) = 0 then (r := a.(2); VBool true) else VBool false
+        | VRef r -> if compare_values !r a.(1) = 0 then (r := a.(2); VInt 1) else VInt 0
         | _ -> rt "iç hata: ref bekleniyordu" );
   ]
 

@@ -103,5 +103,5 @@ let prims = [
   ; ("Domain.dls_set", "'a list -> unit", 1)
   ; ("Atomic.load_raw", "'a ref -> 'a", 1)
   ; ("Atomic.store_raw", "'a ref -> 'a -> unit", 2)
-  ; ("Atomic.cas_raw", "'a ref -> 'a -> 'a -> bool", 3)
+  ; ("Atomic.cas_raw", "'a ref -> 'a -> 'a -> int", 3)
 ]

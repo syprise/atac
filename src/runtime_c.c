@@ -915,12 +915,13 @@ static Val p_domain_relax_raw(Val *a) { (void)a; return V_UNIT; }
 #endif
 static Val p_domain_dls_get(Val *a) { (void)a; return D->dls ? D->dls : NULLCON(CI_NIL); }
 static Val p_domain_dls_set(Val *a) { D->dls = a[0]; return V_UNIT; }
-/* Atomic: ref hücresi üzerinde sıralı tutarlı (seq_cst) işlemler; karşılaştırma fiziksel (sözcük) eşitliktir */
+/* Atomic: ref hücresi üzerinde sıralı tutarlı (seq_cst) işlemler; karşılaştırma fiziksel (sözcük) eşitliktir.
+   cas 1/0 (int) döner: 3 argümanlı yerleşikler apply_other yolundan geçer ve V_FALSE (= V_EFF) orada efekt sanılırdı. */
 static Val p_atomic_load_raw(Val *a) { return __atomic_load_n(&REF_V(a[0]), __ATOMIC_SEQ_CST); }
 static Val p_atomic_store_raw(Val *a) { __atomic_store_n(&REF_V(a[0]), a[1], __ATOMIC_SEQ_CST); return V_UNIT; }
 static Val p_atomic_cas_raw(Val *a) {
   Val e = a[1];
-  return BOOL(__atomic_compare_exchange_n(&REF_V(a[0]), &e, a[2], 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+  return INT(__atomic_compare_exchange_n(&REF_V(a[0]), &e, a[2], 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0);
 }
 
 /* pap: f (çok parametreli kod) kapanışına bir argüman ekler */

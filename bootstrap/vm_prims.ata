@@ -137,7 +137,7 @@ let vm_prim_table = [
   vm_mk1 "Domain.dls_set" (fun a -> vm_dls := a; VUnit);
   vm_mk1 "Atomic.load_raw" (fun a -> match a with VRefV r -> !r | _ -> vm_bad "ref bekleniyordu");
   vm_mk2 "Atomic.store_raw" (fun a b -> match a with VRefV r -> r := b; VUnit | _ -> vm_bad "ref bekleniyordu");
-  vm_mk3 "Atomic.cas_raw" (fun a b c -> match a with VRefV r -> (if vm_compare !r b = 0 then (r := c; VBool true) else VBool false) | _ -> vm_bad "ref bekleniyordu")
+  vm_mk3 "Atomic.cas_raw" (fun a b c -> match a with VRefV r -> (if vm_compare !r b = 0 then (r := c; VInt 1) else VInt 0) | _ -> vm_bad "ref bekleniyordu")
 ]
 
 let rec vm_prim_find name l =

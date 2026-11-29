@@ -1444,12 +1444,13 @@ let ec_rt_b = String.concat "" [
   "#endif\n";
   "static Val p_domain_dls_get(Val *a) { (void)a; return D->dls ? D->dls : NULLCON(CI_NIL); }\n";
   "static Val p_domain_dls_set(Val *a) { D->dls = a[0]; return V_UNIT; }\n";
-  "/* Atomic: ref hücresi üzerinde sıralı tutarlı (seq_cst) işlemler; karşılaştırma fiziksel (sözcük) eşitliktir */\n";
+  "/* Atomic: ref hücresi üzerinde sıralı tutarlı (seq_cst) işlemler; karşılaştırma fiziksel (sözcük) eşitliktir.\n";
+  "   cas 1/0 (int) döner: 3 argümanlı yerleşikler apply_other yolundan geçer ve V_FALSE (= V_EFF) orada efekt sanılırdı. */\n";
   "static Val p_atomic_load_raw(Val *a) { return __atomic_load_n(&REF_V(a[0]), __ATOMIC_SEQ_CST); }\n";
   "static Val p_atomic_store_raw(Val *a) { __atomic_store_n(&REF_V(a[0]), a[1], __ATOMIC_SEQ_CST); return V_UNIT; }\n";
   "static Val p_atomic_cas_raw(Val *a) {\n";
   "  Val e = a[1];\n";
-  "  return BOOL(__atomic_compare_exchange_n(&REF_V(a[0]), &e, a[2], 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));\n";
+  "  return INT(__atomic_compare_exchange_n(&REF_V(a[0]), &e, a[2], 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0);\n";
   "}\n";
   "\n";
   "/* pap: f (çok parametreli kod) kapanışına bir argüman ekler */\n";
