@@ -386,11 +386,13 @@ type fpiece =
 
 let printf_names =
   [ "Printf.sprintf"; "Printf.printf"; "Printf.eprintf"; "Printf.fprintf"; "Printf.bprintf";
-    "Printf.ifprintf"; "Printf.ksprintf"; "Printf.kprintf"; "Printf.kfprintf"; "Printf.kbprintf" ]
+    "Printf.ifprintf"; "Printf.ksprintf"; "Printf.kprintf"; "Printf.kfprintf"; "Printf.kbprintf";
+    "Scanf.sscanf"; "Scanf.scanf"; "Scanf.bscanf" ]
 
 (* biçim dizgisinden önce gelen argüman sayısı *)
 let printf_leads = function
   | "Printf.fprintf" | "Printf.bprintf" | "Printf.ifprintf" | "Printf.ksprintf" | "Printf.kprintf" -> 1
+  | "Scanf.sscanf" | "Scanf.bscanf" -> 1
   | "Printf.kfprintf" | "Printf.kbprintf" -> 2
   | _ -> 0
 
@@ -496,7 +498,110 @@ let parse_format fmt pos : fpiece list =
   List.rev !pieces
 
 (* leads: biçim dizgisinden önceki (kanal/tampon/devam) argümanlar, zaten yeniden adlandırılmış *)
+(* Scanf biçim dizgisi: SLit düz metin (boşluk türleri "boşlukları atla" demektir); SCv (tür, genişlik (-1 yok), ek, sonuç verilsin mi) *)
+type spiece = SLit of string | SCv of string * int * string * bool
+
+let parse_scan_format fmt pos : spiece list =
+  let n = String.length fmt in
+  let pieces = ref [] in
+  let lit = Buffer.create 16 in
+  let flush () =
+    if Buffer.length lit > 0 then begin
+      pieces := SLit (Buffer.contents lit) :: !pieces;
+      Buffer.clear lit
+    end
+  in
+  let is_dig c = c >= '0' && c <= '9' in
+  let i = ref 0 in
+  while !i < n do
+    let c = fmt.[!i] in
+    if c <> '%' then begin Buffer.add_char lit c; incr i end
+    else begin
+      incr i;
+      if !i >= n then merr "Scanf: biçim dizgisi yarım kalmış bir `%` ile bitiyor" pos;
+      if fmt.[!i] = '%' || fmt.[!i] = '@' then begin Buffer.add_char lit fmt.[!i]; incr i end
+      else begin
+        flush ();
+        let keep = ref true in
+        if fmt.[!i] = '_' then begin keep := false; incr i end;
+        let j = ref !i in
+        while !j < n && is_dig fmt.[!j] do incr j done;
+        let w = if !j > !i then int_of_string (String.sub fmt !i (!j - !i)) else -1 in
+        i := !j;
+        let is_ic ch = ch = 'd' || ch = 'i' || ch = 'u' || ch = 'x' || ch = 'X' || ch = 'o' in
+        let len = if !i + 1 < n && (fmt.[!i] = 'l' || fmt.[!i] = 'L') && is_ic fmt.[!i + 1] then (let l = fmt.[!i] in incr i; l) else ' ' in
+        if !i >= n then merr "Scanf: biçim dizgisi yarım kalmış bir `%` ile bitiyor" pos;
+        let cv = fmt.[!i] in
+        incr i;
+        let term () =
+          if !i + 1 < n && fmt.[!i] = '@' then begin
+            let t = String.make 1 fmt.[!i + 1] in
+            i := !i + 2;
+            t
+          end else ""
+        in
+        let add k ex kp = pieces := SCv (k, w, ex, kp && !keep) :: !pieces in
+        match cv with
+        | 'd' | 'i' | 'u' | 'x' | 'X' | 'o' ->
+          add (match len with 'l' -> "i32" | 'L' -> "i64" | _ -> "int") (String.make 1 cv) true
+        | 'f' | 'F' | 'e' | 'E' | 'g' | 'G' -> add "float" "" true
+        | 's' -> let t = term () in add "str" t true
+        | 'c' -> add "char" "" true
+        | 'b' | 'B' -> add "bool" "" true
+        | 'S' -> add "S" "" true
+        | 'C' -> add "C" "" true
+        | 'n' -> add "n" "" true
+        | '!' -> add "end" "" false
+        | ',' -> ()
+        | '[' ->
+          let j = ref !i in
+          if !j < n && fmt.[!j] = '^' then incr j;
+          if !j < n && fmt.[!j] = ']' then incr j;
+          while !j < n && fmt.[!j] <> ']' do incr j done;
+          if !j >= n then merr "Scanf: `%[` kümesi kapanmıyor" pos;
+          let set = String.sub fmt !i (!j - !i) in
+          i := !j + 1;
+          add "set" set true
+        | _ -> merr (Printf.sprintf "Scanf: desteklenmeyen dönüşüm `%%%c`" cv) pos
+      end
+    end
+  done;
+  flush ();
+  List.rev !pieces
+
+let scanf_expand ~target ~leads fmt pos : expr =
+  let pieces = parse_scan_format fmt pos in
+  let v nm = mk (Var (sym nm)) pos in
+  let str s = mk (Str s) pos in
+  let int n = mk (Int n) pos in
+  let app f a = mk (App (f, a)) pos in
+  let st = v "%sc" and k = v "%sk" in
+  let src =
+    match (target, leads) with
+    | "Scanf.sscanf", [ s ] -> app (v "Scanf.make") s
+    | "Scanf.scanf", [] -> v "stdin"
+    | "Scanf.bscanf", [ ic ] -> ic
+    | _ -> merr "Scanf: iç hata (argüman sayısı)" pos
+  in
+  let binds =
+    List.mapi
+      (fun i p ->
+        match p with
+        | SLit s -> ("%sd" ^ string_of_int i, app (app (app (v "Scanf.sc_lit") st) (int 0)) (str s), false)
+        | SCv (kind, w, ex, keep) ->
+          ( (if keep then "%sa" else "%sd") ^ string_of_int i,
+            app (app (app (v ("Scanf.sc_" ^ kind)) st) (int w)) (str ex),
+            keep ))
+      pieces
+  in
+  let final = List.fold_left (fun acc (nm, _, keep) -> if keep then app acc (v nm) else acc) k binds in
+  let body =
+    List.fold_right (fun (nm, e, _) acc -> mk (Let (PVar (sym nm), e, acc)) pos) binds final
+  in
+  mk (Fun (PVar (sym "%sk"), mk (Let (PVar (sym "%sc"), src, body)) pos)) pos
+
 let printf_expand ~target ~leads fmt pos : expr =
+  if String.length target > 6 && String.sub target 0 6 = "Scanf." then scanf_expand ~target ~leads fmt pos else
   let pieces = parse_format fmt pos in
   let k = ref 0 in
   let params = ref [] in

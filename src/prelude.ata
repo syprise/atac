@@ -2165,6 +2165,175 @@ let kfprintf (_ : out_channel -> 'a) (_ : out_channel) (_ : string) : 'a = Obj.m
 let kbprintf (_ : Buffer.t -> 'a) (_ : Buffer.t) (_ : string) : 'a = Obj.magic 0
 end
 
+(* Scanf: sabit biçim dizgisi derleme sırasında sc_* çağrılarına açılır (modules.ml/.ata); durum bir in_channel'dır *)
+module Scanf = struct
+exception Scan_failure of string
+let make s = { ic_kind = 3; ic_data = s; ic_pos = 0; ic_open = true }
+let peek ic = if ic_avail ic > 0 || ic_more ic then Some (String.get ic.ic_data ic.ic_pos) else None
+let adv ic = ic.ic_pos <- ic.ic_pos + 1
+let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r'
+let fail msg = raise (Scan_failure ("scanf: " ++ msg))
+let rec skip_ws ic = match peek ic with Some c when is_ws c -> adv ic; skip_ws ic | _ -> ()
+let sc_lit ic _ s =
+  List.iter
+    (fun c ->
+      if is_ws c then skip_ws ic
+      else match peek ic with
+        | Some d when d = c -> adv ic
+        | Some d -> fail ("bad input: character " ++ Char.escaped c ++ " expected, found " ++ Char.escaped d)
+        | None -> raise End_of_file)
+    (String.to_list s)
+(* en çok w karakter (w < 0: sınırsız) süren, p'yi sağlayan dilim *)
+let take ic w p =
+  let b = Buffer.create 16 in
+  let rec go n =
+    if w >= 0 && n >= w then ()
+    else match peek ic with
+      | Some c when p c -> Buffer.add_char b c; adv ic; go (n + 1)
+      | _ -> ()
+  in
+  go 0;
+  Buffer.contents b
+let is_digit c = c >= '0' && c <= '9'
+let is_hex c = is_digit c || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+let is_oct c = c >= '0' && c <= '7'
+let int_token ic w conv =
+  if peek ic = None then raise End_of_file;
+  let sign =
+    if conv = 'd' || conv = 'i' then
+      (match peek ic with
+       | Some '-' -> adv ic; "-"
+       | Some '+' -> adv ic; ""
+       | _ -> "")
+    else ""
+  in
+  if (sign <> "" || w = 1) && peek ic = None then raise End_of_file;
+  let w1 = if w < 0 then w else max 0 (w - (if sign = "" then 0 else 1)) in
+  let digs p = take ic w1 (fun c -> p c || c = '_') in
+  let body =
+    if conv = 'x' || conv = 'X' then "0x" ++ digs is_hex
+    else if conv = 'o' then "0o" ++ digs is_oct
+    else if conv = 'i' then begin
+      let d = digs is_digit in
+      if d = "0" then begin
+        match peek ic with
+        | Some ('x' | 'X') -> adv ic; "0x" ++ take ic (-1) (fun c -> is_hex c || c = '_')
+        | Some ('o' | 'O') -> adv ic; "0o" ++ take ic (-1) (fun c -> is_oct c || c = '_')
+        | Some ('b' | 'B') -> adv ic; "0b" ++ take ic (-1) (fun c -> c = '0' || c = '1' || c = '_')
+        | _ -> d
+      end else d
+    end
+    else digs is_digit
+  in
+  if body = "" || body = "0x" || body = "0o" then fail "an integer was expected"
+  else sign ++ body
+let conv_num f t = try f t with Failure _ -> fail ("int_of_string failed on " ++ String.escaped t)
+let sc_int ic w conv = conv_num int_of_string (int_token ic w (String.get conv 0))
+let sc_i64 ic w conv = conv_num Int64.of_string (int_token ic w (String.get conv 0))
+let sc_i32 ic w conv = conv_num Int32.of_string (int_token ic w (String.get conv 0))
+let sc_float ic w _ =
+  if peek ic = None then raise End_of_file;
+  let b = Buffer.create 16 in
+  let n = ref 0 in
+  let ok () = w < 0 || !n < w in
+  let put c = Buffer.add_char b c; adv ic; n := !n + 1 in
+  let sign () = match peek ic with Some ('-' | '+') when ok () -> (match peek ic with Some c -> put c | None -> ()) | _ -> () in
+  let digs () = let rec go () = match peek ic with Some c when ok () && (is_digit c || c = '_') -> put c; go () | _ -> () in go () in
+  sign ();
+  digs ();
+  (match peek ic with Some '.' when ok () -> put '.'; digs () | _ -> ());
+  (match peek ic with
+   | Some ('e' | 'E') when ok () -> put 'e'; sign (); if peek ic = None then raise End_of_file; digs ()
+   | _ -> ());
+  match float_of_string_opt (Buffer.contents b) with
+  | Some f -> f
+  | None -> fail ("float_of_string failed on " ++ String.escaped (Buffer.contents b))
+let sc_str ic w stop =
+  if stop = "" then take ic w (fun c -> not (is_ws c))
+  else begin
+    let t = take ic w (fun c -> c <> String.get stop 0) in
+    (match peek ic with Some c when c = String.get stop 0 -> adv ic | _ -> ());
+    t
+  end
+let sc_char ic _ _ =
+  match peek ic with
+  | Some c -> adv ic; c
+  | None -> raise End_of_file
+let sc_bool ic _ _ =
+  let lit w =
+    List.iter (fun c -> match peek ic with Some d when d = c -> adv ic | _ -> fail "invalid boolean") (String.to_list w)
+  in
+  match peek ic with
+  | Some 't' -> lit "true"; true
+  | Some 'f' -> lit "false"; false
+  | None -> raise End_of_file
+  | _ -> fail "invalid boolean"
+let sc_n ic _ _ = ic.ic_pos
+let sc_end ic _ _ = if peek ic <> None then fail "end of input not found"
+let esc_char ic =
+  match peek ic with
+  | None -> raise End_of_file
+  | Some c ->
+    adv ic;
+    if c = 'n' then '\n' else if c = 't' then '\t' else if c = 'r' then '\r' else if c = 'b' then Char.chr 8
+    else if is_digit c then begin
+      let rest = take ic 2 is_digit in
+      Char.chr (int_of_string (Char.to_string c ++ rest))
+    end else c
+let sc_S ic _ _ =
+  (match peek ic with
+   | Some '"' -> adv ic
+   | None -> raise End_of_file
+   | Some _ -> fail "String.escaped: '\"' expected");
+  let b = Buffer.create 16 in
+  let rec go () =
+    match peek ic with
+    | None -> fail "unterminated string"
+    | Some '"' -> adv ic
+    | Some '\\' -> adv ic; Buffer.add_char b (esc_char ic); go ()
+    | Some c -> adv ic; Buffer.add_char b c; go ()
+  in
+  go ();
+  Buffer.contents b
+let sc_C ic _ _ =
+  (match peek ic with
+   | Some '\'' -> adv ic
+   | None -> raise End_of_file
+   | Some _ -> fail "character literal expected");
+  let c =
+    match peek ic with
+    | None -> raise End_of_file
+    | Some '\\' -> adv ic; esc_char ic
+    | Some c -> adv ic; c
+  in
+  (match peek ic with Some '\'' -> adv ic | _ -> fail "character literal not closed");
+  c
+let sc_set ic w spec =
+  let neg = String.length spec > 0 && String.get spec 0 = '^' in
+  let cs = String.to_list (if neg then String.sub spec 1 (String.length spec - 1) else spec) in
+  let rec mem c l =
+    match l with
+    | a :: '-' :: b :: rest when b <> ']' || true -> (c >= a && c <= b) || mem c rest
+    | a :: rest -> c = a || mem c rest
+    | [] -> false
+  in
+  take ic w (fun c -> if neg then not (mem c cs) else mem c cs)
+
+module Scanning = struct
+type in_channel = in_channel
+let from_string = make
+let from_channel ic = ic
+let stdin = stdin
+let close_in ic = ic.ic_open <- false
+let end_of_input ic = peek ic = None
+let char_count ic = ic.ic_pos
+end
+
+let sscanf (_ : string) (_ : string) : unit = ()
+let scanf (_ : string) : unit = ()
+let bscanf (_ : in_channel) (_ : string) : unit = ()
+end
+
 module Sys = struct
 let getenv_opt name =
   match Sys.getenv_list name with

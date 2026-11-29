@@ -1,0 +1,46 @@
+(* Scanf: sabit biçim dizgisiyle sscanf/bscanf; beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+let () =
+  Scanf.sscanf "12 abc 3.5" "%d %s %f" (fun a b c -> Printf.printf "%d|%s|%g\n" a b c);
+  Scanf.sscanf "x=-17,y=+4" "x=%d,y=%d" (fun a b -> Printf.printf "%d %d\n" a b);
+  Scanf.sscanf "ff 0x1F 777 1_000" "%x %i %o %d" (fun a b c d -> Printf.printf "%d %d %d %d\n" a b c d);
+  Scanf.sscanf "hello,world rest" "%s@,%c%s" (fun a c b -> Printf.printf "[%s][%c][%s]\n" a c b);
+  Scanf.sscanf "abc123" "%[a-z]%d" (fun a n -> Printf.printf "%s %d\n" a n);
+  Scanf.sscanf "abc123" "%[^0-9]%[0-9]" (fun a n -> Printf.printf "%s %s\n" a n);
+  Scanf.sscanf "12345" "%2d%3d" (fun a b -> Printf.printf "%d %d\n" a b);
+  Scanf.sscanf "1 2 3" "%d %_d %d" (fun a b -> Printf.printf "%d %d\n" a b);
+  Scanf.sscanf "\"a\\nb\" 'x' true" "%S %C %B" (fun s c b -> Printf.printf "%S %C %b\n" s c b);
+  Scanf.sscanf "10 20" "%d %d%!" (fun a b -> Printf.printf "%d\n" (a + b));
+  Scanf.sscanf "abc def" "%s %n" (fun s n -> Printf.printf "%s %d\n" s n);
+  Scanf.sscanf "5 100%" "%d %d%%" (fun a b -> Printf.printf "%d %d\n" a b);
+  Scanf.sscanf "-9223372036854775808 77" "%Ld %ld" (fun a b -> Printf.printf "%Ld %ld\n" a b);
+  Scanf.sscanf "1e3 -2.5e-1 .5" "%f %f %f" (fun a b c -> Printf.printf "%g %g %g\n" a b c);
+  (try Scanf.sscanf "abc" "%d" (fun n -> Printf.printf "%d\n" n) with Scanf.Scan_failure _ -> print_endline "scan_failure");
+  (try Scanf.sscanf "" "%d" (fun n -> Printf.printf "%d\n" n) with End_of_file -> print_endline "eof");
+  (try Scanf.sscanf "ab" "x" () with Scanf.Scan_failure _ -> print_endline "lit mismatch");
+  Scanf.sscanf "  7" " %d" (fun n -> Printf.printf "%d\n" n);
+  Scanf.sscanf "" "%s" (fun s -> Printf.printf "[%s]\n" s);
+  Scanf.sscanf "a b" "%c%c%c" (fun a b c -> Printf.printf "[%c%c%c]\n" a b c);
+  Scanf.sscanf "3 4" "%d %d" (fun a b -> a + b) |> Printf.printf "%d\n"
+
+let t f = try f () with Scanf.Scan_failure _ -> print_endline "sf" | End_of_file -> print_endline "eof" | Failure m -> print_endline ("F")
+let () =
+  t (fun () -> Scanf.sscanf "-5" "%u" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "-ff" "%x" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "-17" "%o" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "+5" "%d" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "0xff" "%x" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "-0x10" "%i" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "-" "%d" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "12345678901234567890123" "%d" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "nan inf -infinity" "%f %f %f" (fun a b c -> Printf.printf "%f %f %f\n" a b c));
+  t (fun () -> Scanf.sscanf "42" "%i" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "0b101 0o17" "%i %i" (fun a b -> Printf.printf "%d %d\n" a b));
+  t (fun () -> Scanf.sscanf "x" "%s%s" (fun a b -> Printf.printf "[%s][%s]\n" a b));
+  t (fun () -> let ic = Scanf.Scanning.from_string "7 8\n9" in
+  Scanf.bscanf ic "%d %d" (fun a b -> Printf.printf "%d %d\n" a b);
+  Scanf.bscanf ic " %d" (fun a -> Printf.printf "%d\n" a));
+  t (fun () -> Scanf.sscanf "ab" "%c" (fun c -> Printf.printf "%C\n" c));
+  t (fun () -> Scanf.sscanf "1." "%f" (fun c -> Printf.printf "%g\n" c));
+  t (fun () -> Scanf.sscanf "1e" "%f" (fun c -> Printf.printf "%g\n" c));
+  t (fun () -> Scanf.sscanf "truex" "%B" (fun c -> Printf.printf "%b\n" c));
+  t (fun () -> Scanf.sscanf "maybe" "%B" (fun c -> Printf.printf "%b\n" c))
