@@ -1,0 +1,4 @@
+(* kapalı üst sınır dışında bir etiket verilemez *)
+let f = function `A -> 1 | `B -> 2
+let y = f `C
+let () = print_endline "x"

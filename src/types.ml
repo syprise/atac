@@ -33,12 +33,46 @@ let rec repr t =
     res
   | _ -> t
 
+(* ---------------------------------------------------------------- satır (row) tipleri
+
+   Polimorfik varyant tipi `TyCon ("%pv", [satır])`; satır, etiket alanlarının zinciridir:
+     `TyCon ("%rf:A", [varlık; yük; geri_kalan])` ve kuyruk `TyCon ("%rnil", [])` (kapalı) ya da bir tip değişkeni (açık).
+   Varlık `TyCon ("%pre", [])` (kesin var), `TyCon ("%abs", [])` (yok) ya da çözülmemiş bir değişkendir ("belki":
+   `[< ...]` üst sınırındaki etiketler). Etiketsiz yük `unit`tir. *)
+
+let is_rf n = String.length n > 4 && String.sub n 0 4 = "%rf:"
+let is_row_con n = n = "%rnil" || is_rf n
+let rf_tag n = String.sub n 4 (String.length n - 4)
+let t_pre = TyCon ("%pre", [])
+let t_abs = TyCon ("%abs", [])
+let t_rnil = TyCon ("%rnil", [])
+let mk_pv row = TyCon ("%pv", [ row ])
+
+(* satırı (etiket, varlık, yük) listesine ve kuyruğa ayırır *)
+let rec row_split t =
+  match repr t with
+  | TyCon (n, [ p; pl; rest ]) when is_rf n ->
+    let fs, tl = row_split rest in
+    ((rf_tag n, p, pl) :: fs, tl)
+  | t -> ([], t)
+
+let build_row fs tl =
+  List.fold_right (fun (tag, p, pl) acc -> TyCon ("%rf:" ^ tag, [ p; pl; acc ])) fs tl
+
+let is_abs p = match repr p with TyCon ("%abs", []) -> true | _ -> false
+let is_pre p = match repr p with TyCon ("%pre", []) -> true | _ -> false
+
 (* ---------------------------------------------------------------- yazdırma *)
 
-type namer = { names : (int, string) Hashtbl.t; weak : bool }
+type namer = {
+  names : (int, string) Hashtbl.t;
+  weak : bool;
+  shared : (int, int) Hashtbl.t; (* satır kuyruğu değişkeni -> tipte kaç kez geçtiği *)
+  aliased : (int, unit) Hashtbl.t; (* `as 'a` ile adlandırılmış satır değişkenleri *)
+}
 
-let new_namer () = { names = Hashtbl.create 8; weak = false }
-let new_weak_namer () = { names = Hashtbl.create 8; weak = true }
+let new_namer () = { names = Hashtbl.create 8; weak = false; shared = Hashtbl.create 4; aliased = Hashtbl.create 4 }
+let new_weak_namer () = { names = Hashtbl.create 8; weak = true; shared = Hashtbl.create 4; aliased = Hashtbl.create 4 }
 
 (* anahtar: tip değişkeni için id >= 0, Gen(i) için -(i+1) *)
 let name_for nm key =
@@ -57,11 +91,33 @@ let name_for nm key =
 
 let strip_sk n = match String.index_opt n '#' with Some i -> String.sub n 0 i | None -> n
 
+let pv_key t =
+  match repr t with
+  | TyVar { contents = Unbound (id, _) } -> Some id
+  | TyGen i -> Some (-(i + 1))
+  | _ -> None
+
+let rec count_tails nm t =
+  match repr t with
+  | TyCon ("%pv", [ row ]) ->
+    let fs, tl = row_split row in
+    (match pv_key tl with
+     | Some k ->
+       let c = match Hashtbl.find_opt nm.shared k with Some c -> c | None -> 0 in
+       Hashtbl.replace nm.shared k (c + 1)
+     | None -> ());
+    List.iter (fun (_, p, pl) -> if not (is_abs p) then count_tails nm pl) fs
+  | TyCon (_, args) -> List.iter (count_tails nm) args
+  | TyArrow (a, b) -> count_tails nm a; count_tails nm b
+  | TyTuple ts -> List.iter (count_tails nm) ts
+  | _ -> ()
+
 let rec show nm prec t =
   match repr t with
   | TyVar { contents = Unbound (id, _) } -> name_for nm id
   | TyVar _ -> assert false
   | TyGen i -> name_for nm (-(i + 1))
+  | TyCon ("%pv", [ row ]) -> show_pv nm row
   | TyCon (n, []) -> strip_sk n
   | TyCon ("%app", [ f; a ]) -> show nm 2 a ^ " " ^ show nm 2 f
   | TyCon (n, [ a ]) when is_label_con n -> n ^ ":" ^ show nm 2 a (* ok alanı dışında: `~x:t` *)
@@ -88,8 +144,46 @@ let rec show nm prec t =
     let s = String.concat " * " parts in
     if prec > 1 then "(" ^ s ^ ")" else s
 
-let show_type nm t = show nm 0 t
-let show_scheme s = show (new_weak_namer ()) 0 s.ty
+
+and show_pv nm row =
+  let fs, tl = row_split row in
+  let fs = List.filter (fun (_, p, _) -> not (is_abs p)) fs in
+  let fs = List.sort (fun (a, _, _) (b, _, _) -> compare a b) fs in
+  let tag (g, _, pl) =
+    "`" ^ g ^ (match repr pl with TyCon ("unit", []) -> "" | _ -> " of " ^ show nm 1 pl)
+  in
+  let tags = String.concat " | " (List.map tag fs) in
+  let closed = (match repr tl with TyCon ("%rnil", []) -> true | _ -> false) in
+  let body =
+    if closed then begin
+      if List.for_all (fun (_, p, _) -> is_pre p) fs then "[ " ^ tags ^ " ]"
+      else begin
+        let lo = List.filter (fun (_, p, _) -> is_pre p) fs in
+        "[< " ^ tags
+        ^ (if lo = [] then "" else " > " ^ String.concat " " (List.map (fun (g, _, _) -> "`" ^ g) lo))
+        ^ " ]"
+      end
+    end
+    else begin
+      let pre = (match repr tl with TyVar _ when nm.weak -> "_" | _ -> "") in
+      if fs = [] then pre ^ "[> ]" else pre ^ "[> " ^ tags ^ " ]"
+    end
+  in
+  match (if closed then None else pv_key tl) with
+  | Some k when (match Hashtbl.find_opt nm.shared k with Some c -> c >= 2 | None -> false) ->
+    if Hashtbl.mem nm.aliased k then name_for nm k
+    else begin
+      Hashtbl.replace nm.aliased k ();
+      "(" ^ body ^ " as " ^ name_for nm k ^ ")"
+    end
+  | _ -> body
+
+let show_type nm t =
+  Hashtbl.reset nm.shared;
+  Hashtbl.reset nm.aliased;
+  count_tails nm t;
+  show nm 0 t
+let show_scheme s = show_type (new_weak_namer ()) s.ty
 
 (* ---------------------------------------------------------------- tablolar *)
 
@@ -141,7 +235,12 @@ exception Occurs
 
 let terr pos msg = raise (Type_error (msg, pos))
 
+(* Özyinelemeli polimorfik varyant kısaltmaları (`type t = [ `Leaf | `Node of t * t ]`): ad -> gövde tipi (parametreler
+   TyGen i). Tip adı adsal kalır; bir varyant satırıyla birleşirken ancak bir düzey açılır (ardışık açılım sonsuz olmaz). *)
+let rec_tbl : (string, ty) Hashtbl.t = Hashtbl.create 8
+
 let create () =
+  Hashtbl.reset rec_tbl;
   let st =
     {
       next_id = 0;
@@ -306,6 +405,76 @@ let ex_check ids env (t : ty) pos =
         "Varoluşsal tip (paketin soyut tipi) açıldığı kapsamdan kaçıyor: sonuç tipinde ya da çevredeki bir değişkenin tipinde geçemez"
   end
 
+(* Satır birleştirme (Rémy): ortak etiketlerde varlık ve yük birleştirilir; yalnızca bir yanda olan etiketler diğer yanın
+   kuyruğuna eklenir (kuyruk açıksa) ya da o yanda "yok" olmak zorundadır (kapalıysa). *)
+let row_note = ref ""
+let row_ctr = ref 1000000000
+
+let fresh_row_var level =
+  incr row_ctr;
+  TyVar (ref (Unbound (!row_ctr, level)))
+
+let tail_level t = match repr t with TyVar { contents = Unbound (_, l) } -> l | _ -> max_int
+
+let unify_row uf a b =
+  let f1, t1 = row_split a and f2, t2 = row_split b in
+  let find tag l = List.find_opt (fun (g, _, _) -> g = tag) l in
+  List.iter
+    (fun (tag, p1, pl1) ->
+      match find tag f2 with
+      | Some (_, p2, pl2) ->
+        (try uf p1 p2
+         with Mismatch ->
+           row_note := Printf.sprintf "`%s etiketi birinde var, diğerinde yok" tag;
+           raise Mismatch);
+        (try uf pl1 pl2
+         with Mismatch ->
+           if !row_note = "" then row_note := Printf.sprintf "`%s etiketinin yük tipleri uyuşmuyor" tag;
+           raise Mismatch)
+      | None -> ())
+    f1;
+  let only1 = List.filter (fun (g, _, _) -> find g f2 = None) f1 in
+  let only2 = List.filter (fun (g, _, _) -> find g f1 = None) f2 in
+  let absent fs =
+    List.iter
+      (fun (tag, p, _) ->
+        try uf p t_abs
+        with Mismatch ->
+          row_note := Printf.sprintf "`%s etiketine diğer tip izin vermiyor" tag;
+          raise Mismatch)
+      fs
+  in
+  match (t1, t2) with
+  | TyVar x, TyVar y when x == y ->
+    (match only1 @ only2 with
+     | (tag, _, _) :: _ ->
+       row_note := Printf.sprintf "`%s etiketi yalnızca bir yanda var" tag;
+       raise Mismatch
+     | [] -> ())
+  | TyVar x, TyVar y ->
+    let tl = fresh_row_var (min (tail_level t1) (tail_level t2)) in
+    bind x (build_row only2 tl);
+    bind y (build_row only1 tl)
+  | TyVar x, _ ->
+    absent only1;
+    bind x (build_row only2 t_rnil)
+  | _, TyVar y ->
+    absent only2;
+    bind y (build_row only1 t_rnil)
+  | _ ->
+    absent only1;
+    absent only2
+
+let expand_rec n args =
+  match Hashtbl.find_opt rec_tbl n with
+  | Some body -> subst (Array.of_list args) body
+  | None -> TyCon (n, args)
+
+let rec norm_rec t =
+  match repr t with
+  | TyCon (n, args) when Hashtbl.mem rec_tbl n -> norm_rec (expand_rec n args)
+  | t -> t
+
 let rec unify a b =
   let a = repr a and b = repr b in
   match (a, b) with
@@ -317,9 +486,12 @@ let rec unify a b =
     if na != a || nb != b then unify na nb
     else begin
       match (a, b) with
+      | TyCon (n1, _), TyCon (n2, _) when is_row_con n1 && is_row_con n2 -> unify_row unify a b
       | TyCon (n1, a1), TyCon (n2, a2)
         when n1 = n2 && List.length a1 = List.length a2 ->
         List.iter2 unify a1 a2
+      | TyCon (n, args), _ when Hashtbl.mem rec_tbl n -> unify (expand_rec n args) b
+      | _, TyCon (n, args) when Hashtbl.mem rec_tbl n -> unify a (expand_rec n args)
       | TyArrow (a1, b1), TyArrow (a2, b2) -> unify a1 a2; unify b1 b2
       | TyTuple x, TyTuple y when List.length x = List.length y ->
         List.iter2 unify x y
@@ -339,7 +511,12 @@ let rec unify_g a b =
     if na != a || nb != b then unify_g na nb
     else begin
       match (a, b) with
-      | TyCon (n1, []), TyCon (n2, []) when n1 = n2 -> ()
+      | TyCon (n1, _), TyCon (n2, _) when is_row_con n1 && is_row_con n2 -> unify_row unify_g a b
+      | TyCon (n1, []), TyCon (n2, []) when n1 = n2 && not (Hashtbl.mem rec_tbl n1) -> ()
+      | TyCon (n1, a1), TyCon (n2, a2) when n1 = n2 && Hashtbl.mem rec_tbl n1 && List.length a1 = List.length a2 ->
+        List.iter2 unify_g a1 a2
+      | TyCon (n, args), _ when Hashtbl.mem rec_tbl n -> unify_g (expand_rec n args) b
+      | _, TyCon (n, args) when Hashtbl.mem rec_tbl n -> unify_g a (expand_rec n args)
       | TyCon (n, []), t when is_sk n -> add_eq n t
       | t, TyCon (n, []) when is_sk n -> add_eq n t
       | TyCon (n1, a1), TyCon (n2, a2)
@@ -351,7 +528,10 @@ let rec unify_g a b =
       | _ -> raise Mismatch
     end
 
+let note_suffix () = if !row_note = "" then "" else " (" ^ !row_note ^ ")"
+
 let unify_at pos expected actual =
+  row_note := "";
   try unify expected actual
   with (Mismatch | Occurs) as e ->
     let nm = new_namer () in
@@ -363,21 +543,31 @@ let unify_at pos expected actual =
         Printf.sprintf
           "Bu ifade sonsuz (özyinelemeli) bir tip oluşturur: `%s` ile `%s` birleştirilemez"
           a x
-      | _ -> Printf.sprintf "Bu ifadenin tipi `%s` ama `%s` bekleniyordu" a x
+      | _ -> Printf.sprintf "Bu ifadenin tipi `%s` ama `%s` bekleniyordu%s" a x (note_suffix ())
     in
     terr pos msg
 
 let unify_pat_at pos expected actual =
+  row_note := "";
   try unify_g expected actual
   with (Mismatch | Occurs) ->
     let nm = new_namer () in
     terr pos
-      (Printf.sprintf "Bu desenin tipi `%s` ama `%s` bekleniyordu"
-         (show_type nm actual) (show_type nm expected))
+      (Printf.sprintf "Bu desenin tipi `%s` ama `%s` bekleniyordu%s"
+         (show_type nm actual) (show_type nm expected) (note_suffix ()))
 
 (* ---------------------------------------------------------------- tip ifadeleri *)
 
-let rec conv_type st te (vars : (string, ty) Hashtbl.t) allow_new pos =
+let rec te_mentions n te =
+  match te with
+  | TEVar _ | TEPack _ -> false
+  | TECon (m, args) -> m = n || List.exists (te_mentions n) args
+  | TEArrow (a, b) -> te_mentions n a || te_mentions n b
+  | TETuple ts -> List.exists (te_mentions n) ts
+
+let is_pv_item pre n = String.length n >= String.length pre && String.sub n 0 (String.length pre) = pre
+
+let rec conv_type st te (vars : (string, ty) Hashtbl.t) allow_new pos : ty =
   match te with
   | TEVar v -> (
     match Hashtbl.find_opt vars v with
@@ -396,6 +586,7 @@ let rec conv_type st te (vars : (string, ty) Hashtbl.t) allow_new pos =
   | TETuple ts ->
     TyTuple (List.map (fun t -> conv_type st t vars allow_new pos) ts)
   | TEPack _ -> failwith "TEPack elaborasyondan sonra kalmamalı"
+  | TECon ("%pv", items) -> conv_pv st items vars allow_new pos
   | TECon (n, [ a ]) when is_label_con n -> TyCon (n, [ conv_type st a vars allow_new pos ])
   | TECon ("%exn", []) -> TyCon ("exn", []) (* üretilen kod: kullanıcı `type exn = ...` ile gölgelese de yerleşik exn *)
   | TECon (name, args) -> (
@@ -415,6 +606,49 @@ let rec conv_type st te (vars : (string, ty) Hashtbl.t) allow_new pos =
       List.iter2 (fun p t -> Hashtbl.replace m p t) params targs;
       conv_type st body m false pos
     | None -> TyCon (name, targs))
+
+(* Polimorfik varyant tip ifadesi: `%pv` öğeleri `%k:=`/`%k:>`/`%k:<` (tür), `%t:A` (etiket, yük tipi), `%lo:A` (`[< ... > `A]`
+   alt sınırı) ve `%inh` (kalıtılan varyant tipi) olur. Türler: `[ ... ]` tam (kapalı, hepsi var), `[> ... ]` alt sınır
+   (açık, hepsi var), `[< ... ]` üst sınır (kapalı, etiketler "belki"; `> ` ile verilenler var). Açık satır değişkeni her
+   dönüşümde tazedir (tip kısaltmalarında bile; OCaml'da bu hatadır). *)
+and conv_pv st items vars allow_new pos : ty =
+  let kind =
+    match items with
+    | TECon (k, []) :: _ when is_pv_item "%k:" k -> k.[3]
+    | _ -> '='
+  in
+  let lo =
+    List.filter_map (function TECon (n, []) when is_pv_item "%lo:" n -> Some (String.sub n 4 (String.length n - 4)) | _ -> None) items
+  in
+  let acc : (string * ty * ty) list ref = ref [] in
+  let add tag pres pl =
+    match List.find_opt (fun (g, _, _) -> g = tag) !acc with
+    | Some (_, p0, pl0) ->
+      (try unify p0 pres; unify pl0 pl
+       with Mismatch | Occurs -> terr pos (Printf.sprintf "`%s etiketi farklı yük tipleriyle bildirilmiş" tag))
+    | None -> acc := !acc @ [ (tag, pres, pl) ]
+  in
+  List.iter
+    (fun it ->
+      match it with
+      | TECon (n, [ te ]) when is_pv_item "%t:" n ->
+        let tag = String.sub n 3 (String.length n - 3) in
+        let pl = conv_type st te vars allow_new pos in
+        let pres = if kind = '<' && not (List.mem tag lo) then fresh st else t_pre in
+        add tag pres pl
+      | TECon ("%inh", [ te ]) -> (
+        match repr (conv_type st te vars allow_new pos) with
+        | TyCon ("%pv", [ row ]) ->
+          let fs, tl = row_split row in
+          (match repr tl with
+           | TyCon ("%rnil", []) -> ()
+           | _ -> terr pos "Kalıtılan polimorfik varyant tipi kapalı olmalı");
+          List.iter (fun (g, p, pl) -> if not (is_abs p) then add g (if kind = '<' then fresh st else t_pre) pl) fs
+        | _ -> terr pos "`[ t | ... ]` biçiminde kalıtılan tip bir polimorfik varyant tipi olmalı")
+      | _ -> ())
+    items;
+  let tail = if kind = '>' then fresh st else t_rnil in
+  mk_pv (build_row !acc tail)
 
 (* ---------------------------------------------------------------- desenler *)
 
@@ -446,6 +680,18 @@ let record_inst st fs pos : ty * (field_info -> ty) =
     (subst vars i0.f_res, fun i -> subst vars i.f_ty)
 
 let is_pv_name c = String.length c > 3 && String.sub c 0 3 = "PV_"
+let pv_tag (c : sym) = let n = name c in String.sub n 3 (String.length n - 3)
+
+(* desen yalnızca etiket desenlerinin (or ile birleşmiş) birleşimiyse etiket adları, değilse [] *)
+let pv_alts p =
+  let rec strip p = match p with PAs (q, _) | PAnnot (q, _) -> strip q | _ -> p in
+  let rec alts p = match strip p with POr (a, b) -> alts a @ alts b | q -> [ q ] in
+  let ps = alts p in
+  if List.for_all (function PCon (c, _, _) -> is_pv_name (name c) | _ -> false) ps then
+    List.fold_left
+      (fun acc q -> match q with PCon (c, _, _) -> let g = pv_tag c in if List.mem g acc then acc else acc @ [ g ] | _ -> acc)
+      [] ps
+  else []
 
 let rec infer_pat st p expected binds ctx : (sym * ty) list =
   match p with
@@ -470,6 +716,15 @@ let rec infer_pat st p expected binds ctx : (sym * ty) list =
     List.fold_left
       (fun b (f, p) -> infer_pat st p (fty (lookup_field st f pos)) b pos)
       binds fs
+  | PAs (p, x) when pv_alts p <> [] ->
+    (* `(`A | `B) as x`: x'in tipi yalnızca bu etiketleri içeren açık tiptir (OCaml'daki gibi daralır) *)
+    if List.mem_assoc x binds then
+      terr ctx
+        (Printf.sprintf "`%s` bu desende birden fazla kez bağlanıyor" (name x));
+    let b = infer_pat st p expected binds ctx in
+    let fs, _ = (match norm_rec expected with TyCon ("%pv", [ row ]) -> row_split row | _ -> ([], t_rnil)) in
+    let fields = List.filter_map (fun g -> match List.find_opt (fun (h, _, _) -> h = g) fs with Some (_, _, pl) -> Some (g, t_pre, pl) | None -> None) (pv_alts p) in
+    (x, mk_pv (build_row fields (fresh st))) :: b
   | PAs (p, x) ->
     if List.mem_assoc x binds then
       terr ctx
@@ -506,6 +761,17 @@ let rec infer_pat st p expected binds ctx : (sym * ty) list =
                (name x));
         (x, t) :: acc)
       binds b1
+  | PCon (c, arg, pos) when is_pv_name (name c) ->
+    (* etiket deseni: yalnızca etiketi bilen açık satır; kapatma `close_col` ile (kollar bitince) yapılır *)
+    let pl = fresh st in
+    let pres = fresh st in
+    let tl = fresh st in
+    let tag = pv_tag c in
+    unify_pat_at pos expected (mk_pv (TyCon ("%rf:" ^ tag, [ pres; pl; tl ])));
+    if is_abs pres then
+      terr pos
+        (Printf.sprintf "Bu desen `%s etiketini eşler ama eşlenen değerin tipi bu etikete izin vermiyor" tag);
+    (match arg with Some p -> infer_pat st p pl binds pos | None -> binds)
   | PCon (c, arg, pos) -> (
     let info = lookup_ctor st c pos in
     let vars = Array.init info.cn (fun _ -> fresh st) in
@@ -535,12 +801,159 @@ let rec infer_pat st p expected binds ctx : (sym * ty) list =
     if info.gadt then unify_pat_at pos expected res else unify_at pos expected res;
     match (info.arg, arg) with
     | None, None -> binds
-    | Some _, Some p when is_pv_name (name c) -> infer_pat st p (fresh st) binds pos
     | Some a, Some p -> infer_pat st p (subst vars a) binds pos
     | Some _, None ->
       terr pos (Printf.sprintf "`%s` yapıcısı bir argüman almalı" (name c))
     | None, Some _ ->
       terr pos (Printf.sprintf "`%s` yapıcısı argüman almaz" (name c)))
+
+(* Satır kapatma (kapsamlılık): bir sütundaki desenlerde joker yoksa etiket desenlerinin tipi `[< ... ]` olarak kapatılır;
+   tipte kesin olup desenlerde olmayan bir etiket varsa eşleştirme kapsamlı değildir (tip hatası). Joker varsa satır açık
+   kalır (`[> ...]`). İç içe sütunlar (demet, yapıcı argümanı, kayıt alanı, etiket yükü) yinelemeli işlenir. *)
+let rec strip_p p = match p with PAs (q, _) | PAnnot (q, _) -> strip_p q | _ -> p
+
+let rec flat_alts p =
+  match strip_p p with POr (a, b) -> flat_alts a @ flat_alts b | q -> [ q ]
+
+let is_wild_p p = match p with PWild | PVar _ -> true | _ -> false
+
+let rec pat_has_pv p =
+  match p with
+  | PCon (c, a, _) -> is_pv_name (name c) || (match a with Some q -> pat_has_pv q | None -> false)
+  | PTuple ps -> List.exists pat_has_pv ps
+  | PRecord (fs, _) -> List.exists (fun (_, q) -> pat_has_pv q) fs
+  | POr (a, b) -> pat_has_pv a || pat_has_pv b
+  | PAs (q, _) | PAnnot (q, _) -> pat_has_pv q
+  | _ -> false
+
+let rec close_col st pats ty pos =
+  let pats = List.concat_map flat_alts pats in
+  if pats <> [] && not (List.exists is_wild_p pats) then begin
+    match norm_rec ty with
+    | TyCon ("%pv", [ row ]) as t ->
+      let tags =
+        List.fold_left
+          (fun acc p ->
+            match p with
+            | PCon (c, _, _) when is_pv_name (name c) ->
+              let g = pv_tag c in
+              if List.mem g acc then acc else acc @ [ g ]
+            | _ -> acc)
+          [] pats
+      in
+      let fs, _ = row_split row in
+      let missing =
+        List.sort compare
+          (List.filter_map (fun (g, p, _) -> if is_pre p && not (List.mem g tags) then Some g else None) fs)
+      in
+      (match missing with
+       | g :: _ ->
+         terr pos
+           (Printf.sprintf "Bu eşleştirme kapsamlı değil: `%s etiketi işlenmiyor (eşlenen değerin tipi `%s`)" g
+              (show_type (new_namer ()) t))
+       | [] -> ());
+      row_note := "";
+      (try unify t (mk_pv (build_row (List.map (fun g -> (g, fresh st, fresh st)) tags) t_rnil))
+       with Mismatch | Occurs ->
+         terr pos
+           (Printf.sprintf "Bu eşleştirme eşlenen değerin tipiyle `%s` bağdaşmıyor%s" (show_type (new_namer ()) t)
+              (note_suffix ())));
+      let fs, _ = row_split row in
+      List.iter
+        (fun g ->
+          match List.find_opt (fun (h, _, _) -> h = g) fs with
+          | Some (_, p, pl) ->
+            if is_abs p then
+              terr pos
+                (Printf.sprintf "Bu desen `%s etiketini eşler ama eşlenen değerin tipi bu etikete izin vermiyor" g);
+            let subs =
+              List.filter_map
+                (function PCon (c, Some q, _) when is_pv_name (name c) && pv_tag c = g -> Some q | _ -> None)
+                pats
+            in
+            close_col st subs pl pos
+          | None -> ())
+        tags
+    | TyTuple ts ->
+      List.iteri
+        (fun i ti ->
+          let subs =
+            List.filter_map
+              (function PTuple qs when List.length qs = List.length ts -> Some (List.nth qs i) | _ -> None)
+              pats
+          in
+          close_col st subs ti pos)
+        ts
+    | TyCon (_, targs) ->
+      let vars = Array.of_list targs in
+      let cs =
+        List.fold_left
+          (fun acc p -> match p with PCon (c, Some _, _) when not (List.mem c acc) -> acc @ [ c ] | _ -> acc)
+          [] pats
+      in
+      List.iter
+        (fun c ->
+          match Hashtbl.find_opt st.ctors c with
+          | Some { gadt = false; arg = Some a; cn; _ } when cn = Array.length vars && not (is_pv_name (name c)) ->
+            let subs = List.filter_map (function PCon (c2, Some q, _) when c2 = c -> Some q | _ -> None) pats in
+            close_col st subs (subst vars a) pos
+          | _ -> ())
+        cs;
+      (match List.filter_map (function PRecord (fs, _) -> Some fs | _ -> None) pats with
+       | fs0 :: _ as rs ->
+         List.iter
+           (fun (f, _) ->
+             match Hashtbl.find_opt st.fields f with
+             | Some fi when fi.f_arity = Array.length vars ->
+               if List.for_all (fun fs -> List.mem_assoc f fs) rs then
+                 close_col st (List.map (fun fs -> List.assoc f fs) rs) (subst vars fi.f_ty) pos
+             | _ -> ())
+           fs0
+       | [] -> ())
+    | _ -> ()
+  end
+
+let close_arms st (arms : arm list) ty pos =
+  if List.exists (fun (a : arm) -> pat_has_pv a.pat) arms then
+    close_col st
+      (List.filter_map
+         (fun (a : arm) -> if a.guard <> None && is_wild_p (strip_p a.pat) then None else Some a.pat)
+         arms)
+      ty pos
+
+(* `(e :> t)`: varyant için etiket kümesi daralması/genişlemesi; açık satır hedefin etiketleriyle kapatılır, kapalıysa her
+   etiket hedefte olmalıdır (yük tipleri aynı). Varyant olmayan tiplerde birleştirmedir. *)
+let coerce_at st pos tx ta =
+  match (norm_rec tx, norm_rec ta) with
+  | TyCon ("%pv", [ r1 ]), TyCon ("%pv", [ r2 ]) -> (
+    let f1, t1 = row_split r1 and f2, _ = row_split r2 in
+    let fail why =
+      terr pos
+        (Printf.sprintf "Bu ifade `%s` tipinden `%s` tipine dönüştürülemez%s"
+           (show_type (new_namer ()) tx) (show_type (new_namer ()) ta) why)
+    in
+    match repr t1 with
+    | TyVar _ -> (
+      row_note := "";
+      try
+        unify tx
+          (mk_pv
+             (build_row
+                (List.filter_map (fun (g, p, pl) -> if is_abs p then None else Some (g, fresh st, pl)) f2)
+                t_rnil))
+      with Mismatch | Occurs -> fail (note_suffix ()))
+    | _ ->
+      List.iter
+        (fun (g, p, pl) ->
+          if not (is_abs p) then
+            match List.find_opt (fun (h, _, _) -> h = g) f2 with
+            | Some (_, p2, pl2) when not (is_abs p2) ->
+              (try unify pl pl2 with Mismatch | Occurs -> fail (Printf.sprintf " (`%s etiketinin yük tipleri uyuşmuyor)" g))
+            | _ -> fail (Printf.sprintf " (`%s etiketi hedef tipte yok)" g))
+        f1)
+  | _ -> unify_at pos ta tx
+
+let close_pat st p ty pos = if pat_has_pv p then close_col st [ p ] ty pos
 
 (* ---------------------------------------------------------------- ifadeler *)
 
@@ -616,6 +1029,7 @@ let bind_let st p (e : expr) t1 : (sym * scheme) list =
     let tp = fresh st in
     let binds = infer_pat st p tp [] e.pos in
     unify_at e.pos tp t1;
+    close_pat st p tp e.pos;
     List.rev_map
       (fun (x, t) ->
         lower_levels st t;
@@ -712,12 +1126,15 @@ let rec infer st env (e : expr) : ty =
     | Some s -> instantiate st s
     | None ->
       terr e.pos (Printf.sprintf "`%s` değişkeni tanımlı değil" (name x)))
+  | Con c when is_pv_name (name c) ->
+    let pl = fresh st in
+    let tl = fresh st in
+    arrow pl (mk_pv (TyCon ("%rf:" ^ pv_tag c, [ t_pre; pl; tl ])))
   | Con c -> (
     let info = lookup_ctor st c e.pos in
     let vars = Array.init info.cn (fun _ -> fresh st) in
     let res = subst vars info.res in
     match info.arg with
-    | Some _ when is_pv_name (name c) -> arrow (fresh st) res
     | Some a -> arrow (subst vars a) res
     | None -> res)
   | Tuple es -> TyTuple (List.map (infer st env) es)
@@ -753,12 +1170,14 @@ let rec infer st env (e : expr) : ty =
   | Fun (p, body) ->
     let tp = fresh st in
     let binds, ids = with_ex (fun () -> infer_pat st p tp [] e.pos) in
+    close_pat st p tp e.pos;
     let tb = infer st (push_all env (List.rev binds)) body in
     ex_check ids env tb e.pos;
     arrow tp tb
   | LFun (k, l, p, body) ->
     let tp = fresh st in
     let binds, ids = with_ex (fun () -> infer_pat st p tp [] e.pos) in
+    close_pat st p tp e.pos;
     let tb = infer st (push_all env (List.rev binds)) body in
     ex_check ids env tb e.pos;
     arrow (label_dom k l tp) tb
@@ -801,6 +1220,7 @@ let rec infer st env (e : expr) : ty =
         ex_check ids env tr arm.body.pos;
         eqs := saved)
       arms;
+    close_arms st arms ts scrut.pos;
     tr
   | Seq (a, b) ->
     ignore (infer st env a);
@@ -870,6 +1290,11 @@ let rec infer st env (e : expr) : ty =
         let t = conv_type st te (Hashtbl.create 4) true e.pos in
         check st env body t);
     instantiate st sc
+  | Annot (x, TECon ("%coerce", [ te ])) ->
+    let tx = infer st env x in
+    let ta = conv_type st te (Hashtbl.create 4) true e.pos in
+    coerce_at st e.pos tx ta;
+    ta
   | Annot (x, te) ->
     let t = infer st env x in
     let ta = conv_type st te (Hashtbl.create 4) true e.pos in
@@ -1032,6 +1457,7 @@ and check st env (e : expr) (expected : ty) : unit =
     match repr expected with
     | TyArrow (pt, rt) when (let k, _, _ = classify_dom pt in k = 0) ->
       let binds, ids = with_ex (fun () -> infer_pat st p pt [] e.pos) in
+      close_pat st p pt e.pos;
       check st (push_all env (List.rev binds)) body rt;
       ex_check ids env rt e.pos
     | _ -> fallback ())
@@ -1048,7 +1474,8 @@ and check st env (e : expr) (expected : ty) : unit =
         check st env' arm.body expected;
         ex_check ids env expected arm.body.pos;
         eqs := saved)
-      arms
+      arms;
+    close_arms st arms ts scrut.pos
   | Let (p, e1, e2) ->
     st.level <- st.level + 1;
     let t1 = infer st env e1 in
@@ -1132,6 +1559,12 @@ let declare_type st (d : type_decl) : item_type =
            { f_ty_name = d.tname; f_arity = n; f_idx = idx; f_mut = mut;
              f_ty = t; f_res = res })
        fs
+   | Alias (TECon ("%pv", _) as te) when te_mentions d.tname te ->
+     (* özyinelemeli varyant kısaltması: adsal tip, gövde `rec_tbl`de *)
+     Hashtbl.replace st.tycons d.tname { arity = n; alias = None; ctors = [] };
+     let vars = Hashtbl.create 8 in
+     List.iteri (fun i p -> Hashtbl.replace vars p (TyGen i)) d.params;
+     Hashtbl.replace rec_tbl d.tname (conv_type st te vars false d.tpos)
    | Alias te ->
      Hashtbl.replace st.tycons d.tname
        { arity = n; alias = Some (d.params, te); ctors = [] }

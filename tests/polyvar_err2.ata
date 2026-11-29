@@ -1,0 +1,3 @@
+(* aynı etiket farklı yük tipleriyle *)
+let xs = [ `A 1; `A "s" ]
+let () = print_endline "x"

@@ -70,10 +70,19 @@ let ds_resolve scope x pos =
   in
   go 0 scope
 
+(* Polimorfik varyant etiketleri: bkz. src/desugar.ml (ctor_info) *)
+let ds_next_pv_tag = ref 0
+
 let ds_ctor_info c pos =
   match Hashtbl.find_opt ds_ctors c with
   | Some i -> i
-  | None -> ds_cerr ("iç hata: yapıcı `" ++ c ++ "` bilinmiyor") pos
+  | None ->
+    if String.length c > 3 && String.sub c 0 3 = "PV_" then
+      (let i = (!ds_next_pv_tag, true) in
+       ds_next_pv_tag := (!ds_next_pv_tag) + 1;
+       Hashtbl.replace ds_ctors c i;
+       i)
+    else ds_cerr ("iç hata: yapıcı `" ++ c ++ "` bilinmiyor") pos
 
 let ds_field_idx f pos =
   match Hashtbl.find_opt ds_fields f with

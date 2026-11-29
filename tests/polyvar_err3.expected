@@ -1,0 +1,3 @@
+Tip hatası (satır 3, sütun 11): Bu ifadenin tipi `[> `C ]` ama `[< `A | `B ]` bekleniyordu (`C etiketine diğer tip izin vermiyor)
+  let y = f `C
+            ^

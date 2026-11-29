@@ -1,0 +1,5 @@
+(* zorlama: hedefte olmayan etiket *)
+type big = [ `A | `B | `C ]
+type small = [ `A | `B ]
+let f (x : big) = (x :> small)
+let () = print_endline "x"

@@ -1,0 +1,4 @@
+(* etiket yükü tipi uyuşmuyor *)
+let f = function `A n -> n + 1 | `B -> 0
+let y = f (`A "s")
+let () = print_endline "x"

@@ -1,0 +1,3 @@
+Tip hatası (satır 3, sütun 12): Bu ifadenin tipi `[> `A of string ]` ama `[< `A of int | `B > `A ]` bekleniyordu (`A etiketinin yük tipleri uyuşmuyor)
+  let y = f (`A "s")
+             ^

@@ -45,10 +45,22 @@ let resolve (scope : scope) x pos : res =
   in
   go 0 scope
 
+(* Polimorfik varyant etiketleri (`A = PV_A) bildirimsizdir: çalışma zamanı etiket numarası, programda (ve REPL'de oturumda)
+   ilk kullanıldıkları sırayla verilen küresel bir sayaçtır. Bütün etiketler yük taşır (etiketsiz olan birim taşır). *)
+let next_pv_tag = ref 0
+
 let ctor_info c pos =
   match Hashtbl.find_opt ctors c with
   | Some i -> i
-  | None -> cerr ("iç hata: yapıcı `" ^ name c ^ "` bilinmiyor") pos
+  | None ->
+    let n = name c in
+    if String.length n > 3 && String.sub n 0 3 = "PV_" then begin
+      let i = (!next_pv_tag, true) in
+      incr next_pv_tag;
+      Hashtbl.replace ctors c i;
+      i
+    end
+    else cerr ("iç hata: yapıcı `" ^ n ^ "` bilinmiyor") pos
 
 let field_idx f pos =
   match Hashtbl.find_opt fields f with

@@ -1077,9 +1077,10 @@ let seal env abs (impl : minfo) (sg : sigexpr) pos : minfo * item list =
           env_o := { !env_o with t = SM.add d.tname inner !env_o.t }
         | Alias te ->
           let t = defabs abs d.tname in
+          (* özyinelemeli varyant kısaltmaları gövdede kendi adını görebilsin *)
+          env_o := { !env_o with t = SM.add d.tname t !env_o.t };
           out := IType { d with tname = t; tbody = Alias (rn_texpr !env_o te d.tpos) } :: !out;
-          mo.types <- assoc_set mo.types d.tname t;
-          env_o := { !env_o with t = SM.add d.tname t !env_o.t })
+          mo.types <- assoc_set mo.types d.tname t)
       | SExn (c, _, p) -> (
         match List.assoc_opt (name c) impl.ctors with
         | Some a -> mo.ctors <- assoc_set mo.ctors (name c) a

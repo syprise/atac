@@ -1,0 +1,83 @@
+(* Polimorfik varyantlar: satır (row) polimorfizmi, açık/kapalı tipler, etiket başına yük tipi, kapsamlılık;
+   beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+
+(* tam (kapalı) tip ve özyinelemeli kısaltma *)
+type tree = [ `Leaf | `Node of tree * int * tree ]
+
+let rec insert x (t : tree) : tree =
+  match t with
+  | `Leaf -> `Node (`Leaf, x, `Leaf)
+  | `Node (l, v, r) -> if x < v then `Node (insert x l, v, r) else `Node (l, v, insert x r)
+
+let rec to_list (t : tree) =
+  match t with
+  | `Leaf -> []
+  | `Node (l, v, r) -> to_list l @ [ v ] @ to_list r
+
+(* açık tip: `h` her etiketi ayırt etmez, tipi [> `A ] *)
+let is_a = function `A -> true | _ -> false
+
+(* kapalı üst sınır: [< `Circle of int | `Rect of int * int | `Unit ] *)
+let area = function
+  | `Circle r -> 3 * r * r
+  | `Rect (w, h) -> w * h
+  | `Unit -> 1
+
+(* aynı değer birden çok işlevde: etiket kümesi büyüyen açık tip *)
+let tag_name x =
+  match x with
+  | `Int n -> "int " ++ string_of_int n
+  | `Str s -> "str " ++ s
+  | `Pair (a, b) -> "pair " ++ string_of_int (a + b)
+
+(* iki kümenin birleşimi: [> `A | `B ] *)
+let pick b = if b then `Yes else `No
+
+(* kalıtım ve zorlama *)
+type color = [ `Red | `Green | `Blue ]
+type fruit = [ color | `Apple | `Banana ]
+
+let color_code (c : color) = match c with `Red -> 1 | `Green -> 2 | `Blue -> 3
+
+let fruit_code (f : fruit) =
+  match f with
+  | (`Red | `Green | `Blue) as c -> color_code c
+  | `Apple -> 10
+  | `Banana -> 20
+
+let widen (c : color) : fruit = (c :> fruit)
+
+(* özdeşlik benzeri: ([> `A | `B ] as 'a) -> 'a *)
+let swap_a = function `A -> `B | x -> x
+
+(* demet ve iç içe sütunlar *)
+let both = function
+  | (`L, `X) -> 1
+  | (`L, `Y) -> 2
+  | (`R, `X) -> 3
+  | (`R, `Y) -> 4
+
+(* or-deseni ve alt desenler *)
+let kind = function
+  | `A | `B -> "ab"
+  | `C n when n > 5 -> "big c"
+  | `C _ -> "small c"
+  | `D (Some x) -> "d some " ++ string_of_int x
+  | `D None -> "d none"
+
+let () =
+  let t = List.fold_left (fun acc x -> insert x acc) `Leaf [ 5; 2; 8; 1; 9; 3 ] in
+  List.iter (fun x -> Printf.printf "%d " x) (to_list t);
+  print_newline ();
+  Printf.printf "%b %b %b\n" (is_a `A) (is_a `B) (is_a (`C 3));
+  Printf.printf "%d %d %d\n" (area (`Circle 2)) (area (`Rect (3, 4))) (area `Unit);
+  print_endline (tag_name (`Int 5));
+  print_endline (tag_name (`Str "hi"));
+  print_endline (tag_name (`Pair (1, 2)));
+  (match pick true with `Yes -> print_endline "yes" | `No -> print_endline "no");
+  (match pick false with `Yes -> print_endline "yes" | `No -> print_endline "no");
+  Printf.printf "%d %d %d\n" (fruit_code `Red) (fruit_code `Apple) (fruit_code (widen `Blue));
+  (match swap_a `A with `B -> print_endline "b" | _ -> print_endline "other");
+  (match swap_a `Z with `Z -> print_endline "z" | _ -> print_endline "other");
+  Printf.printf "%d %d %d %d\n" (both (`L, `X)) (both (`L, `Y)) (both (`R, `X)) (both (`R, `Y));
+  List.iter (fun v -> print_endline (kind v)) [ `A; `B; `C 9; `C 1; `D (Some 4); `D None ]

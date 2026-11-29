@@ -166,7 +166,17 @@ let rec ex_show_sp atomic p =
          if i < 0 then c else String.sub c (i + 1) (String.length c - i - 1))
       else c
     in
-    if nm = "(,)" then "(" ++ String.concat ", " (List.map (ex_show_sp false) args) ++ ")"
+    let is_pvn = String.length nm > 3 && String.sub nm 0 3 = "PV_" in
+    if is_pvn then
+      (let tg = "`" ++ String.sub nm 3 (String.length nm - 3) in
+       match args with
+       | [SCon (u, [])] when u = "()" -> tg
+       | [SWild] -> tg ++ " _"
+       | [a] ->
+         let s = tg ++ " " ++ ex_show_sp true a in
+         if atomic then "(" ++ s ++ ")" else s
+       | _ -> nm)
+    else if nm = "(,)" then "(" ++ String.concat ", " (List.map (ex_show_sp false) args) ++ ")"
     else
       (match (nm, args) with
        | ("::", [SCon (_, [h; t])]) ->
@@ -237,9 +247,13 @@ let ex_sig_of c arity =
                       (k, (if has then 1 else 0)))
                     cs)))
 
-let ex_complete_sig hs =
+let ex_is_pv_sym c = String.length c > 3 && String.sub c 0 3 = "PV_"
+
+(* Polimorfik varyant etiketleri: bkz. src/exhaust.ml (complete_sig) *)
+let ex_complete_sig pv hs =
   match hs with
   | [] -> None
+  | (c, _) :: _ when ex_is_pv_sym c -> if pv then Some hs else None
   | (c, a) :: _ -> (
     match ex_sig_of c a with
     | None -> None
@@ -256,7 +270,7 @@ let rec ex_useful rows q =
     | SCon (c, args) -> ex_useful (ex_specialize rows c (List.length args)) (args @ qrest)
     | SWild -> (
       let hs = ex_heads rows in
-      match ex_complete_sig hs with
+      match ex_complete_sig false hs with
       | Some sg -> List.exists (fun (k, a) -> ex_useful (ex_specialize rows k a) (ex_wilds a @ qrest)) sg
       | None -> ex_useful (ex_default_rows rows) qrest))
 
@@ -265,7 +279,7 @@ let rec ex_missing rows n =
   else
     (let rows = ex_expand rows in
      let hs = ex_heads rows in
-     match ex_complete_sig hs with
+     match ex_complete_sig true hs with
      | Some sg ->
        let rec try_ctors l =
          match l with

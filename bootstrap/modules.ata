@@ -1109,10 +1109,11 @@ let seal env abs impl sg pos =
         (match d.tbody with
          | Alias te ->
            let t = defabs abs d.tname in
+           (* özyinelemeli varyant kısaltmaları gövdede kendi adını görebilsin *)
+           env_o := { (!env_o) with et = SM.add d.tname t (!env_o).et };
            let te2 = rn_texpr (!env_o) te (d.tl, d.tc) in
            out := IType { tname = t; params = d.params; tbody = Alias te2; tl = d.tl; tc = d.tc } :: (!out);
-           mo.types <- assoc_set mo.types d.tname t;
-           env_o := { (!env_o) with et = SM.add d.tname t (!env_o).et }
+           mo.types <- assoc_set mo.types d.tname t
          | _ ->
            mo.types <- assoc_set mo.types d.tname inner;
            let cs = (match assoc_opt d.tname impl.tctors with Some l -> l | None -> []) in
