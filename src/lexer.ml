@@ -332,6 +332,16 @@ let lex (src : string) : (token * pos) array =
         if peek 0 = Some ';' then (ignore (bump ()); push SEMISEMI pos)
         else push SEMI pos
       end
+      else if (c = '~' || c = '?') && (match peek 1 with Some d -> is_lower d || d = '_' | None -> false) then begin
+        (* etiketli argüman: `~x`, `~x:`, `?x`, `?x:` tek IDENT jetonu olarak (başındaki ~/? ve sondaki : ile) *)
+        ignore (bump ());
+        let b = Buffer.create 8 in
+        Buffer.add_char b c;
+        while_peek (fun d -> is_ident_char d || d = '_') (fun d -> Buffer.add_char b d);
+        if peek 0 = Some ':' && peek 1 <> Some ':' && peek 1 <> Some '=' then (ignore (bump ()); Buffer.add_char b ':');
+        push (IDENT (Buffer.contents b)) pos
+      end
+      else if c = '?' && peek 1 = Some '(' then (ignore (bump ()); push (OP "?") pos)
       else if is_op_char c then begin
         let b = Buffer.create 4 in
         while_peek is_op_char (fun d -> Buffer.add_char b d);

@@ -5,6 +5,10 @@ open Lexer
 
 type st = { toks : (token * pos) array; mutable i : int }
 
+(* etiketli işlevlerin imzaları (ad -> (tür, etiket) listesi; tür: 0 konumsal, 1 ~etiket, 2 ?isteğe bağlı); tanımdan sonraki
+   çağrılarda argümanları imza sırasına dizmek için kullanılır *)
+let label_sigs : (string, (int * string) list) Hashtbl.t = Hashtbl.create 16
+
 let peek st = fst st.toks.(st.i)
 
 let peek_at st k =
@@ -98,10 +102,41 @@ let wrap_param p b ps =
     mk (Fun (PVar v, mk (LetModVal (m, mk (Var v) mp, Some sg, b)) ps)) ps
   | None -> mk (Fun (p, b)) ps
 
+let starts_param st = starts_pat_atom st || peek st = OP "?" || (peek st = OP "~" && peek_at st 1 = LPAREN)
+
+(* parametre listesi (kaynak sırasıyla): `?(x = d)` varsayılanı `match %o_x with Some v -> v | None -> d` ile açılır *)
+let wrap_params params body ps =
+  List.fold_right
+    (fun (k, _l, p, d) acc ->
+      match (k, d, p) with
+      | 2, Some e, PVar x ->
+        let o = sym ("%o_" ^ name x) in
+        let v = sym "%ov" in
+        let m =
+          mk
+            (Match
+               ( mk (Var o) ps,
+                 [ { pat = PCon (sym "Some", Some (PVar v), ps); guard = None; body = mk (Var v) ps };
+                   { pat = PCon (sym "None", None, ps); guard = None; body = e } ] ))
+            ps
+        in
+        mk (Fun (PVar o, mk (Let (PVar x, m, acc)) ps)) ps
+      | _ -> wrap_param p acc ps)
+    params body
+
 (* ------------------------------------------------------------ tip ifadeleri *)
 
 let rec parse_type st =
+  (* `x:t ->`, `~x:t ->` etiketleri yok sayılır; `?x:t` = `t option` *)
+  let opt =
+    match (peek st, peek_at st 1) with
+    | IDENT s, COLON when s <> "" && s.[0] <> '~' && s.[0] <> '?' -> ignore (bump st); ignore (bump st); false
+    | IDENT s, _ when String.length s > 2 && (s.[0] = '~' || s.[0] = '?') && s.[String.length s - 1] = ':' ->
+      ignore (bump st); s.[0] = '?'
+    | _ -> false
+  in
   let t = parse_type_tuple st in
+  let t = if opt then TECon ("option", [ t ]) else t in
   if eat st ARROW then TEArrow (t, parse_type st) else t
 
 and parse_type_tuple st =
@@ -386,14 +421,14 @@ and parse_nonseq st =
   | FUN ->
     ignore (bump st);
     let params = ref [] in
-    while starts_pat_atom st do
-      params := parse_pat_atom st :: !params
+    while starts_param st do
+      params := parse_param st :: !params
     done;
     if !params = [] then
       err st "`fun` sonrasında en az bir parametre bekleniyordu";
     expect st ARROW "`->`";
     let body = parse_expr st in
-    List.fold_left (fun b p -> wrap_param p b ps) body !params
+    wrap_params (List.rev !params) body ps
   | FUNCTION ->
     ignore (bump st);
     let arms = parse_arms st in
@@ -627,13 +662,111 @@ and parse_unary st =
     mk (App (mk (Var (sym "Lazy.from_fun")) ps, mk (Fun (PWild, e)) ps)) ps
   | _ -> parse_app st
 
+and parse_param st =
+  match peek st with
+  | IDENT s when String.length s > 1 && s.[0] = '~' ->
+    ignore (bump st);
+    let n = String.length s in
+    if s.[n - 1] = ':' then begin
+      let lbl = String.sub s 1 (n - 2) in
+      let p = parse_pat_atom st in
+      (1, lbl, p, None)
+    end
+    else (1, String.sub s 1 (n - 1), PVar (sym (String.sub s 1 (n - 1))), None)
+  | IDENT s when String.length s > 1 && s.[0] = '?' ->
+    ignore (bump st);
+    let n = String.length s in
+    if s.[n - 1] = ':' then err st "`?x:desen` parametresi desteklenmiyor; `?(x = varsayılan)` yazın"
+    else (2, String.sub s 1 (n - 1), PVar (sym (String.sub s 1 (n - 1))), None)
+  | OP "~" ->
+    ignore (bump st);
+    expect st LPAREN "`(`";
+    let x = match bump st with IDENT x -> x | _ -> err st "etiketli parametre adı bekleniyordu" in
+    if eat st COLON then ignore (parse_type st);
+    expect st RPAREN "`)`";
+    (1, x, PVar (sym x), None)
+  | OP "?" ->
+    ignore (bump st);
+    expect st LPAREN "`(`";
+    let x = match bump st with IDENT x -> x | _ -> err st "isteğe bağlı parametre adı bekleniyordu" in
+    if eat st COLON then ignore (parse_type st);
+    let d = if eat st EQ then Some (parse_nonseq st) else None in
+    expect st RPAREN "`)`";
+    (2, x, PVar (sym x), d)
+  | _ -> (0, "", parse_pat_atom st, None)
+
+and parse_arg st =
+  match peek st with
+  | IDENT s when String.length s > 1 && (s.[0] = '~' || s.[0] = '?') ->
+    let ps = pos st in
+    ignore (bump st);
+    let n = String.length s in
+    let kind = if s.[0] = '~' then 1 else 2 in
+    if s.[n - 1] = ':' then (kind, String.sub s 1 (n - 2), parse_atom st)
+    else begin
+      let l = String.sub s 1 (n - 1) in
+      (kind, l, mk (Var (sym l)) ps)
+    end
+  | _ -> (0, "", parse_atom st)
+
 and parse_app st =
-  let f = ref (parse_atom st) in
+  let f = parse_atom st in
+  let args = ref [] in
   while starts_atom st do
-    let a = parse_atom st in
-    f := mk (App (!f, a)) !f.pos
+    args := parse_arg st :: !args
   done;
-  !f
+  let args = List.rev !args in
+  let sg =
+    match f.e with
+    | Var v ->
+      let nm = Syntax.name v in
+      (match Hashtbl.find_opt label_sigs nm with
+       | Some sg -> Some sg
+       | None -> (
+         match String.rindex_opt nm '.' with
+         | Some i -> Hashtbl.find_opt label_sigs (String.sub nm (i + 1) (String.length nm - i - 1))
+         | None -> None))
+    | _ -> None
+  in
+  let labeled = List.exists (fun (k, _, _) -> k <> 0) args in
+  match sg with
+  | None ->
+    if labeled then err st "etiketli argümanlar yalnızca tanımı görünen (etiketli parametreli) işlevlere uygulanabilir";
+    List.fold_left (fun f (_, _, a) -> mk (App (f, a)) f.pos) f args
+  | Some sg ->
+    let p = f.pos in
+    let pos_args = ref (List.filter_map (fun (k, _, e) -> if k = 0 then Some e else None) args) in
+    let lab = ref (List.filter_map (fun (k, l, e) -> if k <> 0 then Some (l, (k, e)) else None) args) in
+    let out = ref [] in
+    let stop = ref false in
+    let rec go sgl =
+      match sgl with
+      | [] -> ()
+      | (k, l) :: later ->
+        if not !stop then begin
+          (match k with
+           | 0 -> (match !pos_args with e :: r -> out := e :: !out; pos_args := r | [] -> stop := true)
+           | 1 -> (
+             match List.assoc_opt l !lab with
+             | Some (_, e) -> out := e :: !out; lab := List.remove_assoc l !lab
+             | None -> stop := true)
+           | _ -> (
+             match List.assoc_opt l !lab with
+             | Some (kk, e) ->
+               out := (if kk = 1 then mk (App (mk (Con (sym "Some")) p, e)) p else e) :: !out;
+               lab := List.remove_assoc l !lab
+             | None ->
+               if !pos_args <> [] || List.exists (fun (l2, _) -> List.exists (fun (_, l3) -> l3 = l2) later) !lab then
+                 out := mk (Con (sym "None")) p :: !out
+               else stop := true));
+          go later
+        end
+    in
+    go sg;
+    (match !lab with
+     | (l, _) :: _ -> err st (Printf.sprintf "`%s` etiketi bu işlevde yok ya da sırası uygun değil" l)
+     | [] -> ());
+    List.fold_left (fun f a -> mk (App (f, a)) f.pos) f (List.rev !out @ !pos_args)
 
 (* önek `!`: uygulamadan da `.` alan erişiminden de sıkı bağlanır (`f !x`, `!r.a` = `(!r).a`) *)
 and parse_bang st =
@@ -795,9 +928,12 @@ and parse_binding st rec_ =
     match name with
     | Some name ->
       let params = ref [] in
-      while starts_pat_atom st do
-        params := parse_pat_atom st :: !params
+      while starts_param st do
+        params := parse_param st :: !params
       done;
+      if List.exists (fun (k, _, _, _) -> k <> 0) !params then
+        Hashtbl.replace label_sigs (Syntax.name name) (List.rev_map (fun (k, l, _, _) -> (k, l)) !params)
+      else Hashtbl.remove label_sigs (Syntax.name name);
       let locabs =
         if peek st = COLON && peek_at st 1 = TYPE then begin
           ignore (bump st);
@@ -826,7 +962,7 @@ and parse_binding st rec_ =
           | None, Some t -> mk (Annot (body, t)) ps
           | None, None -> body
         in
-        let body = List.fold_left (fun b p -> wrap_param p b ps) body !params in
+        let body = wrap_params (List.rev !params) body ps in
         Some (PVar name, body)
       end
       else begin

@@ -6,6 +6,15 @@ exception Parse_error of string * int * int
 (* EOF'tan bir önceki tokenın konumu (OCaml'daki `st.i - 1` davranışı için) *)
 let eof_prev = ref (1, 1)
 
+(* etiketli işlev imzaları (src/parser.ml label_sigs ile aynı): ad -> (tür, etiket) listesi *)
+let label_sigs : (string * (int * string) list) list ref = ref []
+let label_sigs_set name sg =
+  label_sigs := (name, sg) :: List.filter (fun (n, _) -> n <> name) (!label_sigs)
+let rec label_remove_assoc k l =
+  (match l with [] -> [] | (a, b) :: r -> if a = k then r else (a, b) :: label_remove_assoc k r)
+let label_sigs_remove name =
+  label_sigs := List.filter (fun (n, _) -> n <> name) (!label_sigs)
+
 let tk ts = match ts with (t, _, _) :: _ -> t | [] -> EOF
 let adv ts = match ts with [] -> [] | [(EOF, _, _)] -> ts | _ :: r -> r
 let pos_of ts = match ts with (_, l, c) :: _ -> (l, c) | [] -> (0, 0)
@@ -85,6 +94,8 @@ let starts_pat_atom ts =
     true
   | _ -> false
 
+let starts_param ts = starts_pat_atom ts || tk ts = OP "?" || (tk ts = OP "~" && peek_at ts 1 = LPAREN)
+
 let is_op_paren ts =
   tk ts = LPAREN
   && (match peek_at ts 1 with OP _ | STAR | EQ -> true | _ -> false)
@@ -124,10 +135,40 @@ let wrap_param p b ps =
     mk (Fun (PVar "$m", mk (LetModVal (m, mk (Var "$m") mp, Some sg, b)) ps)) ps
   | None -> mk (Fun (p, b)) ps
 
+(* parametre listesi (kaynak sırasıyla; src/parser.ml wrap_params) *)
+let wrap_params params body ps =
+  List.fold_right
+    (fun (k, _l, p, d) acc ->
+      (match (k, d, p) with
+       | (2, Some e, PVar x) ->
+         let o = "%o_" ++ x in
+         let m =
+           mk
+             (Match
+                (mk (Var o) ps,
+                 [ { pat = PCon ("Some", Some (PVar "%ov"), ps); guard = None; body = mk (Var "%ov") ps };
+                   { pat = PCon ("None", None, ps); guard = None; body = e } ]))
+             ps
+         in
+         mk (Fun (PVar o, mk (Let (PVar x, m, acc)) ps)) ps
+       | _ -> wrap_param p acc ps))
+    params body
+
 (* ------------------------------------------------------------ tip ifadeleri *)
 
 let rec parse_type ts =
-  let (t, ts1) = parse_type_tuple ts in
+  (* `x:t ->`, `~x:t ->` etiketleri yok sayılır; `?x:t` = `t option` *)
+  let (opt, tsa) =
+    (match (tk ts, peek_at ts 1) with
+     | (IDENT s, COLON) ->
+       if s <> "" && String.get s 0 <> '~' && String.get s 0 <> '?' then (false, adv (adv ts)) else (false, ts)
+     | (IDENT s, _) ->
+       if String.length s > 2 && (String.get s 0 = '~' || String.get s 0 = '?') && String.get s (String.length s - 1) = ':'
+       then (String.get s 0 = '?', adv ts) else (false, ts)
+     | _ -> (false, ts))
+  in
+  let (t0, ts1) = parse_type_tuple tsa in
+  let t = if opt then TECon ("option", [t0]) else t0 in
   if tk ts1 = ARROW then
     (let (r, ts2) = parse_type (adv ts1) in (TEArrow (t, r), ts2))
   else (t, ts1)
@@ -402,8 +443,8 @@ and parse_nonseq ts =
   | FUN ->
     let ts1 = adv ts in
     let rec params ts acc =
-      if starts_pat_atom ts then
-        (let (p, ts2) = parse_pat_atom ts in params ts2 (p :: acc))
+      if starts_param ts then
+        (let (prm, ts2) = parse_param ts in params ts2 (prm :: acc))
       else (acc, ts)
     in
     let (ps_rev, ts2) = params ts1 [] in
@@ -411,7 +452,7 @@ and parse_nonseq ts =
     else
       (let ts3 = expect ts2 ARROW "`->`" in
        let (body, ts4) = parse_expr ts3 in
-       (List.fold_left (fun b p -> wrap_param p b ps) body ps_rev, ts4))
+       (wrap_params (List.rev ps_rev) body ps, ts4))
   | FUNCTION ->
     let (arms, ts1) = parse_arms (adv ts) in
     (mk (Fun (PVar "$f", mk (Match (mk (Var "$f") ps, arms)) ps)) ps, ts1)
@@ -632,14 +673,113 @@ and parse_unary ts =
     (mk (App (mk (Var "Lazy.from_fun") ps, mk (Fun (PWild, e)) ps)) ps, ts1)
   | _ -> parse_app ts
 
+and parse_param ts =
+  (match tk ts with
+   | IDENT s when String.length s > 1 && String.get s 0 = '~' ->
+     let ts1 = adv ts in
+     let n = String.length s in
+     if String.get s (n - 1) = ':' then
+       (let lbl = String.sub s 1 (n - 2) in
+        let (p, ts2) = parse_pat_atom ts1 in
+        ((1, lbl, p, None), ts2))
+     else ((1, String.sub s 1 (n - 1), PVar (String.sub s 1 (n - 1)), None), ts1)
+   | IDENT s when String.length s > 1 && String.get s 0 = '?' ->
+     let ts1 = adv ts in
+     let n = String.length s in
+     if String.get s (n - 1) = ':' then err ts1 "`?x:desen` parametresi desteklenmiyor; `?(x = varsayılan)` yazın"
+     else ((2, String.sub s 1 (n - 1), PVar (String.sub s 1 (n - 1)), None), ts1)
+   | OP "~" ->
+     let ts1 = expect (adv ts) LPAREN "`(`" in
+     (match tk ts1 with
+      | IDENT x ->
+        let ts2 = adv ts1 in
+        let ts3 = if tk ts2 = COLON then (let (_, tsx) = parse_type (adv ts2) in tsx) else ts2 in
+        let ts4 = expect ts3 RPAREN "`)`" in
+        ((1, x, PVar x, None), ts4)
+      | _ -> err_back (adv ts1) "etiketli parametre adı bekleniyordu")
+   | OP "?" ->
+     let ts1 = expect (adv ts) LPAREN "`(`" in
+     (match tk ts1 with
+      | IDENT x ->
+        let ts2 = adv ts1 in
+        let ts3 = if tk ts2 = COLON then (let (_, tsx) = parse_type (adv ts2) in tsx) else ts2 in
+        let (d, ts4) =
+          if tk ts3 = EQ then (let (e, tse) = parse_nonseq (adv ts3) in (Some e, tse)) else (None, ts3)
+        in
+        let ts5 = expect ts4 RPAREN "`)`" in
+        ((2, x, PVar x, d), ts5)
+      | _ -> err_back (adv ts1) "isteğe bağlı parametre adı bekleniyordu")
+   | _ -> let (p, ts1) = parse_pat_atom ts in ((0, "", p, None), ts1))
+
+and parse_arg ts =
+  (match tk ts with
+   | IDENT s when String.length s > 1 && (String.get s 0 = '~' || String.get s 0 = '?') ->
+     let ps = pos_of ts in
+     let ts1 = adv ts in
+     let n = String.length s in
+     let kind = if String.get s 0 = '~' then 1 else 2 in
+     if String.get s (n - 1) = ':' then
+       (let (e, ts2) = parse_atom ts1 in ((kind, String.sub s 1 (n - 2), e), ts2))
+     else
+       (let l = String.sub s 1 (n - 1) in ((kind, l, mk (Var l) ps), ts1))
+   | _ -> let (e, ts1) = parse_atom ts in ((0, "", e), ts1))
+
 and parse_app ts =
   let (f0, ts0) = parse_atom ts in
-  let rec go f ts =
-    if starts_atom ts then
-      (let (a, ts2) = parse_atom ts in go (mk (App (f, a)) (pos_e f)) ts2)
-    else (f, ts)
+  let rec collect ts acc =
+    if starts_atom ts then (let (a, ts2) = parse_arg ts in collect ts2 (a :: acc)) else (List.rev acc, ts)
   in
-  go f0 ts0
+  let (args, tsn) = collect ts0 [] in
+  let sg =
+    (match f0.e with
+     | Var nm ->
+       (match List.assoc_opt nm (!label_sigs) with
+        | Some sg -> Some sg
+        | None ->
+          let cs = String.to_list nm in
+          let rec last_dot i j l = (match l with [] -> j | c :: r -> last_dot (i + 1) (if c = '.' then i else j) r) in
+          let i = last_dot 0 (0 - 1) cs in
+          if i >= 0 then List.assoc_opt (String.sub nm (i + 1) (String.length nm - i - 1)) (!label_sigs) else None)
+     | _ -> None)
+  in
+  let labeled = List.exists (fun (k, _, _) -> k <> 0) args in
+  (match sg with
+   | None ->
+     if labeled then err tsn "etiketli argümanlar yalnızca tanımı görünen (etiketli parametreli) işlevlere uygulanabilir"
+     else (List.fold_left (fun f (_, _, a) -> mk (App (f, a)) (pos_e f)) f0 args, tsn)
+   | Some sg ->
+     let p = pos_e f0 in
+     let pos_args = ref (List.filter_map (fun (k, _, e) -> if k = 0 then Some e else None) args) in
+     let lab = ref (List.filter_map (fun (k, l, e) -> if k <> 0 then Some (l, (k, e)) else None) args) in
+     let out = ref [] in
+     let stop = ref false in
+     let rec go sgl =
+       (match sgl with
+        | [] -> ()
+        | (k, l) :: later ->
+          if not (!stop) then
+            ((if k = 0 then
+                (match !pos_args with e :: r -> (out := e :: (!out); pos_args := r) | [] -> stop := true)
+              else if k = 1 then
+                (match List.assoc_opt l (!lab) with
+                 | Some (_, e) -> (out := e :: (!out); lab := label_remove_assoc l (!lab))
+                 | None -> stop := true)
+              else
+                (match List.assoc_opt l (!lab) with
+                 | Some (kk, e) ->
+                   (out := (if kk = 1 then mk (App (mk (Con "Some") p, e)) p else e) :: (!out);
+                    lab := label_remove_assoc l (!lab))
+                 | None ->
+                   if (!pos_args) <> [] || List.exists (fun (l2, _) -> List.exists (fun (_, l3) -> l3 = l2) later) (!lab) then
+                     out := mk (Con "None") p :: (!out)
+                   else stop := true));
+             go later))
+     in
+     go sg;
+     (match !lab with
+      | (l, _) :: _ -> err tsn ("`" ++ l ++ "` etiketi bu işlevde yok ya da sırası uygun değil")
+      | [] -> ());
+     (List.fold_left (fun f a -> mk (App (f, a)) (pos_e f)) f0 (List.rev (!out) @ (!pos_args)), tsn))
 
 and parse_bang ts =
   if tk ts = OP "!" then
@@ -798,11 +938,14 @@ and parse_binding ts rec_ =
     (match name_rest with
      | Some (name, ts1) ->
        let rec params ts acc =
-         if starts_pat_atom ts then
-           (let (p, ts2) = parse_pat_atom ts in params ts2 (p :: acc))
+         if starts_param ts then
+           (let (prm, ts2) = parse_param ts in params ts2 (prm :: acc))
          else (acc, ts)
        in
        let (prms, ts2) = params ts1 [] in
+       (if List.exists (fun (k, _, _, _) -> k <> 0) prms
+        then label_sigs_set name (List.rev_map (fun (k, l, _, _) -> (k, l)) prms)
+        else label_sigs_remove name);
        let (locabs, ts3) =
          if tk ts2 = COLON && peek_at ts2 1 = TYPE then
            (let rec names ts acc =
@@ -829,7 +972,7 @@ and parse_binding ts rec_ =
              | (None, Some t) -> mk (Annot (body0, t)) ps
              | (None, None) -> body0)
           in
-          let body2 = List.fold_left (fun b p -> wrap_param p b ps) body1 prms in
+          let body2 = wrap_params (List.rev prms) body1 ps in
           Some (PVar name, body2, ts5))
        else None
      | None -> None)

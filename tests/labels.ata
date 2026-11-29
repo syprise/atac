@@ -1,0 +1,24 @@
+(* Etiketli (~x) ve isteğe bağlı (?x, ?(x = d)) argümanlar; beklenen çıktı gerçek OCaml 5.5 ile üretilmiştir *)
+let f ~x ~y = x - y
+let g ?(a = 10) b = a + b
+let h ?a b = match a with Some v -> v + b | None -> b
+let rec fact ~acc n = if n = 0 then acc else fact ~acc:(acc * n) (n - 1)
+let k ~(f : int -> int) ?(d = 1) x = f x + d
+let pair ~l ~r = (l, r)
+let sum_opt ?(init = 0) l = List.fold_left (fun a b -> a + b) init l
+let () =
+  let x = 10 and y = 3 in
+  Printf.printf "%d %d\n" (f ~x ~y) (f ~y ~x);
+  Printf.printf "%d %d\n" (f ~y:1 ~x:5) (f ~x:5 ~y:1);
+  Printf.printf "%d %d\n" (g 1) (g ~a:5 1);
+  Printf.printf "%d %d\n" (h 1) (h ~a:5 1);
+  Printf.printf "%d\n" (fact ~acc:1 5);
+  Printf.printf "%d %d\n" (k ~f:(fun v -> v * 2) 4) (k ~d:10 ~f:(fun v -> v) 4);
+  let (a, b) = pair ~r:"r" ~l:"l" in
+  Printf.printf "%s %s\n" a b;
+  Printf.printf "%d %d\n" (sum_opt [1; 2; 3]) (sum_opt ~init:100 [1; 2; 3]);
+  Printf.printf "%d\n" (g ?a:(Some 7) 1);
+  let opt = Some 3 in
+  Printf.printf "%d\n" (g ?a:opt 1);
+  let ff = fun ~p q -> p * q in
+  ignore ff

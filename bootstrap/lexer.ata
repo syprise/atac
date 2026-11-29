@@ -303,6 +303,14 @@ let rec lex_loop cs line col acc =
   | ',' :: r -> lex_loop r line (col + 1) ((COMMA, line, col) :: acc)
   | ';' :: ';' :: r -> lex_loop r line (col + 2) ((SEMISEMI, line, col) :: acc)
   | ';' :: r -> lex_loop r line (col + 1) ((SEMI, line, col) :: acc)
+  | c :: d :: _ when (c = '~' || c = '?') && (is_lower d || d = '_') ->
+    let (rs, r2, c2) = take_ident (List.tl cs) (col + 1) [] in
+    let name = Char.to_string c ++ text_of_rev rs in
+    (match r2 with
+     | ':' :: r3 when (match r3 with ':' :: _ -> false | '=' :: _ -> false | _ -> true) ->
+       lex_loop r3 line (c2 + 1) ((IDENT (name ++ ":"), line, col) :: acc)
+     | _ -> lex_loop r2 line c2 ((IDENT name, line, col) :: acc))
+  | '?' :: '(' :: r -> lex_loop ('(' :: r) line (col + 1) ((OP "?", line, col) :: acc)
   | c :: _ when is_op_char c ->
     let (rs, r2, c2) = take_ops cs col [] in
     let s = text_of_rev rs in
