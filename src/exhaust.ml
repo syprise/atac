@@ -50,7 +50,13 @@ let rec show_sp atomic p =
         (match String.rindex_opt n '.' with Some i -> String.sub n (i + 1) (String.length n - i - 1) | None -> n)
       else n
     in
+    let is_pvn = String.length nm > 3 && String.sub nm 0 3 = "PV_" in
     match (nm, args) with
+    | _, [ Con (u, []) ] when is_pvn && name u = "()" -> "`" ^ String.sub nm 3 (String.length nm - 3)
+    | _, [ Wild ] when is_pvn -> "`" ^ String.sub nm 3 (String.length nm - 3) ^ " _"
+    | _, [ a ] when is_pvn ->
+      let s = "`" ^ String.sub nm 3 (String.length nm - 3) ^ " " ^ show_sp true a in
+      if atomic then "(" ^ s ^ ")" else s
     | "(,)", _ -> "(" ^ String.concat ", " (List.map (show_sp false) args) ^ ")"
     | "::", [ Con (_, [ h; t ]) ] ->
       let s = show_sp true h ^ " :: " ^ show_sp false t in
@@ -122,9 +128,15 @@ let sig_of (st : Types.st) c arity : (sym * int) list option =
                  (k, if has then 1 else 0))
                ty.Types.ctors)))
 
-let complete_sig st hs =
+let is_pv_sym c = let n = name c in String.length n > 3 && String.sub n 0 3 = "PV_"
+
+(* Polimorfik varyant etiketleri: tip denetleyicisi jokersiz bir sütunu kapalı satıra (`[< ...]`) bağlar, yani eksik etiket
+   zaten tip hatasıdır; kapsamlılıkta ([pv] doğru) imza sütunda görülen etiketlerdir. Gereksiz-kol denetiminde ([pv] yanlış)
+   tip açık sayılır: joker her zaman yararlıdır. *)
+let complete_sig pv st hs =
   match hs with
   | [] -> None
+  | (c, _) :: _ when is_pv_sym c -> if pv then Some hs else None
   | (c, a) :: _ -> (
     match sig_of st c a with
     | None -> None
@@ -145,7 +157,7 @@ let rec useful st rows q =
       useful st (specialize rows c (List.length args)) (args @ qrest)
     | Wild -> (
       let hs = heads rows in
-      match complete_sig st hs with
+      match complete_sig false st hs with
       | Some sg ->
         List.exists
           (fun (k, a) -> useful st (specialize rows k a) (wilds a @ qrest))
@@ -158,7 +170,7 @@ let rec missing st rows n : sp list option =
   else begin
     let rows = expand rows in
     let hs = heads rows in
-    match complete_sig st hs with
+    match complete_sig true st hs with
     | Some sg ->
       let rec try_ctors = function
         | [] -> None

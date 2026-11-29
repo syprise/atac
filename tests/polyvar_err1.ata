@@ -1,0 +1,3 @@
+(* kapalı tipte işlenmeyen etiket: kapsamlı olmayan eşleştirme tip hatasıdır *)
+let k (x : [ `A | `B of int ]) = match x with `A -> 0
+let () = print_endline "x"
