@@ -11,56 +11,29 @@ let pm_is_idc c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' 
 
 let pm_exists f = (try (ignore (read_file f); true) with _ -> false)
 
-let pm_strip src =
-  let cs = Array.of_list (String.to_list src) in
-  let n = Array.length cs in
-  let blank j = if Array.get cs j <> '\n' then Array.set cs j ' ' else () in
-  let i = ref 0 in
-  while !i < n do
-    if Array.get cs !i = '"' then
-      (blank !i; i := !i + 1;
-       while !i < n && Array.get cs !i <> '"' do
-         (if Array.get cs !i = '\\' && !i + 1 < n then (blank !i; i := !i + 1) else ());
-         blank !i; i := !i + 1
-       done;
-       if !i < n then (blank !i; i := !i + 1) else ())
-    else if Array.get cs !i = '(' && !i + 1 < n && Array.get cs (!i + 1) = '*' then
-      (let d = ref 1 in
-       blank !i; blank (!i + 1); i := !i + 2;
-       while !d > 0 && !i < n do
-         if Array.get cs !i = '(' && !i + 1 < n && Array.get cs (!i + 1) = '*' then (d := !d + 1; blank !i; blank (!i + 1); i := !i + 2)
-         else if Array.get cs !i = '*' && !i + 1 < n && Array.get cs (!i + 1) = ')' then (d := !d - 1; blank !i; blank (!i + 1); i := !i + 2)
-         else (blank !i; i := !i + 1)
-       done)
-    else if Array.get cs !i = '\'' && !i + 2 < n && Array.get cs (!i + 2) = '\'' then i := !i + 3
-    else i := !i + 1
-  done;
-  String.of_list (Array.to_list cs)
-
-let pm_cap_words src0 =
-  let src = pm_strip src0 in
-  let cs = Array.of_list (String.to_list src) in
-  let n = Array.length cs in
+let pm_cap_words src =
+  let toks = (try lex src with _ -> []) in
   let acc = ref [] in
-  let i = ref 0 in
-  while !i < n do
-    if Array.get cs !i >= 'A' && Array.get cs !i <= 'Z' && (!i = 0 || not (pm_is_idc (Array.get cs (!i - 1)))) then
-      (let j = ref !i in
-       while !j < n && pm_is_idc (Array.get cs !j) do j := !j + 1 done;
-       let w = String.of_list (Array.to_list (Array.sub cs !i (!j - !i))) in
-       let k = ref (!i - 1) in
-       while !k >= 0 && (Array.get cs !k = ' ' || Array.get cs !k = '\n' || Array.get cs !k = '\t') do k := !k - 1 done;
-       let e = !k + 1 in
-       let ends_with kw =
-         let l = String.length kw in
-         e >= l && String.of_list (Array.to_list (Array.sub cs (e - l) l)) = kw
-         && (e - l = 0 || not (pm_is_idc (Array.get cs (e - l - 1))))
-       in
-       let is_ref = (!j < n && Array.get cs !j = '.') || ends_with "open" || ends_with "include" in
-       if is_ref && not (List.mem w (!acc)) then acc := w :: (!acc);
-       i := !j)
-    else i := !i + 1
-  done;
+  let add w = if not (List.mem w (!acc)) then acc := w :: (!acc) else () in
+  let first_comp p =
+    let cs = String.to_list p in
+    let rec go l r = (match l with [] -> String.of_list (List.rev r) | c :: rest -> if c = '.' then String.of_list (List.rev r) else go rest (c :: r)) in
+    go cs []
+  in
+  let has_dot p = List.mem '.' (String.to_list p) in
+  let rec scan l =
+    (match l with
+     | [] -> ()
+     | (t, _, _) :: rest ->
+       (match t with
+        | IDENT p -> if has_dot p && String.get p 0 >= 'A' && String.get p 0 <= 'Z' then add (first_comp p) else ()
+        | UIDENT p -> if has_dot p then add (first_comp p) else ()
+        | OPEN | INCLUDE ->
+          (match rest with (UIDENT p, _, _) :: _ -> add (first_comp p) | _ -> ())
+        | _ -> ());
+       scan rest)
+  in
+  scan toks;
   List.rev (!acc)
 
 let pm_defined_in text n =
