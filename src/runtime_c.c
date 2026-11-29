@@ -598,8 +598,8 @@ static Val p_sys_time_of_day(Val *a) {
   return INT((int64_t)(lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec));
 }
 /* Efekt ilkelleri: argümanları saklayıp V_EFF döner; çağrı yeri (üretilen kod) çerçeve kurup eff_go() ile bağlam değiştirir */
-static int g_eff_kind;
-static Val g_eff_a[3];
+#define g_eff_kind (D->eff_kind)
+#define g_eff_a (D->eff_a)
 static Val p_effect_run_raw(Val *a) { g_eff_kind = 1; g_eff_a[0] = a[0]; g_eff_a[1] = a[1]; g_eff_a[2] = a[2]; return V_EFF; }
 static Val p_effect_perform_raw(Val *a) { g_eff_kind = 2; g_eff_a[0] = a[0]; return V_EFF; }
 static Val p_effect_continue_raw(Val *a) { g_eff_kind = 3; g_eff_a[0] = a[0]; g_eff_a[1] = a[1]; g_eff_a[2] = a[2]; return V_EFF; }
@@ -654,22 +654,23 @@ static Val exn_of_runtime(const char *m) {
 
 /* ---------------------------------------------------------------- GC (kopyalayan, Cheney) */
 static void add_chunk(size_t nw) {
+  Dom *d = D;
   size_t cap = nw + 1 > (size_t)ATAC_CHUNK_WORDS ? nw + 1 : (size_t)ATAC_CHUNK_WORDS;
-  if (nchunks) chunks[nchunks - 1].used = (size_t)(hp - chunks[nchunks - 1].base);
-  if (nchunks == capchunks) {
-    capchunks = capchunks ? capchunks * 2 : 16;
-    chunks = realloc(chunks, capchunks * sizeof(Chunk));
+  if (d->nchunks) d->chunks[d->nchunks - 1].used = (size_t)(d->hp - d->chunks[d->nchunks - 1].base);
+  if (d->nchunks == d->capchunks) {
+    d->capchunks = d->capchunks ? d->capchunks * 2 : 16;
+    d->chunks = realloc(d->chunks, d->capchunks * sizeof(Chunk));
   }
   Val *b = malloc(cap * sizeof(Val));
   if (!b) { fflush(stdout); fprintf(stderr, "Çalışma zamanı hatası: bellek tükendi\n"); exit(1); }
-  chunks[nchunks].base = b;
-  chunks[nchunks].cap = cap;
-  chunks[nchunks].used = 0;
-  nchunks++;
-  hp = b;
-  hlim = b + cap;
-  alloc_since += cap * sizeof(Val);
-  if (alloc_since >= gc_threshold) gc_flag = 1;
+  d->chunks[d->nchunks].base = b;
+  d->chunks[d->nchunks].cap = cap;
+  d->chunks[d->nchunks].used = 0;
+  d->nchunks++;
+  d->hp = b;
+  d->hlim = b + cap;
+  d->alloc_since += cap * sizeof(Val);
+  if (d->alloc_since >= gc_threshold) d->gcflag = 1;
 }
 static void heap_more(size_t nw) { add_chunk(nw); }
 
@@ -688,24 +689,37 @@ static Val fwd(Val v) {
   return (Val)n;
 }
 
+/* Durdur-dünya kopyalama: çağıran alan D'dir; öteki alanlar (varsa) güvenli noktada durmuş ve gc_sp/gc_fsp kaydetmiştir.
+   Tüm alanların kökleri tek bir yeni bölgeye (D'nin chunk'ları) kopyalanır; öteki alanların eski chunk'ları atılır ve
+   ilk ayırmada yeniden edinilir (hp = hlim = NULL). */
 static void gc_collect(Val *sp, Frame *fsp) {
-  Chunk *old = chunks;
-  size_t nold = nchunks;
-  if (nchunks) chunks[nchunks - 1].used = (size_t)(hp - chunks[nchunks - 1].base);
-  chunks = NULL; nchunks = 0; capchunks = 0;
-  hp = hlim = NULL;
+  Dom *me = D;
+  me->gc_sp = sp; me->gc_fsp = fsp;
+  Chunk *olds[MAX_DOMS]; size_t nolds[MAX_DOMS];
+  for (int i = 0; i < ndoms; i++) {
+    Dom *d = doms[i];
+    if (d->nchunks) d->chunks[d->nchunks - 1].used = (size_t)(d->hp - d->chunks[d->nchunks - 1].base);
+    olds[i] = d->chunks; nolds[i] = d->nchunks;
+    d->chunks = NULL; d->nchunks = 0; d->capchunks = 0;
+    d->hp = d->hlim = NULL;
+  }
   add_chunk(0);
-  for (Val *p = STK; p < sp; p++) *p = fwd(*p);
   for (size_t i = 0; i < NG; i++) G[i] = fwd(G[i]);
-  for (Frame *f = FR; f < fsp; f++) f->self = fwd(f->self);
-  for (size_t i = 0; i < hs_n; i++) HS[i].self = fwd(HS[i].self);
-  g_self = fwd(g_self);
-  pending_exn = fwd(pending_exn);
-  eff_gc_roots();
+  for (int di = 0; di < ndoms; di++) {
+    Dom *d = doms[di];
+    for (Val *p = d->stk; p < d->gc_sp; p++) *p = fwd(*p);
+    for (Frame *f = d->fr; f < d->gc_fsp; f++) f->self = fwd(f->self);
+    for (size_t i = 0; i < d->nhs; i++) d->hs[i].self = fwd(d->hs[i].self);
+    d->self = fwd(d->self);
+    d->pexn = fwd(d->pexn);
+    D = d; /* lif kökleri alan başınadır */
+    eff_gc_roots();
+    D = me;
+  }
   size_t sc = 0, so = 0;
   for (;;) {
-    Chunk *c = &chunks[sc];
-    size_t end = (sc == nchunks - 1) ? (size_t)(hp - c->base) : c->used;
+    Chunk *c = &me->chunks[sc];
+    size_t end = (sc == me->nchunks - 1) ? (size_t)(me->hp - c->base) : c->used;
     if (so < end) {
       Obj *o = (Obj *)(c->base + so);
       uint64_t h = o->h;
@@ -715,23 +729,24 @@ static void gc_collect(Val *sp, Frame *fsp) {
         for (size_t i = 0; i < n; i++) o->w[i] = fwd(o->w[i]);
       }
       so += 1 + n;
-      /* fwd chunks dizisini yeniden ayırmış olabilir; c yeniden alınır (döngü başı) */
-    } else if (sc + 1 < nchunks) {
+    } else if (sc + 1 < me->nchunks) {
       sc++;
       so = 0;
     } else break;
   }
   size_t live = 0;
-  for (size_t i = 0; i < nchunks; i++) live += (i == nchunks - 1 ? (size_t)(hp - chunks[i].base) : chunks[i].used) * sizeof(Val);
-  for (size_t i = 0; i < nold; i++) free(old[i].base);
-  free(old);
+  for (size_t i = 0; i < me->nchunks; i++) live += (i == me->nchunks - 1 ? (size_t)(me->hp - me->chunks[i].base) : me->chunks[i].used) * sizeof(Val);
+  for (int di = 0; di < ndoms; di++) {
+    for (size_t i = 0; i < nolds[di]; i++) free(olds[di][i].base);
+    free(olds[di]);
+    doms[di]->alloc_since = 0;
+    doms[di]->gcflag = 0;
+  }
 #ifdef ATAC_GC_STRESS
   gc_threshold = ATAC_GC_MIN; (void)live;
 #else
   gc_threshold = live > (size_t)ATAC_GC_MIN ? live : (size_t)ATAC_GC_MIN;
 #endif
-  alloc_since = 0;
-  gc_flag = 0;
 }
 
 /* pap: f (çok parametreli kod) kapanışına bir argüman ekler */
@@ -747,6 +762,7 @@ static void rt_init(int argc, char **argv, size_t nglobals) {
   g_argc = argc;
   g_argv = argv;
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
+  D = &dom_main;
   STK = map_region(STK_MAX * sizeof(Val));
   STK_END = STK + STK_MAX - 64;
   FR = map_region(FR_MAX * sizeof(Frame));
@@ -779,9 +795,10 @@ static void set_reraise(Val marker, Val x) {
   else { free(pending_msg); pending_msg = NULL; pending_exn = x; }
 }
 static inline void push_handler(Frame *fsp, Val *sp, Val *fp, Val self, uint64_t lbl, int dd) {
-  if (hs_n == hs_cap) { hs_cap = hs_cap ? hs_cap * 2 : 64; HS = realloc(HS, hs_cap * sizeof(Handler)); }
-  HS[hs_n].fsp = fsp; HS[hs_n].sp = sp; HS[hs_n].fp = fp; HS[hs_n].self = self; HS[hs_n].lbl = lbl; HS[hs_n].dd = dd;
-  hs_n++;
+  Dom *d = D;
+  if (d->nhs == d->caphs) { d->caphs = d->caphs ? d->caphs * 2 : 64; d->hs = realloc(d->hs, d->caphs * sizeof(Handler)); }
+  Handler *h = &d->hs[d->nhs++];
+  h->fsp = fsp; h->sp = sp; h->fp = fp; h->self = self; h->lbl = lbl; h->dd = dd;
 }
 
 static void uncaught(void) __attribute__((noreturn));
@@ -806,7 +823,7 @@ static void eff_abort(void);
 static uint64_t do_raise(void) {
   for (;;) {
     if (hs_n == 0) { if (g_cur_fiber) { eff_abort(); continue; } uncaught(); }
-    Handler *h = &HS[--hs_n];
+    Handler *h = &D->hs[--hs_n];
     Val x, marker;
     if (pending_msg) {
       x = exn_of_runtime(pending_msg);
@@ -824,7 +841,7 @@ static uint64_t do_raise(void) {
    Lifin içinde doğrudan C çağrıları kapalıdır (dd = ATAC_DD_MAX), bu yüzden süreklilik yalnızca açık yığınlardadır. */
 static void *map_region(size_t bytes);
 static Val fwd(Val v);
-typedef struct { Val *stk, *stk_end; Frame *fr, *fr_end; Handler *hs; size_t hs_n, hs_cap; Val *top; Frame *ftop; } Ctx;
+typedef struct { Val *stk, *stk_end; Frame *fr, *fr_end; Handler *hs; size_t nhs, caphs; Val *top; Frame *ftop; } Ctx;
 typedef struct FiberS {
   int id, state; /* 0 etkin (zincirde), 1 askıda, 2 bitti */
   Ctx ctx;       /* askıdayken kendi bağlamı */
@@ -834,13 +851,13 @@ typedef struct FiberS {
   void *pfiber;
   Val retc, h;
 } Fiber;
-static Fiber **fibers; static size_t nfibers, capfibers;
+#define fibers ((Fiber **)D->fibtab)
 static void ctx_save(Ctx *c, Val *top, Frame *ftop) {
-  c->stk = STK; c->stk_end = STK_END; c->fr = FR; c->fr_end = FR_END; c->hs = HS; c->hs_n = hs_n; c->hs_cap = hs_cap;
+  c->stk = STK; c->stk_end = STK_END; c->fr = FR; c->fr_end = FR_END; c->hs = D->hs; c->nhs = hs_n; c->caphs = D->caphs;
   c->top = top; c->ftop = ftop;
 }
 static void ctx_load(const Ctx *c) {
-  STK = c->stk; STK_END = c->stk_end; FR = c->fr; FR_END = c->fr_end; HS = c->hs; hs_n = c->hs_n; hs_cap = c->hs_cap;
+  STK = c->stk; STK_END = c->stk_end; FR = c->fr; FR_END = c->fr_end; D->hs = c->hs; hs_n = c->nhs; D->caphs = c->caphs;
 }
 static uint64_t eff_enter(Val f, Val a, Val *cfp, Frame *cfsp) {
   if (!IS_CLOS(f) || CODEINFO[CLOS_CID(f)].np != 1) { rt_fail("iç hata: etki işleyicisi tek parametreli işlev olmalı"); g_fp = cfp; g_fsp = cfsp; return do_raise(); }
@@ -863,13 +880,13 @@ static void fiber_free(Fiber *F) {
 #define FIB_FR ((size_t)1 << 18)
 static uint64_t eff_run(Val body, Val retc, Val h) {
   Fiber *F = calloc(1, sizeof(Fiber));
-  if (nfibers == capfibers) { capfibers = capfibers ? capfibers * 2 : 64; fibers = realloc(fibers, capfibers * sizeof(Fiber *)); }
-  F->id = (int)nfibers; fibers[nfibers++] = F;
+  if (D->nfib == D->capfib) { D->capfib = D->capfib ? D->capfib * 2 : 64; D->fibtab = realloc(D->fibtab, D->capfib * sizeof(Fiber *)); }
+  F->id = (int)D->nfib; fibers[D->nfib++] = F;
   F->retc = retc; F->h = h; F->p_fp = g_fp; F->p_fsp = g_fsp; F->pfiber = (void *)g_cur_fiber; F->state = 0;
   ctx_save(&F->pctx, g_fp + 1, g_fsp);
   STK = map_region(FIB_STK * sizeof(Val)); STK_END = STK + FIB_STK - 64;
   FR = map_region(FIB_FR * sizeof(Frame)); FR_END = FR + FIB_FR - 4;
-  HS = NULL; hs_n = hs_cap = 0;
+  D->hs = NULL; hs_n = D->caphs = 0;
   ctx_save(&F->ctx, STK, FR);
   g_cur_fiber = F;
   FR[0].fp = STK; FR[0].self = V_UNIT; FR[0].ret = ((uint64_t)EFFEND_CID) << 32;
@@ -888,7 +905,7 @@ static uint64_t eff_perform(Val payload) {
 }
 static uint64_t eff_continue(Val k, Val mode, Val v) {
   int64_t id = IS_INT(k) ? TO_INT(k) : -1;
-  Fiber *F = (id >= 0 && (size_t)id < nfibers) ? fibers[id] : NULL;
+  Fiber *F = (id >= 0 && (size_t)id < D->nfib) ? fibers[id] : NULL;
   if (!F || F->state != 1) { rt_fail("Failure: Effect.Continuation_already_resumed"); return do_raise(); }
   F->p_fp = g_fp; F->p_fsp = g_fsp; F->pfiber = (void *)g_cur_fiber; F->state = 0;
   ctx_save(&F->pctx, g_fp + 1, g_fsp);
@@ -927,13 +944,13 @@ static uint64_t eff_go(void) {
   }
 }
 static void eff_gc_roots(void) {
-  for (size_t i = 0; i < nfibers; i++) {
+  for (size_t i = 0; i < D->nfib; i++) {
     Fiber *F = fibers[i];
     if (!F) continue;
     F->retc = fwd(F->retc); F->h = fwd(F->h);
     const Ctx *c = F->state == 1 ? &F->ctx : &F->pctx;
     for (Val *p = c->stk; p < c->top; p++) *p = fwd(*p);
     for (Frame *f = c->fr; f < c->ftop; f++) f->self = fwd(f->self);
-    for (size_t j = 0; j < c->hs_n; j++) c->hs[j].self = fwd(c->hs[j].self);
+    for (size_t j = 0; j < c->nhs; j++) c->hs[j].self = fwd(c->hs[j].self);
   }
 }

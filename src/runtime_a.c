@@ -77,11 +77,52 @@ typedef struct { Frame *fsp; Val *sp; Val *fp; Val self; uint64_t lbl; int dd; }
 
 static inline double FLT(Val v) { double d; memcpy(&d, &OBJ(v)->w[0], 8); return d; }
 
-/* ---- yığın ayırıcı (kopyalayan GC için chunk listesi) ---- */
+/* ---- alan (domain) durumu ----
+   Çalışma zamanının değişen küresel durumu 'alan' (Dom) başına bir yapıdadır; D her zaman yürütülen alanı gösterir
+   (şimdilik tek alan: dom_main; çok alanlı çalışmada D iş parçacığına bağlı olacaktır).
+   Alan başına: değer/çerçeve/işleyici yığınları (stk, fr, hs), yürütme göstergeleri (fp, fsp, self, unw), bekleyen istisna
+   (pmsg/pexn), ayırıcı bölgesi (hp/hlim/chunks, alloc_since, gcflag: alan yığıtı yerel ayırma tamponu), efekt (lif) tablosu
+   ve ilkel-efekt geçici alanları. Paylaşımlı: genel tablo G/NG, statik nesneler, sabit tablolar (CITAB, FN, ...), argv, tty,
+   ayar sabitleri (gc_threshold). Eski küresel adlar, üretilen kodun kullandığı yerlerde D alanlarına eşleyen makrolardır. */
 typedef struct { Val *base; size_t cap; size_t used; } Chunk;
-static Val *hp, *hlim;
-static Chunk *chunks;
-static size_t nchunks, capchunks;
+typedef struct Dom {
+  /* yürütme */
+  Val *fp; Frame *fsp; Val self;
+  int unw;                       /* istisna çözülürken hedef doğrudan-çağrı düzeyi */
+  void *cur_fiber;               /* etkin lif (NULL: ana yığın) */
+  /* yığınlar (etkin bağlam) */
+  Val *stk, *stk_end; Frame *fr, *fr_end; Handler *hs; size_t nhs, caphs;
+  /* ayırıcı bölgesi */
+  Val *hp, *hlim; Chunk *chunks; size_t nchunks, capchunks; size_t alloc_since;
+  volatile int gcflag;           /* GC isteği (güvenli noktada işlenir) */
+  /* hata durumu */
+  char *pmsg;                    /* != NULL: Runtime_error mesajı */
+  Val pexn;                      /* pmsg == NULL ise Atac_raise değeri */
+  /* efekt */
+  int eff_kind; Val eff_a[3];
+  void **fibtab; /* Fiber * tablosu */ size_t nfib, capfib;
+  /* GC güvenli noktasında kaydedilen yığın tepeleri (başka alan GC yaparken kök taraması için) */
+  Val *gc_sp; Frame *gc_fsp;
+  int id;
+} Dom;
+#define G_NOUNW 0x7fffffff
+static Dom dom_main = { .unw = G_NOUNW };
+static Dom *D = &dom_main;
+#define MAX_DOMS 64
+static Dom *doms[MAX_DOMS] = { &dom_main };
+static int ndoms = 1;
+/* üretilen kodun kullandığı eski küresel adlar */
+#define g_fp (D->fp)
+#define g_fsp (D->fsp)
+#define g_self (D->self)
+#define g_unw (D->unw)
+#define g_cur_fiber (D->cur_fiber)
+#define STK (D->stk)
+#define STK_END (D->stk_end)
+#define FR (D->fr)
+#define FR_END (D->fr_end)
+#define hs_n (D->nhs)
+#define gc_flag (D->gcflag)
 /* ayarlar (GC sınaması için -DATAC_GC_MIN=1 -DATAC_CHUNK_WORDS=64 ile derlenebilir) */
 #ifndef ATAC_CHUNK_WORDS
 #define ATAC_CHUNK_WORDS (1 << 18)
@@ -89,15 +130,15 @@ static size_t nchunks, capchunks;
 #ifndef ATAC_GC_MIN
 #define ATAC_GC_MIN (64u << 20)
 #endif
-static size_t alloc_since, gc_threshold = ATAC_GC_MIN;
-static volatile int gc_flag;
+static size_t gc_threshold = ATAC_GC_MIN;
 static volatile int g_intr; /* REPL: Ctrl-C geldi (gc_flag ile birlikte kurulur; güvenli noktada Failure "\001break" fırlatılır) */
 static void heap_more(size_t nw);
 
 static inline Obj *alloc_words(size_t nw) {
-  if (UNLIKELY(hp + nw > hlim)) heap_more(nw);
-  Obj *o = (Obj *)hp;
-  hp += nw;
+  Dom *d = D;
+  if (UNLIKELY(d->hp + nw > d->hlim)) heap_more(nw);
+  Obj *o = (Obj *)d->hp;
+  d->hp += nw;
   return o;
 }
 
@@ -141,9 +182,8 @@ static inline Val mk_str(const char *p, size_t n) {
 }
 
 /* ---- hata durumu ---- */
-static char *pending_msg;  /* != NULL: Runtime_error mesajı */
-static Val pending_exn;    /* pending_msg == NULL ise Atac_raise değeri */
-static Val g_self;
+#define pending_msg (D->pmsg)
+#define pending_exn (D->pexn)
 
 static Val rt_fail(const char *m) {
   free(pending_msg);
@@ -164,20 +204,13 @@ static Val rt_fail2(const char *pre, const char *s, size_t n) {
 /* ---- yığınlar ---- */
 #define STK_MAX ((size_t)1 << 27)
 #define FR_MAX ((size_t)1 << 25)
-static Val *STK, *STK_END;
-static Frame *FR, *FR_END;
-static Handler *HS;
-static size_t hs_n, hs_cap;
-static Val *G;
+static Val *G; /* paylaşımlı genel tablo */
 static size_t NG;
 
 /* ---- VM makroları (üretilen işlev içinde kullanılır) ---- */
 #define S(k) fp[k]
 #define ENV(k) (OBJ(self)->w[1 + (k)])
-static Val *g_fp;
-static Frame *g_fsp;
 #define V_EFF ((Val)2)
-static void *g_cur_fiber;
 /* Doğrudan C çağrısı: bilinen (üst düzey) işlevlere yapılan tam uygulamalar C çağrısı olur; her kod işlevi kendi düzeyini
    (dd = iç içe doğrudan çağrı sayısı) parametre olarak alır, dd ATAC_DD_MAX'a ulaşınca çağrı dağıtıcıya geri düşer (C yığını
    taşmaz). Dönüş belirteci DIRECT_CID çerçevesidir (kod işlevi onu C dönüş değeri olarak verir, çağıran sürdürür).
@@ -186,8 +219,6 @@ static void *g_cur_fiber;
 #ifndef ATAC_DD_MAX
 #define ATAC_DD_MAX 2000
 #endif
-#define G_NOUNW 0x7fffffff
-static int g_unw = G_NOUNW;
 #define RT(c, e) ((((uint64_t)(c)) << 32) | (uint64_t)(e))
 #define PUSH_FRAME(c, e) do { \
     if (UNLIKELY(fsp >= FR_END)) goto L_stackovf; \
