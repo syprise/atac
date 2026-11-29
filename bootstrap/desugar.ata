@@ -163,6 +163,11 @@ let rec ds_ce scope (e : expr) : kexpr =
   | Tuple es -> KTuple (ds_map (ds_ce scope) es)
   | Annot (x, _) -> ds_ce scope x
   | LocAbs (_, _, x) -> ds_ce scope x
+  | LFun (_, _, p, body) -> ds_ce scope { e = Fun (p, body); l = e.l; c = e.c }
+  | LApp (f, args, res) ->
+    (match !res with
+     | Some r -> ds_ce scope r
+     | None -> ds_ce scope (List.fold_left (fun g (_, _, a) -> { e = App (g, a); l = g.l; c = g.c }) f args))
   | Seq (a, b) ->
     let a2 = ds_ce scope a in
     let b2 = ds_ce scope b in
@@ -268,6 +273,7 @@ and ds_app scope f a =
 and ds_rec_rhs scope (r : expr) : kexpr =
   match (ds_strip_expr r).e with
   | Fun (_, _) -> ds_ce scope r
+  | LFun (_, _, _, _) -> ds_ce scope r
   | _ ->
     ds_cerr
       "`let rec` ifadesinin sağ tarafı bir fonksiyon olmalı (örn. `let rec f x = ...`)"

@@ -138,7 +138,13 @@ let rec show nm prec t =
     let parts = List.map (show nm 0) args in
     "(" ++ String.concat ", " parts ++ ") " ++ n
   | TyArrow (a, b) ->
-    let l = show nm 1 a in
+    let l =
+      (match repr a with
+       | TyCon (n, [x]) when is_label_con n ->
+         let x2 = if String.get n 0 = '?' then (match repr x with TyCon ("option", [y]) -> y | y -> y) else x in
+         (if String.get n 0 = '?' then n else String.sub n 1 (String.length n - 1)) ++ ":" ++ show nm 1 x2
+       | _ -> show nm 1 a)
+    in
     let r = show nm 0 b in
     let s = l ++ " -> " ++ r in
     if prec > 0 then "(" ++ s ++ ")" else s
@@ -408,6 +414,7 @@ let rec conv_type st te vars allow_new pos =
     TyArrow (a2, b2)
   | TETuple ts -> TyTuple (List.map (fun t -> conv_type st t vars allow_new pos) ts)
   | TEPack _ -> failwith "TEPack elaborasyondan sonra kalmamalı"
+  | TECon (n, [a]) when is_label_con n -> TyCon (n, [conv_type st a vars allow_new pos])
   | TECon ("%exn", []) -> TyCon ("exn", [])
   | TECon (name, args) ->
     let info =
@@ -559,7 +566,7 @@ let rec infer_pat st p expected binds ctx =
 let rec is_value (e : expr) =
   match e.e with
   | Int _ | Float _ | Str _ | Char _ | Bool _ | Unit -> true
-  | Var _ | Con _ | Fun _ -> true
+  | Var _ | Con _ | Fun _ | LFun (_, _, _, _) -> true
   | Tuple es -> List.for_all is_value es
   | Annot (x, _) -> is_value x
   | LocAbs (_, _, x) -> is_value x
@@ -673,6 +680,47 @@ let locabs_scheme st names te pos =
       let t = conv_type st te (ref []) true pos in
       { sn = List.length sks; sty = gen_skolems sks t })
 
+(* etiketli ok: alan tipi `TyCon ("~x", [t])` (etiketli) ya da `TyCon ("?x", [t option])` (isteğe bağlı) *)
+let label_dom k l t = TyCon ((if k = 2 then "?" else "~") ++ l, [t])
+
+(* alan tipi -> (tür, etiket, iç tip); tür 0 konumsal, 1 etiketli, 2 isteğe bağlı *)
+let classify_dom d =
+  match repr d with
+  | TyCon (n, [a]) when is_label_con n ->
+    ((if String.get n 0 = '?' then 2 else 1), String.sub n 1 (String.length n - 1), a)
+  | t -> (0, "", t)
+
+let dom_kind d = let (k, _, _) = classify_dom d in k
+
+let rec arrow_chain t =
+  match repr t with
+  | TyArrow (d, r) ->
+    let (ds, tail) = arrow_chain r in
+    (d :: ds, tail)
+  | t2 -> ([], t2)
+
+let rec has_lfun_chain (e : expr) =
+  match e.e with
+  | LFun (_, _, _, _) -> true
+  | Fun (_, b) -> has_lfun_chain b
+  | _ -> false
+
+let rec approx_fun st (e : expr) =
+  match e.e with
+  | LFun (k, l, _, b) -> let t = fresh st in arrow (label_dom k l t) (approx_fun st b)
+  | Fun (_, b) -> let t = fresh st in arrow t (approx_fun st b)
+  | _ -> fresh st
+
+type slot = SProv of expr | SDef | SMiss
+
+let slot_is_miss s = (match s with SMiss -> true | _ -> false)
+
+let mkx d (l, c) = { e = d; l = l; c = c }
+
+let rec index_from i l = match l with [] -> [] | x :: r -> (i, x) :: index_from (i + 1) r
+let rec arg_at i l = match l with [] -> failwith "arg_at" | (j, x) :: r -> if i = j then x else arg_at i r
+let rec first_idx pred l = match l with [] -> (0 - 1) | (i, x) :: r -> if pred i x then i else first_idx pred r
+
 let rec infer st env (e : expr) : ty =
   match e.e with
   | Int _ -> t_int
@@ -698,9 +746,18 @@ let rec infer st env (e : expr) : ty =
     let tf = repr (infer st env f) in
     (match tf with
      | TyArrow (p, r) ->
-       let ta = infer st env a in
-       unify_at (epos a) p ta;
-       r
+       let (pk, pl, p2) = classify_dom p in
+       if pk = 1 then
+         (let ta = infer st env a in
+          unify_at (epos a) p2 ta;
+          r)
+       else if pk = 2 then
+         terr (epos e)
+           ("`?" ++ pl ++ "` isteğe bağlı parametreli işlev etiketsiz uygulanamaz: işlevin imzası uygulama noktasında ad ya da etiketli tip olarak görünmeli")
+       else
+         (let ta = infer st env a in
+          unify_at (epos a) p ta;
+          r)
      | TyVar _ ->
        let ta = infer st env a in
        let tr = fresh st in
@@ -716,6 +773,13 @@ let rec infer st env (e : expr) : ty =
     let tb = infer st (push_all env (List.rev binds)) body in
     ex_check ids env tb (epos e);
     arrow tp tb
+  | LFun (k, l, p, body) ->
+    let tp = fresh st in
+    let (binds, ids) = with_ex (fun () -> infer_pat st p tp [] (epos e)) in
+    let tb = infer st (push_all env (List.rev binds)) body in
+    ex_check ids env tb (epos e);
+    arrow (label_dom k l tp) tb
+  | LApp (f, args, res) -> infer_lapp st env e f args res
   | Let (p, e1, e2) ->
     st.level <- st.level + 1;
     let t1 = infer st env e1 in
@@ -830,12 +894,130 @@ let rec infer st env (e : expr) : ty =
     unify_at (epos x) ta t;
     ta
 
+(* Etiketli uygulama (src/types.ml ile aynı kural): bkz. OCaml sürümündeki açıklama. *)
+and infer_lapp st env (e : expr) f args res : ty =
+  let p = epos e in
+  let mkapp g a = mkx (App (g, a)) p in
+  let tf = repr (infer st env f) in
+  let iargs = index_from 0 args in
+  let n = List.length args in
+  let used = ref [] in
+  let is_used i = List.mem i (!used) in
+  let extend tail =
+    let rest = List.map (fun (_, x) -> x) (List.filter (fun (i, _) -> not (is_used i)) iargs) in
+    let tys = List.map (fun (k, l, a) -> let ta = infer st env a in (k, l, a, ta)) rest in
+    let tr = fresh st in
+    let ty = List.fold_right (fun (k, l, _, ta) acc -> arrow (if k = 0 then ta else label_dom k l ta) acc) tys tr in
+    unify_at (epos f) tail ty;
+    (List.map (fun (_, _, a, _) -> a) tys, tr)
+  in
+  match tf with
+  | TyVar _ ->
+    let (es, tr) = extend tf in
+    res := Some (List.fold_left mkapp f es);
+    tr
+  | TyArrow (_, _) ->
+    let (ds, tail) = arrow_chain tf in
+    let nonopt = List.length (List.filter (fun d -> dom_kind d <> 2) ds) in
+    let tail_var = (match repr tail with TyVar _ -> true | _ -> false) in
+    let ignore_labels =
+      List.for_all (fun (k, _, _) -> k = 0) args
+      && n = nonopt
+      && List.exists (fun d -> dom_kind d = 1) ds
+    in
+    let slots = ref [] in
+    let next_pos () = first_idx (fun i (k, _, _) -> k = 0 && not (is_used i)) iargs in
+    let find_lab l = first_idx (fun i (k, l2, _) -> k <> 0 && l2 = l && not (is_used i)) iargs in
+    let take i dt wrap =
+      let (_, _, a) = arg_at i iargs in
+      used := i :: (!used);
+      let ta = infer st env a in
+      unify_at (epos a) dt ta;
+      slots := SProv (if wrap then mkx (App (mkx (Con "Some") p, a)) p else a) :: (!slots)
+    in
+    List.iter
+      (fun d ->
+        let (dk, dl, dt) = classify_dom d in
+        if ignore_labels then
+          (if dk = 2 then slots := SDef :: (!slots)
+           else
+             (let i = next_pos () in
+              if i >= 0 then take i dt false else slots := SMiss :: (!slots)))
+        else if dk = 0 then
+          (let i = next_pos () in
+           if i >= 0 then take i dt false else slots := SMiss :: (!slots))
+        else if dk = 1 then
+          (let i = find_lab dl in
+           if i >= 0 then
+             (let (k, _, a) = arg_at i iargs in
+              if k = 2 then terr (epos a) ("`?" ++ dl ++ ":` ile verilen argüman, `~" ++ dl ++ "` parametresi isteğe bağlı olmadığından kullanılamaz");
+              take i dt false)
+           else slots := SMiss :: (!slots))
+        else
+          (let i = find_lab dl in
+           if i >= 0 then
+             (let (k, _, a) = arg_at i iargs in
+              if k = 1 then
+                (let inner = fresh st in
+                 unify_at (epos a) dt (TyCon ("option", [inner]));
+                 take i inner true)
+              else take i dt false)
+           else if next_pos () >= 0 then slots := SDef :: (!slots)
+           else slots := SMiss :: (!slots)))
+      ds;
+    let leftover = List.exists (fun (i, _) -> not (is_used i)) iargs in
+    let (extra, tr) =
+      if not leftover then ([], tail)
+      else if tail_var then extend tail
+      else
+        (let i = first_idx (fun j _ -> not (is_used j)) iargs in
+         let (k, l, a) = arg_at i iargs in
+         if k = 0 then
+           terr (epos f)
+             ("Bu ifade bir fonksiyon değil, tipi `" ++ show_type (new_namer ()) tf ++ "`; ama argümana uygulanıyor")
+         else terr (epos a) ("`" ++ l ++ "` etiketi bu işlevde yok ya da sırası uygun değil"))
+    in
+    let all = List.rev (!slots) @ List.map (fun a -> SProv a) extra in
+    let dsl = ds @ List.map (fun _ -> t_unit) extra in
+    let result_ty =
+      List.fold_right2 (fun d s acc -> if slot_is_miss s then arrow d acc else acc) dsl all tr
+    in
+    let idx = index_from 0 all in
+    let last = List.fold_left (fun m (i, s) -> if slot_is_miss s then m else i) (0 - 1) idx in
+    let eta = List.exists (fun (i, s) -> slot_is_miss s && i < last) idx in
+    let tmp i = "%la" ++ string_of_int i in
+    let lams = ref [] in
+    let binds = ref [] in
+    let cargs =
+      List.filter_map
+        (fun (i, s) ->
+          if i > last then None
+          else
+            (match s with
+             | SDef -> Some (mkx (Con "None") p)
+             | SMiss -> lams := tmp i :: (!lams); Some (mkx (Var (tmp i)) p)
+             | SProv x ->
+               if eta then
+                 (binds := (tmp i, x) :: (!binds);
+                  Some (mkx (Var (tmp i)) p))
+               else Some x))
+        idx
+    in
+    let body = List.fold_left mkapp f cargs in
+    let body2 = List.fold_left (fun b v -> mkx (Fun (PVar v, b)) p) body (!lams) in
+    let body3 = List.fold_left (fun b (v, x) -> mkx (Let (PVar v, x, b)) p) body2 (!binds) in
+    res := Some body3;
+    result_ty
+  | other ->
+    terr (epos f)
+      ("Bu ifade bir fonksiyon değil, tipi `" ++ show_type (new_namer ()) other ++ "`; ama argümana uygulanıyor")
+
 and check st env (e : expr) (expected : ty) : unit =
   let fallback () = unify_at (epos e) expected (infer st env e) in
   match e.e with
   | Fun (p, body) ->
     (match repr expected with
-     | TyArrow (pt, rt) ->
+     | TyArrow (pt, rt) when dom_kind pt = 0 ->
        let (binds, ids) = with_ex (fun () -> infer_pat st p pt [] (epos e)) in
        check st (push_all env (List.rev binds)) body rt;
        ex_check ids env rt (epos e)
@@ -877,7 +1059,7 @@ and check st env (e : expr) (expected : ty) : unit =
 
 and rec_group st env binds =
   st.level <- st.level + 1;
-  let vars = List.map (fun _ -> fresh st) binds in
+  let vars = List.map (fun (_, (e : expr)) -> if has_lfun_chain e then approx_fun st e else fresh st) binds in
   let annotated =
     List.map
       (fun (_, (e : expr)) ->

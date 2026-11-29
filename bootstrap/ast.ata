@@ -7,6 +7,8 @@ type texpr =
   | TETuple of texpr list
   | TEPack of string * (string * string list * texpr) list
 
+let is_label_con n = String.length n > 1 && (String.get n 0 = '~' || String.get n 0 = '?')
+
 type pat =
   | PWild
   | PVar of string
@@ -52,6 +54,8 @@ and expr_desc =
   | Pack of string * (string * (string * string list * texpr) list)
   | LetModVal of string * expr * (string * (string * string list * texpr) list) option * expr
   | LetModAlias of string * string * expr
+  | LFun of int * string * pat * expr
+  | LApp of expr * (int * string * expr) list * expr option ref
 and arm = { pat : pat; guard : expr option; body : expr }
 
 type type_body =

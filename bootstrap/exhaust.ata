@@ -345,6 +345,11 @@ let rec ex_walk (e : expr) =
   | Tuple es -> List.iter ex_walk es
   | App (f, a) -> ex_walk f; ex_walk a
   | Fun (p, b) -> ex_check_irrefutable p e.l e.c; ex_walk b
+  | LFun (_, _, p, b) -> ex_check_irrefutable p e.l e.c; ex_walk b
+  | LApp (f, args, res) ->
+    (match !res with
+     | Some r -> ex_walk r
+     | None -> ex_walk f; List.iter (fun (_, _, a) -> ex_walk a) args)
   | Let (p, e1, e2) -> ex_check_irrefutable p e1.l e1.c; ex_walk e1; ex_walk e2
   | LetRec (bs, body) -> List.iter (fun (_, x) -> ex_walk x) bs; ex_walk body
   | If (a, b, d) -> ex_walk a; ex_walk b; ex_walk d
