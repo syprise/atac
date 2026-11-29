@@ -1,0 +1,22 @@
+(* in_channel: open_in, input_line/char, In_channel, stdin, kapalı kanal *)
+let () =
+  let path = "/tmp/atac_in_channels_test.txt" in
+  let oc = open_out path in
+  output_string oc "birinci\nikinci ğü\nüçüncü";
+  close_out oc;
+  let ic = open_in path in
+  print_endline (input_line ic);
+  Printf.printf "%c\n" (input_char ic);
+  print_endline (input_line ic);
+  print_endline (input_line ic);
+  (try ignore (input_line ic) with End_of_file -> print_endline "eof");
+  close_in ic;
+  (try ignore (input_char ic) with Sys_error m -> print_endline ("Sys_error " ++ m));
+  let all = In_channel.with_open_text path In_channel.input_all in
+  Printf.printf "%d\n" (String.length all);
+  let ls = In_channel.with_open_text path In_channel.input_lines in
+  List.iter print_endline ls;
+  let ic = open_in path in
+  seek_in ic 8;
+  Printf.printf "%d %s\n" (pos_in ic) (really_input_string ic 6);
+  (try ignore (open_in "/nonexistent/x") with Sys_error _ -> print_endline "yok")

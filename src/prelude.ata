@@ -1623,6 +1623,106 @@ let set_binary_mode_out (_ : out_channel) (_ : bool) = ()
 let print_bytes b = print_string (Bytes.to_string b)
 let prerr_bytes b = prerr_string (Bytes.to_string b)
 
+(* Girdi kanalları: open_in dosyayı baştan okur (konumlar karakter indeksidir); stdin satır satır, istek üzerine okunur *)
+type in_channel = { ic_kind : int; mutable ic_data : string; mutable ic_pos : int; mutable ic_open : bool }
+let stdin = { ic_kind = 0; ic_data = ""; ic_pos = 0; ic_open = true }
+let ic_check ic = if not ic.ic_open then raise (Sys_error "Bad file descriptor")
+let ic_more ic =
+  if ic.ic_kind <> 0 then false
+  else begin
+    let l = input_line_raw () in
+    if l = "" then false
+    else begin
+      ic.ic_data <- String.sub ic.ic_data ic.ic_pos (String.length ic.ic_data - ic.ic_pos) ++ l;
+      ic.ic_pos <- 0;
+      true
+    end
+  end
+let ic_avail ic = String.length ic.ic_data - ic.ic_pos
+let open_in path =
+  let d = (try read_file path with Failure m -> raise (Sys_error m)) in
+  { ic_kind = 3; ic_data = d; ic_pos = 0; ic_open = true }
+let open_in_bin path = open_in path
+let close_in ic = ic.ic_open <- false
+let close_in_noerr ic = ic.ic_open <- false
+let set_binary_mode_in (_ : in_channel) (_ : bool) = ()
+let rec input_char ic =
+  ic_check ic;
+  if ic_avail ic > 0 then begin
+    let c = String.get ic.ic_data ic.ic_pos in
+    ic.ic_pos <- ic.ic_pos + 1; c
+  end else if ic_more ic then input_char ic
+  else raise End_of_file
+let rec input_line ic =
+  ic_check ic;
+  match String.index_from_opt ic.ic_data ic.ic_pos '\n' with
+  | Some i ->
+    let l = String.sub ic.ic_data ic.ic_pos (i - ic.ic_pos) in
+    ic.ic_pos <- i + 1; l
+  | None ->
+    if ic_more ic then input_line ic
+    else if ic_avail ic > 0 then begin
+      let l = String.sub ic.ic_data ic.ic_pos (ic_avail ic) in
+      ic.ic_pos <- String.length ic.ic_data; l
+    end else raise End_of_file
+let input_byte ic = Char.code (input_char ic)
+let rec ic_read_all ic =
+  if ic_more ic then ic_read_all ic
+  else begin
+    let r = String.sub ic.ic_data ic.ic_pos (ic_avail ic) in
+    ic.ic_pos <- String.length ic.ic_data; r
+  end
+let input_all ic = ic_check ic; ic_read_all ic
+let input ic buf ofs len =
+  ic_check ic;
+  if ic_avail ic = 0 then ignore (ic_more ic);
+  let n = min len (ic_avail ic) in
+  for i = 0 to n - 1 do
+    Bytes.set buf (ofs + i) (String.get ic.ic_data (ic.ic_pos + i))
+  done;
+  ic.ic_pos <- ic.ic_pos + n; n
+let rec really_input_string ic len =
+  ic_check ic;
+  if ic_avail ic >= len then begin
+    let r = String.sub ic.ic_data ic.ic_pos len in
+    ic.ic_pos <- ic.ic_pos + len; r
+  end else if ic_more ic then really_input_string ic len
+  else raise End_of_file
+let really_input ic buf ofs len =
+  let s = really_input_string ic len in
+  for i = 0 to len - 1 do Bytes.set buf (ofs + i) (String.get s i) done
+let in_channel_length ic = ic_check ic; String.length ic.ic_data
+let pos_in ic = ic.ic_pos
+let seek_in ic n = ic_check ic; ic.ic_pos <- n
+let read_int () = int_of_string (String.trim (read_line ()))
+let read_int_opt () = try Some (read_int ()) with Failure _ -> None
+let read_float () = float_of_string (String.trim (read_line ()))
+let read_float_opt () = try Some (read_float ()) with Failure _ -> None
+
+module In_channel = struct
+type t = in_channel
+let stdin = stdin
+let open_text = open_in
+let open_bin = open_in
+let with_open_text path f = let ic = open_in path in let r = f ic in close_in ic; r
+let with_open_bin = with_open_text
+let close = close_in
+let input_char ic = try Some (input_char ic) with End_of_file -> None
+let input_line ic = try Some (input_line ic) with End_of_file -> None
+let input_all = input_all
+let input_byte ic = try Some (input_byte ic) with End_of_file -> None
+let input = input
+let really_input_string ic n = try Some (really_input_string ic n) with End_of_file -> None
+let length = in_channel_length
+let seek = seek_in
+let pos = pos_in
+let set_binary_mode = set_binary_mode_in
+let fold_lines f acc ic =
+  let rec go a = match input_line ic with None -> a | Some l -> go (f a l) in
+  go acc
+let input_lines ic = List.rev (fold_lines (fun a l -> l :: a) [] ic)
+end
+
 module Queue = struct
 exception Empty
 type 'a t = { mutable front : 'a list; mutable back : 'a list; mutable len : int }
