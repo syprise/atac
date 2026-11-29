@@ -1999,7 +1999,7 @@ let prelude_src = String.concat "" [
   "    else (let c = String.get s i in if (c >= '0' && c <= '9') || c = '-' then go (i + 1) else s)\n";
   "  in\n";
   "  go 0\n";
-  "let fmt_F left width f = pad left width (valid_float_lexem (Printf.format_float \"%.12g\" f))\n";
+  "let fmt_F left width f = pad left width (if f <> f then \"nan\" else valid_float_lexem (Printf.format_float \"%.12g\" f))\n";
   "\n";
   "(* %a ve %t: yazıcı tipi hedefe göre değişir (dizge: unit -> 'a -> string, kanal: out_channel -> 'a -> unit, tampon: Buffer.t -> 'a -> unit) *)\n";
   "let a_str f x = f () x\n";
