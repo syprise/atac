@@ -4,7 +4,8 @@ let prim_names =
    "Array.make"; "Array.length"; "Array.get"; "Array.set"; "Hashtbl.hash";
    "Printf.format_int"; "Printf.format_float"; "String.byte_length";
    "Sys.time"; "Sys.getenv_list";
-   "Tty.isatty"; "Tty.raw"; "Tty.read_byte"; "Tty.byte_ready"; "Tty.width"; "Sys.time_of_day"; "Effect.run_raw"; "Effect.perform_raw"; "Effect.continue_raw"]
+   "Tty.isatty"; "Tty.raw"; "Tty.read_byte"; "Tty.byte_ready"; "Tty.width"; "Sys.time_of_day"; "Effect.run_raw"; "Effect.perform_raw"; "Effect.continue_raw";
+   "Domain.native"; "Domain.spawn_raw"; "Domain.poll_raw"; "Domain.take_raw"; "Domain.relax_raw"; "Domain.dls_get"; "Domain.dls_set"; "Atomic.load_raw"; "Atomic.store_raw"; "Atomic.cas_raw"]
 
 let elab_dump src =
   try

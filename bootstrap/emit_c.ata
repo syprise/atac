@@ -204,6 +204,9 @@ let rec ec_x_scan cs prev acc =
        | None -> ec_x_scan r '(' acc)
   | c :: r -> ec_x_scan r c acc
 
+(* Çok alanlı mod bayrağı (src/emit_c.ml `mt`): budanmış program Domain.spawn_raw çağırıyorsa kurulur *)
+let ec_mt = ref false
+
 let ec_prim_ids_cache = ref None
 
 let ec_prim_ids () =
@@ -613,7 +616,7 @@ let ec_instr ci lean quiet tgts pc d ins =
   | BITailCallN (k, o) when ec_is_some (ec_known_fn o k) ->
     let x2 = (match ec_known_fn o k with Some v -> v | None -> 0) in
     (ec_move_args d k;
-     (if x2 = ci.ei_id then pr (ec_cat ["  goto "; (if quiet then "B" else "P"); ";\n"])
+     (if x2 = ci.ei_id then pr (ec_cat ["  goto "; (if quiet && not (!ec_mt) then "B" else "P"); ";\n"])
       else pr (ec_cat ["  self = V_UNIT; RETURN_TO("; ec_i x2; ");\n"]));
      (0 - 1))
   | BICallO o when ec_is_some (ec_known_fn o 1) ->
@@ -624,7 +627,7 @@ let ec_instr ci lean quiet tgts pc d ins =
   | BITailCallO o when ec_is_some (ec_known_fn o 1) ->
     let x2 = (match ec_known_fn o 1 with Some v -> v | None -> 0) in
     ((if d - 1 <> 0 then pr (ec_cat ["  S(0) = S("; ec_i (d - 1); ");\n"]) else ());
-     (if x2 = ci.ei_id then pr (ec_cat ["  goto "; (if quiet then "B" else "P"); ";\n"])
+     (if x2 = ci.ei_id then pr (ec_cat ["  goto "; (if quiet && not (!ec_mt) then "B" else "P"); ";\n"])
       else pr (ec_cat ["  self = V_UNIT; RETURN_TO("; ec_i x2; ");\n"]));
      (0 - 1))
   | BICallN (k, o) ->
@@ -859,12 +862,12 @@ let rec ec_iter_g f e =
   | KConFn _ -> ()
   | KConApp (_, _, a) -> go a
   | KFun a -> go a
-  | KPrim1 (_, a) -> go a
+  | KPrim1 (p, a) -> ((if p = "Domain.spawn_raw" then ec_mt := true); go a)
   | KField (a, _) -> go a
   | KTuple es -> List.iter go es
   | KRecord (_, es) -> List.iter go es
   | KApp (a, b) -> (go a; go b)
-  | KPrim2 (_, a, b) -> (go a; go b)
+  | KPrim2 (p, a, b) -> ((if p = "Domain.spawn_raw" then ec_mt := true); go a; go b)
   | KLet (a, b) -> (go a; go b)
   | KSeq (a, b) -> (go a; go b)
   | KSetField (a, _, b) -> (go a; go b)
@@ -1023,7 +1026,8 @@ let ec_gen items err =
    let codes = List.rev (!ec_all) in
    let out : string list ref = ref [] in
    let po s = out := s :: !out in
-   (po ec_rt_a;
+   ((if !ec_mt then po "#define ATAC_MT 1\n");
+    po ec_rt_a;
     po "\n/* ---- üretilen tablolar ---- */\n";
     po "static const ConInfo CITAB[] = {\n";
     List.iter (fun (nm, tag) -> po (ec_cat ["  { \""; ec_c_escape nm; "\", "; ec_i tag; " },\n"])) (List.rev (!ec_ci_list));
@@ -1057,7 +1061,8 @@ let ec_gen items err =
     List.iter (fun ci -> po (ec_cat ["  c"; ec_i ci.ei_id; ",\n"])) codes;
     po "  0 };\n";
     po "static uint64_t drive(uint64_t t, int L) {\n  for (;;) {\n    if (t == RT(DIRECT_CID, 0)) return t;\n    if (UNLIKELY(g_unw != G_NOUNW)) { if (g_unw < L) return t; g_unw = G_NOUNW; }\n    if ((uint32_t)(t >> 32) == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[(uint32_t)(t >> 32)]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : L);\n  }\n}\n";
-    po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    if (c == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : 0);\n  }\n}\n\n";
+    po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    if (c == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : 0);\n  }\n}\n";
+    po "static void run_closure(Val f) {\n  g_fp = STK; g_fsp = FR; hs_n = 0; g_self = V_UNIT; g_unw = G_NOUNW;\n  g_fsp->fp = STK; g_fsp->self = V_UNIT; g_fsp->ret = RT(HALT_CID, 0); g_fsp++;\n  run_from(eff_enter(f, V_UNIT, STK, g_fsp));\n}\n\n";
     po "static int vm_main(void) {\n";
     po (String.concat "" (List.rev (!drv)));
     po "}\n";
@@ -1069,4 +1074,6 @@ let ec_gen items err =
 let ec_run src noprune =
   let (prelude, target, err) = ec_collect src in
   let items = if noprune then prelude @ target else ec_prune prelude target in
+  ec_mt := false;
+  List.iter (ec_item_iter_uses (fun _ -> ())) items;
   ec_gen items err

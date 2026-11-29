@@ -28,12 +28,16 @@ let prim_ids =
     ("float_of_string", "float_of_string"); ("read_file", "read_file"); ("Sys.args", "sys_args");
     ("String.to_list", "str_to_list"); ("String.of_list", "str_of_list"); ("ref", "ref"); ("!", "deref");
     (":=", "assign"); ("raise", "raise"); ("failwith", "failwith"); ("exit", "exit");
-    ("write_file", "write_file"); ("Obj.magic", "obj_magic"); ("Sys.command", "sys_command"); ("floor", "floor"); ("ceil", "ceil"); ("sin", "sin"); ("cos", "cos"); ("tan", "tan"); ("atan", "atan"); ("atan2", "atan2"); ("exp", "exp"); ("log", "log"); ("**", "pow"); ("land", "land"); ("lor", "lor"); ("lxor", "lxor"); ("lsl", "lsl"); ("lsr", "lsr"); ("asr", "asr"); ("input_line_raw", "input_line"); ("Array.make", "arr_make"); ("Array.length", "arr_length"); ("Array.get", "arr_get"); ("Array.set", "arr_set"); ("Hashtbl.hash", "hash"); ("Printf.format_int", "fmt_int"); ("Printf.format_float", "fmt_float"); ("String.byte_length", "str_byte_length"); ("prerr_string", "prerr_string"); ("Sys.time", "sys_time"); ("Sys.getenv_list", "sys_getenv_list"); ("Tty.isatty", "tty_isatty"); ("Tty.raw", "tty_raw"); ("Tty.read_byte", "tty_read_byte"); ("Tty.byte_ready", "tty_byte_ready"); ("Tty.width", "tty_width"); ("Sys.time_of_day", "sys_time_of_day"); ("Effect.run_raw", "effect_run_raw"); ("Effect.perform_raw", "effect_perform_raw"); ("Effect.continue_raw", "effect_continue_raw") ]
+    ("write_file", "write_file"); ("Obj.magic", "obj_magic"); ("Sys.command", "sys_command"); ("floor", "floor"); ("ceil", "ceil"); ("sin", "sin"); ("cos", "cos"); ("tan", "tan"); ("atan", "atan"); ("atan2", "atan2"); ("exp", "exp"); ("log", "log"); ("**", "pow"); ("land", "land"); ("lor", "lor"); ("lxor", "lxor"); ("lsl", "lsl"); ("lsr", "lsr"); ("asr", "asr"); ("input_line_raw", "input_line"); ("Array.make", "arr_make"); ("Array.length", "arr_length"); ("Array.get", "arr_get"); ("Array.set", "arr_set"); ("Hashtbl.hash", "hash"); ("Printf.format_int", "fmt_int"); ("Printf.format_float", "fmt_float"); ("String.byte_length", "str_byte_length"); ("prerr_string", "prerr_string"); ("Sys.time", "sys_time"); ("Sys.getenv_list", "sys_getenv_list"); ("Tty.isatty", "tty_isatty"); ("Tty.raw", "tty_raw"); ("Tty.read_byte", "tty_read_byte"); ("Tty.byte_ready", "tty_byte_ready"); ("Tty.width", "tty_width"); ("Sys.time_of_day", "sys_time_of_day"); ("Effect.run_raw", "effect_run_raw"); ("Effect.perform_raw", "effect_perform_raw"); ("Effect.continue_raw", "effect_continue_raw");
+    ("Domain.native", "domain_native"); ("Domain.spawn_raw", "domain_spawn_raw"); ("Domain.poll_raw", "domain_poll_raw"); ("Domain.take_raw", "domain_take_raw"); ("Domain.relax_raw", "domain_relax_raw"); ("Domain.dls_get", "domain_dls_get"); ("Domain.dls_set", "domain_dls_set"); ("Atomic.load_raw", "atomic_load_raw"); ("Atomic.store_raw", "atomic_store_raw"); ("Atomic.cas_raw", "atomic_cas_raw") ]
 
 let prim_id (p : prim) =
   match List.assoc_opt p.pname prim_ids with
   | Some i -> i
   | None -> failwith ("emit-c: bilinmeyen yerleşik: " ^ p.pname)
+
+(* çok alanlı mod bayrağı (ayrıntı: iter_g'nin üstündeki not) *)
+let mt = ref false
 
 (* ---------------------------------------------------------------- tablolar *)
 
@@ -420,7 +424,7 @@ let emit_code (ci : cinfo) =
         for i = 0 to k - 1 do
           if d - k + i <> i then pr "  S(%d) = S(%d);\n" i (d - k + i)
         done;
-        if x = ci.cid then pr "  goto %s;\n" (if quiet then "B" else "P")
+        if x = ci.cid then pr "  goto %s;\n" (if quiet && not !mt then "B" else "P")
         else pr "  self = V_UNIT; RETURN_TO(%d);\n" x
       | ICallO o when known_fn o 1 <> None ->
         let x = match known_fn o 1 with Some x -> x | None -> assert false in
@@ -432,7 +436,7 @@ let emit_code (ci : cinfo) =
       | ITailCallO o when known_fn o 1 <> None ->
         let x = match known_fn o 1 with Some x -> x | None -> assert false in
         if d - 1 <> 0 then pr "  S(0) = S(%d);\n" (d - 1);
-        if x = ci.cid then pr "  goto %s;\n" (if quiet then "B" else "P")
+        if x = ci.cid then pr "  goto %s;\n" (if quiet && not !mt then "B" else "P")
         else pr "  self = V_UNIT; RETURN_TO(%d);\n" x
       | ICallN (k, o) ->
         let ent = new_ent "" in
@@ -653,15 +657,21 @@ let collect (src : string) : kitem list * kitem list * string option =
   (prelude, List.rev !items, !err)
 
 (* ---- ölü prelude öğelerinin ayıklanması (derleme süresini kısaltır) ---- *)
+(* Çok alanlı mod: program (budanmış) Domain.spawn_raw yerleşiğini çağırıyorsa üretilen C'ye #define ATAC_MT yazılır ve
+   (kod üretiminden önce) bu bayrak kurulur: iç içe döngü geri kenarlarında da GC yoklaması yapılır. *)
+let note_prim (p : prim) = if p.pname = "Domain.spawn_raw" then mt := true
+
 let rec iter_g (f : int -> unit) (e : kexpr) : unit =
   let go = iter_g f in
   let arm (a : karm) = (match a.kguard with Some g -> go g | None -> ()); go a.kbody in
   match e with
   | KGlobal g -> f g
   | KConst _ | KLocal _ | KCon0 _ | KConFn _ -> ()
-  | KConApp (_, _, a) | KFun a | KPrim1 (_, a) | KField (a, _) -> go a
+  | KPrim1 (p, a) -> note_prim p; go a
+  | KPrim2 (p, a, b) -> note_prim p; go a; go b
+  | KConApp (_, _, a) | KFun a | KField (a, _) -> go a
   | KTuple es | KRecord (_, es) -> Array.iter go es
-  | KApp (a, b) | KPrim2 (_, a, b) | KLet (a, b) | KSeq (a, b) | KSetField (a, _, b) -> go a; go b
+  | KApp (a, b) | KLet (a, b) | KSeq (a, b) | KSetField (a, _, b) -> go a; go b
   | KLetRec (rs, b) -> List.iter go rs; go b
   | KIf (c, t, e) -> go c; go t; go e
   | KMatch (s, arms, _) -> go s; List.iter arm arms
@@ -709,6 +719,8 @@ let prune prelude target =
 let run (src : string) : string =
   let prelude, target, err = collect src in
   let items = if Sys.getenv_opt "ATAC_NO_PRUNE" <> None then prelude @ target else prune prelude target in
+  mt := false;
+  List.iter (item_iter_uses (fun _ -> ())) items;
   (* sabit yapıcılar *)
   let ci_nil = ci_of "[]" 0 and ci_cons = ci_of "::" 1 in
   let ctor_ci nm =
@@ -768,6 +780,7 @@ let run (src : string) : string =
   let codes = List.rev !code_all in
   let out = Buffer.create (1 lsl 21) in
   let po fmt = bprintf out fmt in
+  if !mt then po "#define ATAC_MT 1\n";
   Buffer.add_string out Cruntime.a;
   po "\n/* ---- üretilen tablolar ---- */\n";
   po "static const ConInfo CITAB[] = {\n";
@@ -803,7 +816,8 @@ let run (src : string) : string =
   List.iter (fun ci -> po "  c%d,\n" ci.cid) codes;
   po "  0 };\n";
   po "static uint64_t drive(uint64_t t, int L) {\n  for (;;) {\n    if (t == RT(DIRECT_CID, 0)) return t;\n    if (UNLIKELY(g_unw != G_NOUNW)) { if (g_unw < L) return t; g_unw = G_NOUNW; }\n    if ((uint32_t)(t >> 32) == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[(uint32_t)(t >> 32)]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : L);\n  }\n}\n";
-  po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    if (c == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : 0);\n  }\n}\n\n";
+  po "static void run_from(uint64_t t) {\n  for (;;) {\n    uint32_t c = (uint32_t)(t >> 32);\n    if (c == HALT_CID) return;\n    g_unw = G_NOUNW;\n    if (c == EFFEND_CID) { t = eff_end(); continue; }\n    t = FN[c]((uint32_t)t, g_fp, g_fsp, g_self, g_cur_fiber ? ATAC_DD_MAX : 0);\n  }\n}\n";
+  po "static void run_closure(Val f) {\n  g_fp = STK; g_fsp = FR; hs_n = 0; g_self = V_UNIT; g_unw = G_NOUNW;\n  g_fsp->fp = STK; g_fsp->self = V_UNIT; g_fsp->ret = RT(HALT_CID, 0); g_fsp++;\n  run_from(eff_enter(f, V_UNIT, STK, g_fsp));\n}\n\n";
   po "static int vm_main(void) {\n";
   Buffer.add_buffer out drv;
   po "}\n";

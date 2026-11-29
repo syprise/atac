@@ -1,8 +1,8 @@
 
 /* ---------------------------------------------------------------- karşılaştırma */
-static int cmp_failed;
+static TLS int cmp_failed;
 /* =, <>, <, >, <=, >= IEEE anlamlıdır (nan hiçbir şeye eşit/küçük/büyük değil, yapısal olarak da); `compare` toplam sıradır */
-static int cmp_ieee, cmp_unord;
+static TLS int cmp_ieee, cmp_unord;
 
 static int fcmp(double x, double y) {
   if (cmp_ieee && (isnan(x) || isnan(y))) { cmp_unord = 1; return 0; }
@@ -612,6 +612,11 @@ static Val p_sys_getenv_list(Val *a) {
   return v ? mk_cons(mk_str(v, strlen(v)), nil) : nil;
 }
 
+static Val p_domain_native(Val *a); static Val p_domain_spawn_raw(Val *a); static Val p_domain_poll_raw(Val *a);
+static Val p_domain_take_raw(Val *a); static Val p_domain_relax_raw(Val *a); static Val p_domain_dls_get(Val *a);
+static Val p_domain_dls_set(Val *a); static Val p_atomic_load_raw(Val *a); static Val p_atomic_store_raw(Val *a);
+static Val p_atomic_cas_raw(Val *a);
+
 static const struct { const char *name; int arity; Val (*fn)(Val *); } PRIMTAB[] = {
 #define X(id, n, ar) { n, ar, p_##id },
   PRIMS(X)
@@ -692,12 +697,14 @@ static Val fwd(Val v) {
 /* Durdur-dünya kopyalama: çağıran alan D'dir; öteki alanlar (varsa) güvenli noktada durmuş ve gc_sp/gc_fsp kaydetmiştir.
    Tüm alanların kökleri tek bir yeni bölgeye (D'nin chunk'ları) kopyalanır; öteki alanların eski chunk'ları atılır ve
    ilk ayırmada yeniden edinilir (hp = hlim = NULL). */
-static void gc_collect(Val *sp, Frame *fsp) {
+static void gc_do(Val *sp, Frame *fsp) {
   Dom *me = D;
   me->gc_sp = sp; me->gc_fsp = fsp;
   Chunk *olds[MAX_DOMS]; size_t nolds[MAX_DOMS];
   for (int i = 0; i < ndoms; i++) {
     Dom *d = doms[i];
+    if (d->state == DS_FREE) { olds[i] = NULL; nolds[i] = 0; continue; }
+    if (d->state == DS_NEW || d->state == DS_DONE) { d->gc_sp = d->stk; d->gc_fsp = d->fr; } /* yığınsız: yalnızca init_fn/result/dls kökleri */
     if (d->nchunks) d->chunks[d->nchunks - 1].used = (size_t)(d->hp - d->chunks[d->nchunks - 1].base);
     olds[i] = d->chunks; nolds[i] = d->nchunks;
     d->chunks = NULL; d->nchunks = 0; d->capchunks = 0;
@@ -707,11 +714,13 @@ static void gc_collect(Val *sp, Frame *fsp) {
   for (size_t i = 0; i < NG; i++) G[i] = fwd(G[i]);
   for (int di = 0; di < ndoms; di++) {
     Dom *d = doms[di];
+    if (d->state == DS_FREE) continue;
     for (Val *p = d->stk; p < d->gc_sp; p++) *p = fwd(*p);
     for (Frame *f = d->fr; f < d->gc_fsp; f++) f->self = fwd(f->self);
     for (size_t i = 0; i < d->nhs; i++) d->hs[i].self = fwd(d->hs[i].self);
     d->self = fwd(d->self);
     d->pexn = fwd(d->pexn);
+    d->init_fn = fwd(d->init_fn); d->result = fwd(d->result); d->dls = fwd(d->dls);
     D = d; /* lif kökleri alan başınadır */
     eff_gc_roots();
     D = me;
@@ -737,16 +746,181 @@ static void gc_collect(Val *sp, Frame *fsp) {
   size_t live = 0;
   for (size_t i = 0; i < me->nchunks; i++) live += (i == me->nchunks - 1 ? (size_t)(me->hp - me->chunks[i].base) : me->chunks[i].used) * sizeof(Val);
   for (int di = 0; di < ndoms; di++) {
+    Dom *d = doms[di];
+    if (d->state == DS_FREE) continue;
     for (size_t i = 0; i < nolds[di]; i++) free(olds[di][i].base);
     free(olds[di]);
-    doms[di]->alloc_since = 0;
-    doms[di]->gcflag = 0;
+    d->alloc_since = 0;
+    d->gcflag = 0;
+    if (d->state == DS_DONE && d->joined && d != me) { /* sonuç alındı ve eski chunk'lar atıldı: yuva serbest */
+      if (d->nchunks) { for (size_t i = 0; i < d->nchunks; i++) free(d->chunks[i].base); free(d->chunks); }
+      d->chunks = NULL; d->nchunks = d->capchunks = 0; d->hp = d->hlim = NULL;
+      d->result = 0; d->dls = 0; d->state = DS_FREE;
+    }
   }
 #ifdef ATAC_GC_STRESS
   gc_threshold = ATAC_GC_MIN; (void)live;
 #else
   gc_threshold = live > (size_t)ATAC_GC_MIN ? live : (size_t)ATAC_GC_MIN;
 #endif
+}
+
+/* ---------------------------------------------------------------- durdur-dünya protokolü (çok alanlı mod)
+   GC yalnızca üretilen kodun güvenli noktasında (P: etiketi: işlev girişi ya da döngü geri kenarı) başlar; o noktada tüm canlı
+   değerler değer yığınında, çerçeve yığınında ve D->self'tedir. Bir alan GC isteyince lider olur: stw_active kurar, öteki çalışan
+   (DS_RUN) alanların gcflag'ini 1 yapar ve hepsi bir güvenli noktada gc_collect'e girip (gc_sp/gc_fsp'lerini kaydedip) bekleyene
+   kadar bekler; sonra gc_do tüm alanların köklerini tek bölgeye kopyalar, stw_gen artar, bekleyenler uyanır. Bitmiş (DS_DONE) ve
+   henüz başlamamış (DS_NEW) alanlar durmuş sayılır (yığınları yoktur; init_fn/result/dls kökleri taranır). Alanlar yalnızca
+   güvenli noktada ya da yerleşik içinde kısa süreli bloklanır; uzun bekleyişler (join, kilit, koşul) Atac kodunda yoklama
+   (poll + relax) döngüleridir, bu yüzden her bekleyen alan güvenli noktalara ulaşır ve kilitlenme olmaz. */
+#ifdef ATAC_MT
+static pthread_mutex_t stw_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t stw_cv = PTHREAD_COND_INITIALIZER;
+static int stw_active, stw_stopped, stw_nrun = 1;
+static unsigned stw_gen;
+static void gc_collect(Val *sp, Frame *fsp) {
+  Dom *me = D;
+  me->gc_sp = sp; me->gc_fsp = fsp;
+  pthread_mutex_lock(&stw_mu);
+  if (stw_active) { /* başka bir alan lider: durup GC bitene kadar bekle */
+    unsigned gen = stw_gen;
+    stw_stopped++;
+    pthread_cond_broadcast(&stw_cv);
+    while (stw_gen == gen) pthread_cond_wait(&stw_cv, &stw_mu);
+    pthread_mutex_unlock(&stw_mu);
+    return;
+  }
+  if (!me->force_gc && me->alloc_since < gc_threshold && !g_intr) { /* bayat bayrak (GC az önce bitti) */
+    me->gcflag = 0;
+    pthread_mutex_unlock(&stw_mu);
+    return;
+  }
+  me->force_gc = 0;
+  stw_active = 1; stw_stopped = 0;
+  for (int i = 0; i < ndoms; i++) if (doms[i]->state == DS_RUN && doms[i] != me) doms[i]->gcflag = 1;
+  while (stw_stopped < stw_nrun - 1) pthread_cond_wait(&stw_cv, &stw_mu);
+  gc_do(sp, fsp);
+  stw_stopped = 0; stw_active = 0; stw_gen++;
+  pthread_cond_broadcast(&stw_cv);
+  pthread_mutex_unlock(&stw_mu);
+}
+#else
+static void gc_collect(Val *sp, Frame *fsp) { gc_do(sp, fsp); }
+#endif
+
+/* ---------------------------------------------------------------- alanlar (Domain): spawn / poll / take / relax / dls */
+static void *map_region(size_t bytes);
+static void run_closure(Val f); /* üretilen kodda (HALT_CID ve run_from oradadır) */
+static int64_t dom_uid_next = 1;
+#define DOM_STK_WORDS ((size_t)1 << 24)
+#define DOM_FR_WORDS ((size_t)1 << 22)
+#ifdef ATAC_MT
+static Dom *dom_by_uid(int64_t uid) {
+  for (int i = 0; i < ndoms; i++) if (doms[i]->state != DS_FREE && doms[i]->uid == uid) return doms[i];
+  return NULL;
+}
+static void *dom_thread(void *arg) {
+  Dom *d = (Dom *)arg;
+  D = d;
+  pthread_mutex_lock(&stw_mu);
+  while (stw_active) pthread_cond_wait(&stw_cv, &stw_mu); /* GC sürerken başlama (init_fn kökü GC'de güncellenir) */
+  d->state = DS_RUN; stw_nrun++;
+  pthread_mutex_unlock(&stw_mu);
+  Val f = d->init_fn; d->init_fn = 0;
+  run_closure(f);
+  d->result = d->stk[0];
+  void *s = d->stk, *fr = d->fr; Handler *hs = d->hs;
+  d->stk = NULL; d->fr = NULL; d->hs = NULL; d->nhs = d->caphs = 0;
+  d->gc_sp = NULL; d->gc_fsp = NULL;
+  munmap(s, d->stk_words * sizeof(Val));
+  munmap(fr, d->fr_words * sizeof(Frame));
+  free(hs);
+  pthread_mutex_lock(&stw_mu);
+  __atomic_store_n(&d->state, DS_DONE, __ATOMIC_RELEASE);
+  stw_nrun--;
+  pthread_cond_broadcast(&stw_cv);
+  pthread_mutex_unlock(&stw_mu);
+  return NULL;
+}
+static Val p_domain_native(Val *a) {
+  (void)a;
+  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  return INT(n < 1 ? 1 : n > MAX_DOMS ? MAX_DOMS : n);
+}
+static Val p_domain_spawn_raw(Val *a) {
+  Val f = a[0];
+  pthread_mutex_lock(&stw_mu);
+  Dom *d = NULL;
+  for (int i = 1; i < ndoms; i++) if (doms[i]->state == DS_FREE) { d = doms[i]; break; }
+  if (!d && ndoms < MAX_DOMS) { d = calloc(1, sizeof(Dom)); doms[ndoms++] = d; }
+  if (!d) { /* yuva yok: bir GC, değeri alınmış bitmiş alanların yuvalarını serbest bırakır; çağıran -1 görünce yeniden dener */
+    D->force_gc = 1; D->gcflag = 1;
+    pthread_mutex_unlock(&stw_mu);
+    return INT(-1);
+  }
+  memset(d, 0, sizeof(Dom));
+  d->unw = G_NOUNW;
+  d->stk_words = DOM_STK_WORDS; d->fr_words = DOM_FR_WORDS;
+  d->stk = map_region(d->stk_words * sizeof(Val)); d->stk_end = d->stk + d->stk_words - 64;
+  d->fr = map_region(d->fr_words * sizeof(Frame)); d->fr_end = d->fr + d->fr_words - 4;
+  d->init_fn = f; d->state = DS_NEW; d->uid = dom_uid_next++;
+  d->gc_sp = d->stk; d->gc_fsp = d->fr;
+  pthread_attr_t at; pthread_attr_init(&at);
+  pthread_attr_setstacksize(&at, (size_t)64 << 20);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  int rc = pthread_create(&d->thr, &at, dom_thread, d);
+  pthread_attr_destroy(&at);
+  int64_t uid = d->uid;
+  if (rc != 0) {
+    munmap(d->stk, d->stk_words * sizeof(Val)); munmap(d->fr, d->fr_words * sizeof(Frame));
+    d->stk = NULL; d->fr = NULL; d->state = DS_FREE;
+    pthread_mutex_unlock(&stw_mu);
+    return rt_fail("Failure: Domain.spawn: iş parçacığı oluşturulamadı");
+  }
+  pthread_mutex_unlock(&stw_mu);
+  return INT(uid);
+}
+/* bitti mi? (tanınmayan/alınmış tutaç: true; take_raw hata verir) */
+static Val p_domain_poll_raw(Val *a) {
+  int64_t uid = TO_INT(a[0]);
+  pthread_mutex_lock(&stw_mu);
+  Dom *d = dom_by_uid(uid);
+  int done = !d || d->state == DS_DONE;
+  pthread_mutex_unlock(&stw_mu);
+  return BOOL(done);
+}
+static Val p_domain_take_raw(Val *a) {
+  int64_t uid = TO_INT(a[0]);
+  pthread_mutex_lock(&stw_mu);
+  Dom *d = dom_by_uid(uid);
+  if (!d || d->state != DS_DONE || d->joined) { pthread_mutex_unlock(&stw_mu); return rt_fail("Failure: Domain.join: sonuç yok ya da alan zaten birleştirildi"); }
+  Val r = d->result;
+  d->joined = 1; d->uid = -1;
+  pthread_mutex_unlock(&stw_mu);
+  return r;
+}
+/* n: art arda bekleme sayısı; ilk birkaçında yalnızca CPU'yu bırak, sonra kısa uyku (bekleyen alan CPU yakmasın) */
+static Val p_domain_relax_raw(Val *a) {
+  int64_t n = TO_INT(a[0]);
+  if (n < 64) sched_yield();
+  else { struct timespec ts = { 0, n < 256 ? 20000 : 200000 }; nanosleep(&ts, NULL); }
+  return V_UNIT;
+}
+#else
+static Val p_domain_native(Val *a) { (void)a; return INT(0); }
+static Val p_domain_spawn_raw(Val *a) { (void)a; return rt_fail("Failure: Domain.spawn_raw: bu program çok alanlı (ATAC_MT) derlenmedi"); }
+static Val p_domain_poll_raw(Val *a) { (void)a; return V_TRUE; }
+static Val p_domain_take_raw(Val *a) { (void)a; return rt_fail("Failure: Domain.take_raw: bu program çok alanlı (ATAC_MT) derlenmedi"); }
+static Val p_domain_relax_raw(Val *a) { (void)a; return V_UNIT; }
+#endif
+static Val p_domain_dls_get(Val *a) { (void)a; return D->dls ? D->dls : NULLCON(CI_NIL); }
+static Val p_domain_dls_set(Val *a) { D->dls = a[0]; return V_UNIT; }
+/* Atomic: ref hücresi üzerinde sıralı tutarlı (seq_cst) işlemler; karşılaştırma fiziksel (sözcük) eşitliktir */
+static Val p_atomic_load_raw(Val *a) { return __atomic_load_n(&REF_V(a[0]), __ATOMIC_SEQ_CST); }
+static Val p_atomic_store_raw(Val *a) { __atomic_store_n(&REF_V(a[0]), a[1], __ATOMIC_SEQ_CST); return V_UNIT; }
+static Val p_atomic_cas_raw(Val *a) {
+  Val e = a[1];
+  return BOOL(__atomic_compare_exchange_n(&REF_V(a[0]), &e, a[2], 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
 }
 
 /* pap: f (çok parametreli kod) kapanışına bir argüman ekler */

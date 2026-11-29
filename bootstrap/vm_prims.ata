@@ -1,5 +1,6 @@
 (* Yerlesik islevler (src/eval.ml prim_defs nin Atac karsiligi). Sira, desugar yuva sirasiyla (0..50) aynidir. *)
 
+let vm_dls = ref vm_nil
 let vm_nop2 = fun _ _ -> VUnit
 let vm_nop3 = fun _ _ _ -> VUnit
 
@@ -126,7 +127,17 @@ let vm_prim_table = [
   vm_mk1 "Sys.time_of_day" (fun _ -> VInt (Sys.time_of_day ()));
   vm_mk3 "Effect.run_raw" (fun _ _ _ -> raise (VmRuntime "iç hata: Effect.run_raw doğrudan çağrıldı"));
   vm_mk1 "Effect.perform_raw" (fun _ -> raise (VmRuntime "iç hata: Effect.perform_raw doğrudan çağrıldı"));
-  vm_mk3 "Effect.continue_raw" (fun _ _ _ -> raise (VmRuntime "iç hata: Effect.continue_raw doğrudan çağrıldı"))
+  vm_mk3 "Effect.continue_raw" (fun _ _ _ -> raise (VmRuntime "iç hata: Effect.continue_raw doğrudan çağrıldı"));
+  vm_mk1 "Domain.native" (fun _ -> VInt 0);
+  vm_mk1 "Domain.spawn_raw" (fun _ -> raise (VmRuntime "Failure: Domain.spawn_raw: yalnızca yerel kodda"));
+  vm_mk1 "Domain.poll_raw" (fun _ -> VBool true);
+  vm_mk1 "Domain.take_raw" (fun _ -> raise (VmRuntime "Failure: Domain.take_raw: yalnızca yerel kodda"));
+  vm_mk1 "Domain.relax_raw" (fun _ -> VUnit);
+  vm_mk1 "Domain.dls_get" (fun _ -> !vm_dls);
+  vm_mk1 "Domain.dls_set" (fun a -> vm_dls := a; VUnit);
+  vm_mk1 "Atomic.load_raw" (fun a -> match a with VRefV r -> !r | _ -> vm_bad "ref bekleniyordu");
+  vm_mk2 "Atomic.store_raw" (fun a b -> match a with VRefV r -> r := b; VUnit | _ -> vm_bad "ref bekleniyordu");
+  vm_mk3 "Atomic.cas_raw" (fun a b c -> match a with VRefV r -> (if vm_compare !r b = 0 then (r := c; VBool true) else VBool false) | _ -> vm_bad "ref bekleniyordu")
 ]
 
 let rec vm_prim_find name l =

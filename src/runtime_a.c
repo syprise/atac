@@ -22,6 +22,15 @@
 #include <sys/ioctl.h>
 #include <poll.h>
 #include <signal.h>
+/* Çok alanlı (gerçek paralel) mod: yalnızca üretilen C 'ATAC_MT' tanımlıysa (program Domain.spawn kullanıyorsa; emit_c bunu en başa yazar).
+   Tek alanlı programlarda D sıradan bir küresel olarak kalır (TLS erişimi sıcak yolda %25-35 yavaşlatır: macOS ölçümü). */
+#ifdef ATAC_MT
+#include <pthread.h>
+#include <sched.h>
+#define TLS __thread
+#else
+#define TLS
+#endif
 
 typedef uint64_t Val;
 typedef struct { uint64_t h; Val w[]; } Obj;
@@ -104,10 +113,21 @@ typedef struct Dom {
   /* GC güvenli noktasında kaydedilen yığın tepeleri (başka alan GC yaparken kök taraması için) */
   Val *gc_sp; Frame *gc_fsp;
   int id;
+  /* çok alanlı çalışma (ATAC_MT) */
+  int state;                     /* DS_FREE / DS_NEW / DS_RUN / DS_DONE */
+  int joined;                    /* sonuç alındı: sonraki GC'de yuva serbest kalır */
+  int force_gc;                  /* GC isteği gerçek (bayat bayrak değil) */
+  int64_t uid;                   /* tutaç kimliği (yuva yeniden kullanılsa da benzersiz) */
+  Val init_fn, result, dls;      /* GC kökleri: başlangıç kapanışı, sonuç, alan-yerel depo (0: boş) */
+  size_t stk_words, fr_words;    /* alan yığınlarının boyutu (munmap için) */
+#ifdef ATAC_MT
+  pthread_t thr;
+#endif
 } Dom;
+enum { DS_FREE = 0, DS_NEW, DS_RUN, DS_DONE };
 #define G_NOUNW 0x7fffffff
-static Dom dom_main = { .unw = G_NOUNW };
-static Dom *D = &dom_main;
+static Dom dom_main = { .unw = G_NOUNW, .state = DS_RUN };
+static TLS Dom *D = &dom_main;
 #define MAX_DOMS 64
 static Dom *doms[MAX_DOMS] = { &dom_main };
 static int ndoms = 1;
@@ -246,7 +266,8 @@ static size_t NG;
   X(failwith, "failwith", 1) X(exit, "exit", 1) \
   X(write_file, "write_file", 2) X(obj_magic, "Obj.magic", 1) X(sys_command, "Sys.command", 1) \
   X(floor, "floor", 1) X(ceil, "ceil", 1) X(sin, "sin", 1) X(cos, "cos", 1) X(tan, "tan", 1) X(atan, "atan", 1) X(atan2, "atan2", 2) X(exp, "exp", 1) X(log, "log", 1) X(pow, "**", 2) X(land, "land", 2) X(lor, "lor", 2) X(lxor, "lxor", 2) X(lsl, "lsl", 2) X(lsr, "lsr", 2) X(asr, "asr", 2) X(input_line, "input_line_raw", 1) \
-  X(arr_make, "Array.make", 2) X(arr_length, "Array.length", 1) X(arr_get, "Array.get", 2) X(arr_set, "Array.set", 3) X(hash, "Hashtbl.hash", 1) X(fmt_int, "Printf.format_int", 2) X(fmt_float, "Printf.format_float", 2) X(str_byte_length, "String.byte_length", 1) X(prerr_string, "prerr_string", 1) X(sys_time, "Sys.time", 1) X(sys_getenv_list, "Sys.getenv_list", 1) X(tty_isatty, "Tty.isatty", 1) X(tty_raw, "Tty.raw", 1) X(tty_read_byte, "Tty.read_byte", 1) X(tty_byte_ready, "Tty.byte_ready", 1) X(tty_width, "Tty.width", 1) X(sys_time_of_day, "Sys.time_of_day", 1) X(effect_run_raw, "Effect.run_raw", 3) X(effect_perform_raw, "Effect.perform_raw", 1) X(effect_continue_raw, "Effect.continue_raw", 3)
+  X(arr_make, "Array.make", 2) X(arr_length, "Array.length", 1) X(arr_get, "Array.get", 2) X(arr_set, "Array.set", 3) X(hash, "Hashtbl.hash", 1) X(fmt_int, "Printf.format_int", 2) X(fmt_float, "Printf.format_float", 2) X(str_byte_length, "String.byte_length", 1) X(prerr_string, "prerr_string", 1) X(sys_time, "Sys.time", 1) X(sys_getenv_list, "Sys.getenv_list", 1) X(tty_isatty, "Tty.isatty", 1) X(tty_raw, "Tty.raw", 1) X(tty_read_byte, "Tty.read_byte", 1) X(tty_byte_ready, "Tty.byte_ready", 1) X(tty_width, "Tty.width", 1) X(sys_time_of_day, "Sys.time_of_day", 1) X(effect_run_raw, "Effect.run_raw", 3) X(effect_perform_raw, "Effect.perform_raw", 1) X(effect_continue_raw, "Effect.continue_raw", 3) \
+  X(domain_native, "Domain.native", 1) X(domain_spawn_raw, "Domain.spawn_raw", 1) X(domain_poll_raw, "Domain.poll_raw", 1) X(domain_take_raw, "Domain.take_raw", 1) X(domain_relax_raw, "Domain.relax_raw", 1) X(domain_dls_get, "Domain.dls_get", 1) X(domain_dls_set, "Domain.dls_set", 1) X(atomic_load_raw, "Atomic.load_raw", 1) X(atomic_store_raw, "Atomic.store_raw", 2) X(atomic_cas_raw, "Atomic.cas_raw", 3)
 
 enum {
 #define X(id, n, ar) PID_##id,

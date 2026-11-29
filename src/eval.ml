@@ -235,6 +235,9 @@ let ctx_fresh : (unit -> unit) ref = ref (fun () -> ())
 let ctx_load : (Obj.t -> unit) ref = ref (fun _ -> ())
 let apply_ref : (value -> value -> value) ref = ref (fun _ _ -> VUnit)
 
+(* alan-yerel depo (Domain.dls_get ve set): yorumlayıcıda/VM de tek alan *)
+let dls_cell : value ref = ref VUnit
+
 let prim_defs : (string * string * int * (value array -> value)) list =
   let int2 f = fun a -> VInt (f (vint a.(0)) (vint a.(1))) in
   let flt2 f = fun a -> VFloat (f (vflt a.(0)) (vflt a.(1))) in
@@ -547,6 +550,24 @@ let prim_defs : (string * string * int * (value array -> value)) list =
           !ctx_load mine;
           r)
         | _ -> rt "iç hata: süreklilik bekleniyordu" );
+    (* Çok alanlı yerel kodun yerleşikleri; yorumlayıcıda/VM de alan yok (Domain.native = 0: prelude yeşil iş parçacığına düşer) *)
+    ("Domain.native", "unit -> int", 1, fun _ -> VInt 0);
+    ("Domain.spawn_raw", "(unit -> 'a) -> int", 1, fun _ -> rt "Failure: Domain.spawn_raw: yalnızca yerel kodda");
+    ("Domain.poll_raw", "int -> bool", 1, fun _ -> VBool true);
+    ("Domain.take_raw", "int -> 'a", 1, fun _ -> rt "Failure: Domain.take_raw: yalnızca yerel kodda");
+    ("Domain.relax_raw", "int -> unit", 1, fun _ -> VUnit);
+    ( "Domain.dls_get", "unit -> 'a list", 1,
+      fun _ -> match !dls_cell with VUnit -> vec_to_list [] | v -> v );
+    ("Domain.dls_set", "'a list -> unit", 1, fun a -> dls_cell := a.(0); VUnit);
+    ( "Atomic.load_raw", "'a ref -> 'a", 1,
+      fun a -> match a.(0) with VRef r -> !r | _ -> rt "iç hata: ref bekleniyordu" );
+    ( "Atomic.store_raw", "'a ref -> 'a -> unit", 2,
+      fun a -> match a.(0) with VRef r -> r := a.(1); VUnit | _ -> rt "iç hata: ref bekleniyordu" );
+    ( "Atomic.cas_raw", "'a ref -> 'a -> 'a -> bool", 3,
+      fun a ->
+        match a.(0) with
+        | VRef r -> if compare_values !r a.(1) = 0 then (r := a.(2); VBool true) else VBool false
+        | _ -> rt "iç hata: ref bekleniyordu" );
   ]
 
 (* ---------------------------------------------------------------- eşleştirme *)
