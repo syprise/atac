@@ -13,4 +13,7 @@ for f in tests/*.ata; do
     if [ "$out" = "$(cat "$exp")" ]; then echo "ok    $m $f"; else echo "FAIL  $m $f"; echo "$out" | head -5; fail=1; fi
   done
 done
+# çok dosyalı program (ad.ata + ad.mli): tests/multi/main.ata
+out=$($BIN --vm tests/multi/main.ata 2>&1)
+if [ "$out" = "$(cat tests/multi/main.expected)" ]; then echo "ok    --vm tests/multi/main.ata"; else echo "FAIL  tests/multi/main.ata"; echo "$out" | head -5; fail=1; fi
 exit $fail

@@ -6,6 +6,100 @@
    (`--no-prune` = OCaml'daki ATAC_NO_PRUNE=1).
    `atac atac_tam.ata --build prog dosya.ata`: prog.c üretir, gcc ile `prog` çalıştırılabilirini derler. *)
 
+(* Çok dosyalı program (bin/main.ml read_program ile aynı): bkz. orası *)
+let pm_is_idc c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || c = '\''
+
+let pm_exists f = (try (ignore (read_file f); true) with _ -> false)
+
+let pm_strip src =
+  let cs = Array.of_list (String.to_list src) in
+  let n = Array.length cs in
+  let blank j = if Array.get cs j <> '\n' then Array.set cs j ' ' else () in
+  let i = ref 0 in
+  while !i < n do
+    if Array.get cs !i = '"' then
+      (blank !i; i := !i + 1;
+       while !i < n && Array.get cs !i <> '"' do
+         (if Array.get cs !i = '\\' && !i + 1 < n then (blank !i; i := !i + 1) else ());
+         blank !i; i := !i + 1
+       done;
+       if !i < n then (blank !i; i := !i + 1) else ())
+    else if Array.get cs !i = '(' && !i + 1 < n && Array.get cs (!i + 1) = '*' then
+      (let d = ref 1 in
+       blank !i; blank (!i + 1); i := !i + 2;
+       while !d > 0 && !i < n do
+         if Array.get cs !i = '(' && !i + 1 < n && Array.get cs (!i + 1) = '*' then (d := !d + 1; blank !i; blank (!i + 1); i := !i + 2)
+         else if Array.get cs !i = '*' && !i + 1 < n && Array.get cs (!i + 1) = ')' then (d := !d - 1; blank !i; blank (!i + 1); i := !i + 2)
+         else (blank !i; i := !i + 1)
+       done)
+    else if Array.get cs !i = '\'' && !i + 2 < n && Array.get cs (!i + 2) = '\'' then i := !i + 3
+    else i := !i + 1
+  done;
+  String.of_list (Array.to_list cs)
+
+let pm_cap_words src0 =
+  let src = pm_strip src0 in
+  let cs = Array.of_list (String.to_list src) in
+  let n = Array.length cs in
+  let acc = ref [] in
+  let i = ref 0 in
+  while !i < n do
+    if Array.get cs !i >= 'A' && Array.get cs !i <= 'Z' && (!i = 0 || not (pm_is_idc (Array.get cs (!i - 1)))) then
+      (let j = ref !i in
+       while !j < n && pm_is_idc (Array.get cs !j) do j := !j + 1 done;
+       let w = String.of_list (Array.to_list (Array.sub cs !i (!j - !i))) in
+       let k = ref (!i - 1) in
+       while !k >= 0 && (Array.get cs !k = ' ' || Array.get cs !k = '\n' || Array.get cs !k = '\t') do k := !k - 1 done;
+       let e = !k + 1 in
+       let ends_with kw =
+         let l = String.length kw in
+         e >= l && String.of_list (Array.to_list (Array.sub cs (e - l) l)) = kw
+         && (e - l = 0 || not (pm_is_idc (Array.get cs (e - l - 1))))
+       in
+       let is_ref = (!j < n && Array.get cs !j = '.') || ends_with "open" || ends_with "include" in
+       if is_ref && not (List.mem w (!acc)) then acc := w :: (!acc);
+       i := !j)
+    else i := !i + 1
+  done;
+  List.rev (!acc)
+
+let pm_defined_in text n =
+  let pat = "module " ++ n in
+  let lp = String.length pat in
+  let lt = String.length text in
+  let rec go i =
+    if i + lp > lt then false
+    else if String.sub text i lp = pat && (i + lp = lt || not (pm_is_idc (String.get text (i + lp)))) then true
+    else go (i + 1)
+  in
+  go 0
+
+let rec pm_expand dir src seen =
+  let decls = ref "" in
+  List.iter
+    (fun n ->
+      let base = String.uncapitalize_ascii n in
+      let f = Filename.concat dir (base ++ ".ata") in
+      if (not (List.mem n (!seen))) && pm_exists f && (not (pm_defined_in prelude_src n)) && not (pm_defined_in src n) then
+        (if true then
+           (seen := n :: (!seen);
+            let ml = read_file f in
+            let dep = pm_expand dir ml seen in
+            let one s = String.of_list (List.map (fun c -> if c = '\n' || c = '\r' then ' ' else c) (String.to_list s)) in
+            let mli = Filename.concat dir (base ++ ".mli") in
+            decls := (!decls) ++ dep
+              ++ (if pm_exists mli then
+                    " module type Sig_of_" ++ n ++ " = sig " ++ one (read_file mli) ++ " end module " ++ n ++ " : Sig_of_" ++ n
+                    ++ " = struct " ++ one ml ++ " end "
+                  else " module " ++ n ++ " = struct " ++ one ml ++ " end "))))
+    (pm_cap_words src);
+  !decls
+
+let read_program path =
+  let src = read_file path in
+  let d = pm_expand (Filename.dirname path) src (ref []) in
+  if d = "" then src else d ++ " " ++ src
+
 let at_run src =
   List.iter (fun (n, ar) -> ds_add_prim n ar) ds_prim_table;
   let src_lines = vm_split_lines (String.to_list src) [] [] in
@@ -42,17 +136,17 @@ let atac_main () =
   match Sys.args () with
   | [] -> if Tty.isatty () then repl_main () else print_endline "kullanım: atac dosya.ata [argümanlar]   (argümansız ya da `atac repl`: REPL)"
   | "repl" :: _ -> if Tty.isatty () then repl_main () else print_endline "REPL için bir uçbirim gerekir"
-  | "--bcdump" :: path :: _ -> print_string (bd_run (read_file path))
-  | "--emit-c" :: "--no-prune" :: path :: _ -> print_string (ec_run (read_file path) true)
-  | "--emit-c" :: path :: _ -> print_string (ec_run (read_file path) false)
+  | "--bcdump" :: path :: _ -> print_string (bd_run (read_program path))
+  | "--emit-c" :: "--no-prune" :: path :: _ -> print_string (ec_run (read_program path) true)
+  | "--emit-c" :: path :: _ -> print_string (ec_run (read_program path) false)
   | "--build" :: out :: path :: _ ->
     (* kaynak -> C -> gcc -> çalıştırılabilir: `atac atac_tam.ata --build prog dosya.ata` *)
-    write_file (out ++ ".c") (ec_run (read_file path) false);
+    write_file (out ++ ".c") (ec_run (read_program path) false);
     let rc = Sys.command ("gcc -O2 -w " ++ out ++ ".c -o " ++ out ++ " -lm") in
     if rc <> 0 then (print_endline ("gcc hata kodu " ++ string_of_int rc); exit rc)
   | path :: more ->
     vm_hs.g_args <- more;
     vm_init_prims vm_prim_table 0;
-    at_run (read_file path)
+    at_run (read_program path)
 
 let () = atac_main ()

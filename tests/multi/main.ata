@@ -1,0 +1,3 @@
+let () =
+  let p = Geometry.make 3 4 in
+  Printf.printf "%d %s\n" (Geometry.dist2 p) Util.helper

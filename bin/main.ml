@@ -141,12 +141,108 @@ let repl () =
   if String.trim (Buffer.contents buf) <> "" then
     ignore (run (Buffer.contents buf) ~echo:true ~quiet:false)
 
-let read_file path =
+let read_file_raw path =
   let ic = open_in_bin path in
   let n = in_channel_length ic in
   let s = really_input_string ic n in
   close_in ic;
   s
+
+let read_file = read_file_raw
+
+(* Çok dosyalı program: kaynakta geçen büyük harfle başlayan bir ad (prelude'de/kaynakta tanımlı değil) için yanında
+   `ad.ata` (ve varsa `ad.mli` imzası) bulunursa, `module Ad : Sig = struct ... end` olarak kaynağın başına (satır
+   sayısı değişmeden, tek satırda) eklenir; bağımlılıklar önce gelir. *)
+let is_idc c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || c = '\''
+
+(* dizgi sabitleri ve (iç içe) yorumlar boşlukla değiştirilir *)
+let strip_strings_comments s =
+  let n = String.length s in
+  let b = Bytes.of_string s in
+  let i = ref 0 in
+  let blank j = if Bytes.get b j <> '\n' then Bytes.set b j ' ' in
+  while !i < n do
+    if s.[!i] = '"' then begin
+      blank !i; incr i;
+      while !i < n && s.[!i] <> '"' do (if s.[!i] = '\\' && !i + 1 < n then (blank !i; incr i)); blank !i; incr i done;
+      if !i < n then (blank !i; incr i)
+    end
+    else if s.[!i] = '(' && !i + 1 < n && s.[!i + 1] = '*' then begin
+      let d = ref 1 in
+      blank !i; blank (!i + 1); i := !i + 2;
+      while !d > 0 && !i < n do
+        if s.[!i] = '(' && !i + 1 < n && s.[!i + 1] = '*' then (incr d; blank !i; blank (!i + 1); i := !i + 2)
+        else if s.[!i] = '*' && !i + 1 < n && s.[!i + 1] = ')' then (decr d; blank !i; blank (!i + 1); i := !i + 2)
+        else (blank !i; incr i)
+      done
+    end
+    else if s.[!i] = '\'' && !i + 2 < n && s.[!i + 2] = '\'' then i := !i + 3
+    else incr i
+  done;
+  Bytes.to_string b
+
+let cap_words s0 =
+  let s = strip_strings_comments s0 in
+  let n = String.length s in
+  let acc = ref [] in
+  let i = ref 0 in
+  while !i < n do
+    if s.[!i] >= 'A' && s.[!i] <= 'Z' && (!i = 0 || not (is_idc s.[!i - 1])) then begin
+      let j = ref !i in
+      while !j < n && is_idc s.[!j] do incr j done;
+      let w = String.sub s !i (!j - !i) in
+      (* modül başvurusu: `Ad.` ya da `open Ad` / `include Ad` *)
+      let k = ref (!i - 1) in
+      while !k >= 0 && (s.[!k] = ' ' || s.[!k] = '\n' || s.[!k] = '\t') do decr k done;
+      let e = !k + 1 in
+      let ends_with kw = e >= String.length kw && String.sub s (e - String.length kw) (String.length kw) = kw
+        && (e - String.length kw = 0 || not (is_idc s.[e - String.length kw - 1])) in
+      let is_ref = (!j < n && s.[!j] = '.') || ends_with "open" || ends_with "include" in
+      if is_ref && not (List.mem w !acc) then acc := w :: !acc;
+      i := !j
+    end
+    else incr i
+  done;
+  List.rev !acc
+
+let defined_in text n =
+  let pat = "module " ^ n in
+  let lp = String.length pat and lt = String.length text in
+  let rec go i =
+    if i + lp > lt then false
+    else if String.sub text i lp = pat && (i + lp = lt || not (is_idc text.[i + lp])) then true
+    else go (i + 1)
+  in
+  go 0
+
+let rec expand_modules dir src seen =
+  let decls = Buffer.create 256 in
+  List.iter
+    (fun n ->
+      let base = String.uncapitalize_ascii n in
+      let f = Filename.concat dir (base ^ ".ata") in
+      if (not (List.mem n !seen)) && Sys.file_exists f && (not (defined_in Prelude_src.source n)) && not (defined_in src n) then begin
+        if true then begin
+          seen := n :: !seen;
+          let ml = read_file_raw f in
+          let dep = expand_modules dir ml seen in
+          let one s = String.map (fun c -> if c = '\n' || c = '\r' then ' ' else c) s in
+          let mli = Filename.concat dir (base ^ ".mli") in
+          Buffer.add_string decls dep;
+          if Sys.file_exists mli then
+            Buffer.add_string decls
+              (Printf.sprintf " module type Sig_of_%s = sig %s end module %s : Sig_of_%s = struct %s end " n
+                 (one (read_file_raw mli)) n n (one ml))
+          else Buffer.add_string decls (Printf.sprintf " module %s = struct %s end " n (one ml))
+        end
+      end)
+    (cap_words src);
+  Buffer.contents decls
+
+let read_program path =
+  let src = read_file_raw path in
+  let d = expand_modules (Filename.dirname path) src (ref []) in
+  if d = "" then src else d ^ " " ^ src
 
 (* ------------------------------------------------------------ etkileşimli (utop benzeri) REPL *)
 
@@ -283,7 +379,7 @@ let () =
   end;
   (match !dump_mode, !file with
    | Some m, Some path ->
-     let src = read_file path in
+     let src = read_program path in
      print_string
        (match m with
         | "--elab" -> Dump_elab.run src
@@ -314,7 +410,7 @@ let () =
   end;
   match !file with
   | Some path -> (
-    match read_file path with
+    match read_program path with
     | exception Sys_error e ->
       prerr_endline e;
       exit 2
