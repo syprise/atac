@@ -64,6 +64,7 @@ let rec show nm prec t =
   | TyGen i -> name_for nm (-(i + 1))
   | TyCon (n, []) -> strip_sk n
   | TyCon ("%app", [ f; a ]) -> show nm 2 a ^ " " ^ show nm 2 f
+  | TyCon (n, [ a ]) when is_label_con n -> n ^ ":" ^ show nm 2 a (* ok alanı dışında: `~x:t` *)
   | TyCon (n, [ a ]) ->
     let s = show nm 2 a in
     s ^ " " ^ n

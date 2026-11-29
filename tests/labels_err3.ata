@@ -1,0 +1,2 @@
+(* Etiket tipte taşınır: etiketli işlev etiketsiz tip bekleyen yere verilemez *)
+let () = print_int (List.fold_left (fun ~acc x -> acc + x) 0 [1; 2])

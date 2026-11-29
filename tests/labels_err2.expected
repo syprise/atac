@@ -1,0 +1,3 @@
+Tip hatası (satır 3, sütun 28): Bu ifadenin tipi `y:int -> x:int -> int` ama `x:int -> y:int -> int` bekleniyordu
+  let () = print_int (apply (fun ~y ~x -> x - y))
+                             ^

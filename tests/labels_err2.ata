@@ -1,0 +1,3 @@
+(* Etiketli tip: yanlış etiket sırası / etiketsiz tip uyuşmazlığı *)
+let apply (f : x:int -> y:int -> int) = f ~x:1 ~y:2
+let () = print_int (apply (fun ~y ~x -> x - y))
